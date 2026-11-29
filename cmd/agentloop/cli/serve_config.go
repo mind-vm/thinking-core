@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // serve_config.go is the file `agentloop serve` is configured by.
@@ -39,6 +40,12 @@ type serveConfig struct {
 
 	// MaxIterations caps LLM round-trips per run; zero is the engine default.
 	MaxIterations int `json:"maxIterations"`
+
+	// AskTimeout is how long one ask() or approval prompt waits for a reply,
+	// a Go duration string ("10m"). Empty is the broker's default. The
+	// script's exec timeout does not run during the wait, so this is the
+	// only clock on a person's answer.
+	AskTimeout string `json:"askTimeout"`
 
 	Policy serveConfigPolicy `json:"policy"`
 
@@ -157,6 +164,18 @@ func loadServeConfig(path string) (*serveConfig, error) {
 	return parseServeConfig(f, filepath.Dir(abs))
 }
 
+// askTimeout parses AskTimeout; zero means "use the broker's default".
+func (c *serveConfig) askTimeout() (time.Duration, error) {
+	if c.AskTimeout == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(c.AskTimeout)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("config: askTimeout %q must be a positive duration such as \"10m\"", c.AskTimeout)
+	}
+	return d, nil
+}
+
 func (c *serveConfig) resolve(baseDir string) error {
 	if c.Listen == "" {
 		c.Listen = defaultServeListen
@@ -176,6 +195,9 @@ func (c *serveConfig) resolve(baseDir string) error {
 		mode = "ask"
 	}
 	c.Approval = mode
+	if _, err := c.askTimeout(); err != nil {
+		return err
+	}
 	if c.MaxIterations < 0 {
 		return errors.New("config: maxIterations cannot be negative")
 	}

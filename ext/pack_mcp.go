@@ -289,7 +289,7 @@ func (m *mcpServer) authorize(policyName string, t mcpTool, args map[string]any)
 		question += " (" + first + ")"
 	}
 	m.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to call " + policyName})
-	value, err := m.approver.Request(sandbox.InputRequestData{InputType: "confirm", Message: question})
+	value, err := m.sb.Request(m.approver, sandbox.InputRequestData{InputType: "confirm", Message: question})
 	if err != nil {
 		m.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "permission request failed", Detail: err.Error()})
 		m.throw("%s: %s (could not ask: %v)", policyName, reason, err)
