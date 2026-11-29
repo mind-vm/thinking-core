@@ -29,6 +29,21 @@ OpenAI-wire endpoint and model:
 | `thinking-core` | `agentloop.Loop` with its default prompts. The backends are reachable as `require('mcp/data')` through `ext.MCPPack`, the shipped way to give the loop someone else's tools. The model writes JavaScript; rows stay in the sandbox; it sees the shape of `state` and what it `log()`s. |
 | `tool-calling` | The plain native function-calling loop: the same tools in `tools`, the model answers with `tool_calls` (parallel calls taken as emitted), each result goes back as JSON in a `tool` message, the run ends on the first reply without tool calls. Tool errors go back to the model so it can retry; transient HTTP errors are retried; nothing is truncated. |
 
+Three more agents isolate *why* (`-agents script,state,data`). They are
+code-as-action without the agentloop: the driver of
+[`reliability/`](reliability/README.md) over the same tools, reached the
+same way (`require('mcp/data')`), with the same persona and turn cap. Only
+how data carries between scripts differs:
+
+| agent | what carries to the next script |
+|---|---|
+| `script` | nothing; only what a script logged is in the conversation |
+| `state` | the global `state`, shown as its shape — the library's protocol without the library; the control for the other two, and against `thinking-core` the measure of what the loop adds |
+| `data` | a global `data` object, shown with its values every turn, as the first thinking-core did; the large results here are where it should part from `state` |
+
+They speak non-streaming chat completions through their own small client
+(`reliability.Chat`), metered at the client like the other two.
+
 Both get the same one-paragraph persona (`bench.Persona`), the same user
 message, the same turn cap (`-max-turns`, 20) and the same per-run
 timeout. The tools are defined once (`bench.Tools`): the same name,

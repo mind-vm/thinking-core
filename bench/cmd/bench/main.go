@@ -33,7 +33,7 @@ func run() error {
 	reps := flag.Int("reps", 3, "repetitions per (task, agent, model)")
 	seed := flag.Uint64("seed", 1, "fixture seed; the same seed gives the same data and answers")
 	tasks := flag.String("tasks", "", "comma-separated task ids (default all; see -list)")
-	agents := flag.String("agents", "thinking-core,tool-calling", "comma-separated agents to run")
+	agents := flag.String("agents", "thinking-core,tool-calling", "comma-separated agents to run: thinking-core, tool-calling, and the bare code arms script, state, data")
 	out := flag.String("out", "", "results directory (required unless -list)")
 	maxTurns := flag.Int("max-turns", 20, "LLM round-trip cap per run, for both agents")
 	timeout := flag.Duration("timeout", 10*time.Minute, "wall-time cap per run")
@@ -81,8 +81,10 @@ func run() error {
 			agentList = append(agentList, bench.CodeAction{Endpoint: ep})
 		case "tool-calling":
 			agentList = append(agentList, bench.ToolCalling{Endpoint: ep})
+		case "script", "state", "data":
+			agentList = append(agentList, bench.CodeBare{Endpoint: ep, Arm: name})
 		default:
-			return fmt.Errorf("unknown agent %q (thinking-core, tool-calling)", name)
+			return fmt.Errorf("unknown agent %q (thinking-core, tool-calling, %s)", name, strings.Join(bench.BareAgents, ", "))
 		}
 	}
 
