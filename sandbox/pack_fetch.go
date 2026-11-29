@@ -159,7 +159,7 @@ declare function fetchWhitelist(): string[];`,
 				}
 
 				s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("allowUrls: requesting access to %s", hostname)})
-				value, err := requester.Request(InputRequestData{
+				value, err := s.Request(requester, InputRequestData{
 					InputType: "confirm",
 					Message:   fmt.Sprintf("Allow the agent to access %s?", hostname),
 				})

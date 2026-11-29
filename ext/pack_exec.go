@@ -280,7 +280,7 @@ func (x *execer) authorize(command, display string) {
 	}
 
 	x.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to run: " + display})
-	value, err := x.opts.Approver.Request(sandbox.InputRequestData{
+	value, err := x.sb.Request(x.opts.Approver, sandbox.InputRequestData{
 		InputType: "confirm",
 		Message:   fmt.Sprintf("Allow the agent to run: %s", display),
 	})

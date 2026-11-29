@@ -59,6 +59,7 @@ against the config file's directory.
 | `store` | SQLite file for sessions and steps (`agentloopsql`). Default `thinking-core.db`. |
 | `tokenEnv` | Env var holding the bearer token. Default `THINKING_CORE_TOKEN`. |
 | `maxIterations` | LLM round-trips per run; 0 is the engine default (same as `--max-steps`). |
+| `askTimeout` | How long one `ask()` or approval prompt waits for a reply, a Go duration such as `"10m"`. Default 4 minutes; an invalid or non-positive value refuses to start. The script's execution timeout (120 s) is paused while a person is asked, so this is the only clock on an answer. |
 | `approval` | `"ask"` (default) or `"deny"`; see "Backends without a human" below. |
 | `policy` | The fields of `sandbox.DefaultPolicy`: `allowTools`, `urlAllowPrefixes`, `allowCommands`, `allowPrivateNetworks`. |
 | `openapi[]` | One skill per entry: `spec` (OpenAPI 3 file), optional `name`, `description`, `baseURL`, `methods`, and `headersEnv` (header name to env var name). The agent calls it with `require("crm")`. |

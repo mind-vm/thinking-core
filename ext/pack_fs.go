@@ -258,7 +258,7 @@ func (w *workspace) authorize(tool, rel string) {
 
 	question := fmt.Sprintf("Allow the agent to modify %s?", rel)
 	w.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to modify " + rel})
-	value, err := w.opts.Approver.Request(sandbox.InputRequestData{InputType: "confirm", Message: question})
+	value, err := w.sb.Request(w.opts.Approver, sandbox.InputRequestData{InputType: "confirm", Message: question})
 	if err != nil {
 		w.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "permission request failed", Detail: err.Error()})
 		w.throw("%s: %s (could not ask: %v)", tool, reason, err)

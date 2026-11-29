@@ -32,15 +32,36 @@ import (
 // cannot resolve someone else's prompt — and reports "no live run" rather than
 // "not yours", which would confirm the session exists.
 
-// AskTimeout bounds how long ask() blocks. It sits under the loop's own run
-// timeout so an unanswered prompt fails the ask() — the agent sees the error
-// and can plan around the silence — before the whole run is killed.
+// AskTimeout is the default for how long one ask() waits for a reply; see
+// WithAskTimeout to change it per Broker.
+//
+// The wait is independent of the sandbox's exec timeout: that clock is paused
+// while a person is being asked (sandbox.WhileWaiting), so a slow answer is
+// never reported as "execution timeout exceeded", and an unanswered prompt
+// fails ask() — which the agent sees and can plan around — after exactly this
+// long. What still bounds the wait from above is the run itself: when the run
+// ends, its registration is dropped and the pending ask is unblocked at once.
 const AskTimeout = 4 * time.Minute
 
 // Broker connects a live run's ask() calls to replies from a person.
 type Broker struct {
-	mu   sync.Mutex
-	runs map[uuid.UUID]*brokerRun
+	mu         sync.Mutex
+	runs       map[uuid.UUID]*brokerRun
+	askTimeout time.Duration
+}
+
+// BrokerOption configures NewBroker.
+type BrokerOption func(*Broker)
+
+// WithAskTimeout sets how long one ask() waits for a reply. Zero or negative
+// keeps the default, AskTimeout: a timeout of zero would fail every ask
+// before anyone could answer, and an unset config value should not do that.
+func WithAskTimeout(d time.Duration) BrokerOption {
+	return func(b *Broker) {
+		if d > 0 {
+			b.askTimeout = d
+		}
+	}
 }
 
 type brokerRun struct {
@@ -51,7 +72,13 @@ type brokerRun struct {
 }
 
 // NewBroker returns a broker with no live runs.
-func NewBroker() *Broker { return &Broker{runs: map[uuid.UUID]*brokerRun{}} }
+func NewBroker(opts ...BrokerOption) *Broker {
+	b := &Broker{runs: map[uuid.UUID]*brokerRun{}, askTimeout: AskTimeout}
+	for _, o := range opts {
+		o(b)
+	}
+	return b
+}
 
 // Begin registers a live run's event sink under its session. The returned func
 // drops the registration and unblocks any still-pending ask() with an error.
@@ -123,13 +150,15 @@ func (b *Broker) request(sessionID uuid.UUID, req sandbox.InputRequestData) (any
 		},
 	})
 
+	timer := time.NewTimer(b.askTimeout)
+	defer timer.Stop()
 	select {
 	case v := <-ch:
 		return v, nil
 	case <-run.done:
 		return nil, fmt.Errorf("the run ended before anyone replied")
-	case <-time.After(AskTimeout):
-		return nil, fmt.Errorf("no reply within %s", AskTimeout)
+	case <-timer.C:
+		return nil, fmt.Errorf("no reply within %s", b.askTimeout)
 	}
 }
 

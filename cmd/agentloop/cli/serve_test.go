@@ -41,6 +41,20 @@ func TestParseServeConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestParseServeConfigAskTimeout(t *testing.T) {
+	cfg, err := parseServeConfig(strings.NewReader(`{"askTimeout": "10m"}`), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := cfg.askTimeout(); err != nil || d != 10*time.Minute {
+		t.Errorf("askTimeout = %s, %v", d, err)
+	}
+	cfg, _ = parseServeConfig(strings.NewReader(`{}`), ".")
+	if d, _ := cfg.askTimeout(); d != 0 {
+		t.Errorf("unset should mean the broker default (0), got %s", d)
+	}
+}
+
 func TestParseServeConfigRejects(t *testing.T) {
 	for name, in := range map[string]string{
 		"unknown field":       `{"listn": "127.0.0.1:1"}`,
@@ -53,6 +67,9 @@ func TestParseServeConfigRejects(t *testing.T) {
 		"openapi w/o spec":    `{"openapi": [{"name": "x"}]}`,
 		"duplicate openapi":   `{"openapi": [{"name": "x", "spec": "a"}, {"name": "x", "spec": "b"}]}`,
 		"negative iterations": `{"maxIterations": -1}`,
+		"garbage askTimeout":  `{"askTimeout": "soon"}`,
+		"zero askTimeout":     `{"askTimeout": "0s"}`,
+		"numeric askTimeout":  `{"askTimeout": 600}`,
 		"mcp no transport":    `{"mcp": [{"name": "a"}]}`,
 		"mcp both transports": `{"mcp": [{"name": "a", "command": ["x"], "url": "http://h"}]}`,
 		"mcp bad name":        `{"mcp": [{"name": "a.b", "command": ["x"]}]}`,

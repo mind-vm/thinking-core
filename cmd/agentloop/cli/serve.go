@@ -79,7 +79,8 @@ func cmdServe(argv []string) int {
 	}
 	defer store.Close()
 
-	broker := agentrun.NewBroker()
+	askTimeout, _ := cfg.askTimeout() // validated when the config was parsed
+	broker := agentrun.NewBroker(agentrun.WithAskTimeout(askTimeout))
 	approval := newServeApproval(cfg.Approval)
 	caps, closeCaps, err := serveCapabilities(cfg, client, o.model, broker, approval, os.Getenv)
 	if err != nil {

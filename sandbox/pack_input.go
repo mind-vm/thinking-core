@@ -159,7 +159,7 @@ declare function ask(opts: AskQuestions): Record<string, string | string[]>;`,
 				}
 
 				s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("ask (%s): %s", req.InputType, askSummary(req)), Detail: req.Message})
-				value, err := requester.Request(req)
+				value, err := s.Request(requester, req)
 				if err != nil {
 					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
 					panic(rt.NewGoError(fmt.Errorf("ask: %w", err)))

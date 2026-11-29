@@ -71,6 +71,10 @@ type Sandbox struct {
 	// script runs: a script that reassigns JSON must not change how its
 	// state is saved.
 	stringify goja.Callable
+	// clock is the running execution's timeout; nil outside Execute and when
+	// the timeout is disabled. Only the goroutine running the script touches
+	// the field; the clock itself is safe against its own timer goroutine.
+	clock *execClock
 }
 
 // New creates a fresh Sandbox with core primitives and the given Packs.
@@ -112,10 +116,42 @@ func New(packs ...Pack) *Sandbox {
 }
 
 // SetExecTimeout overrides the default 120s per-Execute wall-clock
-// cap. Useful for tests (smaller) and for trusted operator scripts
+// cap. The cap does not run while a script waits on a person; see
+// WhileWaiting. Useful for tests (smaller) and for trusted operator scripts
 // (larger). Zero disables the timeout entirely — fine for fakes.
 func (s *Sandbox) SetExecTimeout(d time.Duration) {
 	s.execTimeout = d
+}
+
+// WhileWaiting runs fn — a call that blocks on a person, such as an
+// InputRequester — with the execution timeout paused, then re-arms it with
+// the time that was left. A human's answer is not script time: charging it
+// to the budget made a slow approver see "execution timeout exceeded"
+// instead of their own reply. The budget is paused, not extended, so a script
+// that burns CPU after the wait is still cut off at the remaining time.
+//
+// Cancelling the context of ExecuteTurnContext still interrupts the script
+// immediately: that watcher is independent of this timer. fn must therefore
+// be a call that returns when its caller gives up; WhileWaiting only stops
+// the clock. Call it from the goroutine running the script, as pack handlers
+// do. Outside an execution, or with no timeout, it just calls fn.
+func (s *Sandbox) WhileWaiting(fn func() error) error {
+	c := s.clock
+	if c == nil || !c.pause() {
+		return fn()
+	}
+	defer c.resume()
+	return fn()
+}
+
+// Request is requester.Request with the execution timeout paused for its
+// duration; see WhileWaiting. Packs use it for every prompt to a person.
+func (s *Sandbox) Request(requester InputRequester, req InputRequestData) (value any, err error) {
+	_ = s.WhileWaiting(func() error {
+		value, err = requester.Request(req)
+		return nil
+	})
+	return value, err
 }
 
 // SetMaxLogBytes overrides DefaultMaxLogBytes, the cap on one turn's
@@ -386,10 +422,11 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 	}()
 
 	if s.execTimeout > 0 {
-		timer := time.AfterFunc(s.execTimeout, func() {
-			s.runtime.Interrupt("execution timeout exceeded")
-		})
-		defer timer.Stop()
+		s.clock = startExecClock(s.runtime, s.execTimeout)
+		defer func() {
+			s.clock.stop()
+			s.clock = nil
+		}()
 	}
 
 	wrapped := wrapIIFE(code)
@@ -482,10 +519,11 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	}()
 
 	if s.execTimeout > 0 {
-		timer := time.AfterFunc(s.execTimeout, func() {
-			s.runtime.Interrupt("execution timeout exceeded")
-		})
-		defer timer.Stop()
+		s.clock = startExecClock(s.runtime, s.execTimeout)
+		defer func() {
+			s.clock.stop()
+			s.clock = nil
+		}()
 	}
 
 	// The watcher is joined before returning: a goroutine left behind
