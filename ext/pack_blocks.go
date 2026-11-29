@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dop251/goja"
 
@@ -99,8 +100,11 @@ declare function emitTable(spec: { id?: string; title?: string; columns: string[
 /** A chart over rows. Common variants: bar (compare across categories),
  * line/area (trend over time), donut/pie (parts of a whole, single series).
  * x = category / x-axis column; series = value column(s); both must be keys of the rows.
+ * unit: short plain text ("EUR", "km/h", "%") written after numbers on the value axis, in tooltips,
+ * labels and the table; ignored for percent charts (donut/pie).
+ * horizontal: bar charts only; lays the bars out sideways so long category names stay readable.
  * At most ` + "{{points}}" + ` rows — aggregate (by month, by category) before charting more. */
-declare function emitChart(spec: { id?: string; title?: string; variant: "bar" | "line" | "area" | "composite" | "donut" | "pie" | "radialBar" | "funnel" | "radar" | "scatter" | "bubble" | "sparkline" | "heatmap"; data: Record<string, any>[]; x: string; series: string[]; size?: string; types?: Record<string, "bar" | "line" | "area"> }): void;
+declare function emitChart(spec: { id?: string; title?: string; variant: "bar" | "line" | "area" | "composite" | "donut" | "pie" | "radialBar" | "funnel" | "radar" | "scatter" | "bubble" | "sparkline" | "heatmap"; data: Record<string, any>[]; x: string; series: string[]; size?: string; types?: Record<string, "bar" | "line" | "area">; unit?: string; horizontal?: boolean }): void;
 /** Headline figures (KPIs) in a grid. value is the formatted string to show; unit an optional
  * suffix ("%", "EUR"); delta an optional change as a fraction (0.12 => +12%) driving an up/down badge. */
 declare function emitStats(spec: { id?: string; title?: string; cols?: number; items: { label: string; value: string; unit?: string; delta?: number; hint?: string }[] }): void;`),
@@ -284,8 +288,33 @@ func checkChartFields(spec map[string]any, maxPoints int) (map[string]any, error
 			return nil, fmt.Errorf("size %q is a key of no row, so every bubble would draw the same; the rows have %s", size, listKeys(have))
 		}
 	}
+	if v, present := spec["unit"]; present && v != nil {
+		u, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("unit must be a short string such as \"EUR\" or \"km/h\", not %T; drop it if the values have no unit", v)
+		}
+		// The unit is repeated on every tick, label and cell, so a long one
+		// (a sentence, a description) crowds the axis out; the title is where
+		// a long explanation belongs.
+		if n := utf8.RuneCountInString(u); n > maxChartUnitRunes {
+			return nil, fmt.Errorf("unit %q is %d characters, more than the %d that fit beside a number; use a short symbol (\"EUR\", \"km/h\") and put the explanation in the title", u, n, maxChartUnitRunes)
+		}
+	}
+	if v, present := spec["horizontal"]; present && v != nil {
+		h, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("horizontal must be true or false, not %T", v)
+		}
+		if h && spec["variant"] != "bar" {
+			return nil, fmt.Errorf("horizontal only applies to bar charts, not %v; use variant \"bar\" or drop horizontal", spec["variant"])
+		}
+	}
 	return spec, nil
 }
+
+// maxChartUnitRunes caps emitChart's unit: long enough for "EUR", "km/h",
+// "Mio. EUR", short enough to sit after a number on an axis tick.
+const maxChartUnitRunes = 8
 
 func checkStats(spec map[string]any) (map[string]any, error) {
 	items, ok := objectList(spec["items"])

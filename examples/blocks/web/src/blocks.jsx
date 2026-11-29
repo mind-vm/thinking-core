@@ -71,12 +71,18 @@ function TableBlock({ payload }) {
   );
 }
 
+// A unit goes after the number, with a space unless it is "%". The pack
+// rejects units over 8 characters, so an axis tick stays short.
+const withUnit = (v, unit) =>
+  unit && typeof v === 'number' ? `${v.toLocaleString()}${unit === '%' ? '' : ' '}${unit}` : v;
+
 function ChartBlock({ payload }) {
   const variant = str(payload, 'variant') || 'bar';
   const data = list(payload, 'data');
   const x = str(payload, 'x');
   const series = list(payload, 'series').map((name, i) => ({ name, color: COLORS[i % COLORS.length] }));
-  const common = { h: 260, data, dataKey: x, series };
+  const unit = str(payload, 'unit');
+  const common = { h: 260, data, dataKey: x, series, valueFormatter: (v) => withUnit(v, unit) };
   let chart;
   if (variant === 'line') chart = <LineChart {...common} curveType="linear" />;
   else if (variant === 'area') chart = <AreaChart {...common} />;
@@ -91,7 +97,8 @@ function ChartBlock({ payload }) {
     );
   // Every other variant the pack declares is drawn as bars rather than
   // dropped: a chart in the wrong shape still carries its numbers.
-  else chart = <BarChart {...common} />;
+  // Mantine names the sideways layout "vertical": the bars grow along the y axis.
+  else chart = <BarChart {...common} orientation={payload.horizontal === true ? 'vertical' : 'horizontal'} />;
   return <Framed title={str(payload, 'title')}>{chart}</Framed>;
 }
 
