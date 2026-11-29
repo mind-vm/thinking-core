@@ -145,7 +145,7 @@ func stateView(arm string, state json.RawMessage) string {
 	return ""
 }
 
-// RunCode drives arms A–D.
+// RunCode drives arms A–D on a task of this package.
 func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 	r := Result{Arm: arm, Model: m.Name, Task: t.ID}
 	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
@@ -156,15 +156,56 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 	w := NewWorld(t.Functions)
 	sb := sandbox.New(Pack(w, t.Functions))
 	sb.SetExecTimeout(ScriptLimit)
+	d := DriveCode(ctx, c, m, arm, sb, "", t.Messages, MaxTurns)
+	r.Answers, r.Status, r.Transcript = d.Answers, d.Status, d.Transcript
+	if d.Err != nil {
+		r.Error = d.Err.Error()
+	}
+	r.Turns, r.PromptTokens, r.CompletionTokens, r.ReasoningTokens = d.Turns, d.PromptTokens, d.CompletionTokens, d.ReasoningTokens
+	r.ScriptErrors, r.FirstValid = d.ScriptErrors, d.FirstValid
+	r.CostUSD = m.Cost(r.PromptTokens, r.CompletionTokens)
+	r.Calls = w.Calls()
+	finish(&r, t, w)
+	return r
+}
+
+// CodeRun is what DriveCode leaves behind.
+type CodeRun struct {
+	Answers    []string // final answer per message; "" where none came
+	Status     string   // "answered", "turn_cap", "llm_error" or "timeout"
+	Err        error
+	Transcript []Msg
+
+	Turns, PromptTokens, CompletionTokens, ReasoningTokens int
+	ScriptErrors                                           int
+	FirstValid                                             bool
+}
+
+// DriveCode runs the conversation messages under code arm A–D on sb,
+// whatever its packs. It is the whole difference between the arms: the
+// protocol line, the carry declaration, how the script is wrapped and what
+// the model is shown of what carried. persona, when set, goes where the
+// library puts it, between protocol and API. maxTurns counts model calls
+// per message.
+//
+// It is exported so bench/ can run the same arms over its own tools; both
+// benches then measure one implementation.
+func DriveCode(ctx context.Context, c *Chat, m Model, arm string, sb *sandbox.Sandbox, persona string, messages []string, maxTurns int) CodeRun {
+	var d CodeRun
 	sb.SetCorePrompt(answerLogDecl + carryDecl[arm])
-	history := []Msg{{Role: "system", Content: codeSystemPrompt(arm, sb)}}
+	sys := protocolHead + carryLine[arm] + protocolTail
+	if persona != "" {
+		sys += "\n\n## Persona\n\n" + persona
+	}
+	sys += "\n\n## Sandbox API\n\n" + sb.SystemPrompt()
+	history := []Msg{{Role: "system", Content: sys}}
 	state := json.RawMessage("{}")
 	first := true
 
-	for _, msg := range t.Messages {
+	for _, msg := range messages {
 		history = append(history, Msg{Role: "user", Content: msg})
 		answer, status, err := "", "turn_cap", error(nil)
-		for turn := 0; turn < MaxTurns; turn++ {
+		for turn := 0; turn < maxTurns; turn++ {
 			call := history
 			if v := stateView(arm, state); v != "" {
 				call = append(append([]Msg{}, history...), Msg{Role: "user", Content: v})
@@ -177,7 +218,10 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 				}
 				break
 			}
-			r.add(m, rep)
+			d.Turns++
+			d.PromptTokens += rep.PromptTokens
+			d.CompletionTokens += rep.CompletionTokens
+			d.ReasoningTokens += rep.ReasoningTokens
 			text := rep.Content
 			if strings.TrimSpace(text) == "" {
 				// An empty reply ends nothing: it is a turn that did nothing,
@@ -192,7 +236,7 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 				// No script is a final answer, as in the library.
 				answer, status = strings.TrimSpace(text), "answered"
 				if first {
-					r.FirstValid = true
+					d.FirstValid = true
 				}
 				break
 			}
@@ -200,10 +244,10 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 			if arm == ArmScript {
 				in = json.RawMessage("{}")
 			}
-			logs, ret, xerr := sb.ExecuteTurn(wrap(arm, code), in)
+			logs, ret, xerr := sb.ExecuteTurnContext(ctx, wrap(arm, code), in)
 			out := "Execution result:\n"
 			if xerr != nil {
-				r.ScriptErrors++
+				d.ScriptErrors++
 				if logs != "" {
 					out += logs + "\n"
 				}
@@ -213,7 +257,7 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 				}
 			} else {
 				if first {
-					r.FirstValid = true
+					d.FirstValid = true
 				}
 				if arm != ArmScript && ret != nil {
 					state = ret
@@ -231,18 +275,14 @@ func RunCode(ctx context.Context, c *Chat, m Model, arm string, t Task) Result {
 			first = false
 			history = append(history, Msg{Role: "user", Content: out})
 		}
-		r.Answers = append(r.Answers, answer)
-		r.Status = status
-		if err != nil {
-			r.Error = err.Error()
-		}
+		d.Answers = append(d.Answers, answer)
+		d.Status, d.Err = status, err
 		if status != "answered" {
 			break
 		}
 	}
-	r.Calls, r.Transcript = w.Calls(), history
-	finish(&r, t, w)
-	return r
+	d.Transcript = history
+	return d
 }
 
 // cleanError drops goja's stack frames, keeping the message a model can act on.
