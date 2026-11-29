@@ -145,6 +145,35 @@ func TestScatterDropsPointsWithoutCoordinates(t *testing.T) {
 	}
 }
 
+func TestBarUnitReachesTheChart(t *testing.T) {
+	// The unit is written by the chart script, so it sits beside the option
+	// in the data attribute rather than inside it.
+	with := html.UnescapeString(render(t, Block{Type: "chart", ChartID: "c", Payload: payload(t,
+		`{"variant":"bar","x":"m","series":["v"],"unit":"€","data":[{"m":"Jan","v":1}]}`)}))
+	if !strings.Contains(with, `"unit":{"text":"€"`) {
+		t.Fatalf("unit missing from the chart data:\n%s", with)
+	}
+	without := html.UnescapeString(render(t, Block{Type: "chart", ChartID: "c", Payload: payload(t,
+		`{"variant":"bar","x":"m","series":["v"],"data":[{"m":"Jan","v":1}]}`)}))
+	if strings.Contains(without, `"unit":`) {
+		t.Fatalf("a chart without a unit carries one:\n%s", without)
+	}
+}
+
+func TestHorizontalBarsSwapTheAxes(t *testing.T) {
+	cfg := chartConfig(t, render(t, Block{Type: "chart", ChartID: "c", Payload: payload(t,
+		`{"variant":"bar","x":"m","series":["v"],"horizontal":true,"data":[{"m":"Jan","v":1}]}`)}))
+	if at(t, cfg, "yAxis", 0, "type") != "category" || at(t, cfg, "xAxis", 0, "type") != "value" {
+		t.Fatalf("axes = %v / %v", cfg["xAxis"], cfg["yAxis"])
+	}
+	// Only bars turn: a line has no sides to lay down.
+	line := chartConfig(t, render(t, Block{Type: "chart", ChartID: "c", Payload: payload(t,
+		`{"variant":"line","x":"m","series":["v"],"horizontal":true,"data":[{"m":"Jan","v":1}]}`)}))
+	if at(t, line, "xAxis", 0, "type") != "category" {
+		t.Fatalf("line axes = %v / %v", line["xAxis"], line["yAxis"])
+	}
+}
+
 func TestHeatmapIsWeeksByWeekday(t *testing.T) {
 	// 2026-01-05 is a Monday, 2026-01-14 a Wednesday of the next week.
 	cfg := chartConfig(t, render(t, Block{Type: "chart", ChartID: "c", Payload: payload(t,

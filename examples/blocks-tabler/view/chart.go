@@ -27,6 +27,12 @@ func chartProps(id string, p map[string]any) chart.Props {
 	// holds, and every number on this page has to come from the data.
 	props.StrokeCurve = "straight"
 
+	// Both keys are optional and only mean something where the renderer can
+	// draw them: a unit is written after the numbers, and horizontal turns
+	// the bars on their side. A variant that is not a bar ignores horizontal
+	// rather than drawing a rotated line chart nobody asked for.
+	props.Unit = str(p, "unit")
+
 	switch str(p, "variant") {
 	case "line":
 		props.Type = chart.Line
@@ -57,16 +63,6 @@ func chartProps(id string, p map[string]any) chart.Props {
 	case "scatter":
 		props.Type = chart.Scatter
 		props.Series = points(data, x, series, "")
-		// tabler-templ (v0.23) gives a scatter a category x axis, which
-		// places each point at the index its x value names, not at the
-		// value. A list in Options replaces the built axis.
-		props.Options = map[string]any{"xAxis": []any{map[string]any{
-			"type": "value", "scale": true,
-			"axisLine":  map[string]any{"show": false},
-			"axisTick":  map[string]any{"show": false},
-			"axisLabel": map[string]any{"color": "var(--tblr-secondary)", "fontSize": 11, "hideOverlap": true},
-			"splitLine": map[string]any{"show": false},
-		}}}
 	case "bubble":
 		props.Type = chart.Bubble
 		props.Series = points(data, x, series, str(p, "size"))
@@ -92,6 +88,7 @@ func chartProps(id string, p map[string]any) chart.Props {
 		props.Color = "primary"
 	default:
 		props.Type = chart.Bar
+		props.Horizontal, _ = p["horizontal"].(bool)
 		props.Categories, props.Series = categories(data, x), columns(data, series)
 	}
 	return props
