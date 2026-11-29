@@ -119,7 +119,7 @@ it bears on.
 |---|---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Working | High |
 | [0002](0002-standalone-library-not-an-application.md) | A standalone library, not an application | Working | High |
-| [0003](0003-a-bounded-work-horse.md) | A bounded work-horse, not a general agent | Revisiting | Medium |
+| [0003](0003-a-bounded-work-horse.md) | A bounded work-horse, not a general agent | Working | Medium |
 | [0004](0004-code-as-action.md) | Code as action — one tool, one JavaScript block per turn | Working | High |
 | [0005](0005-carry-by-return-see-by-log.md) | Carry by `return`, see by `log()` — show shape, not values | Replaced by [ADR-0017](0017-scripts-keep-data-in-state.md) | High |
 | [0006](0006-elide-stale-code-per-run.md) | Elide stale code, scoped to the current run | Working | High |

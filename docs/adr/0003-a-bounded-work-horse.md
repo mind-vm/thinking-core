@@ -1,7 +1,7 @@
 # ADR-0003: A bounded work-horse, not a general agent
 
-- **Status:** Revisiting
-- **Confidence:** Medium
+- **Status:** Working
+- **Confidence:** Medium — measured on fixtures, not yet under real use
 - **Decided:** 2026-07-05 (stated in `studio-apps/core/agentloop/CONCEPT.md` §11)
 - **Last reviewed:** 2026-11-29
 - **Consumers:** the library's own roadmap — this is the record that says which
@@ -45,6 +45,12 @@ model.
   unless the case is made in a record of its own.
 - **The four boundaries above are documented, not hidden.** `README.md`'s *Known
   limitations* is the user-facing half of this.
+- **The scope is retrieve → join → compute → report over APIs and data
+  sources.** That is what the library is measured on and recommended for
+  ([bench step 2](../bench/02-retrieve-join-compute.md)). Repository and coding
+  work, open-ended planning, latency-critical single-shot calls and real async
+  I/O are outside what is measured or claimed. `cmd/agentloop` can do repository
+  work; that is not a claim that the harness holds up there.
 
 ## Consequences
 
@@ -54,14 +60,20 @@ context-economy work ([ADR-0005](0005-carry-by-return-see-by-log.md),
 [ADR-0006](0006-elide-stale-code-per-run.md),
 [ADR-0013](0013-context-control-from-one-number.md)) got the effort instead.
 
-**Costs.** It forecloses the largest and loudest use case in the field. Coding
+**Costs.** The measured gain belongs to code-as-action itself, not to the loop
+around it: on step 2 a bare `state` driver matched the full loop (139 against
+142 of 144, p = 0.45). Compaction, policy, `ask` and sessions therefore earn
+their place by operational need, not by accuracy on these tasks. And it forecloses the largest and loudest use case in the field. Coding
 agents are open-ended repository work — precisely the "planning the structure
 cannot scaffold" the boundary excludes — and they are where the interesting
 stress on an agent loop is.
 
 ## What would change our mind
 
-- **This is no longer hypothetical — it has already happened here.**
+- **Repository work is a step 3, not a claim.** The boundary was crossed in
+  practice, and the bench does not cover it; until a step 3 measures it, the
+  scope above is what this record stands behind.
+- **This was no longer hypothetical — it already happened here.**
   studio-apps ADR-0049
   (`docs/adr/0049-coding-agent-cli-as-agentloop-hardening-vehicle.md`) proposed
   a coding-agent CLI on top of this loop *as a hardening vehicle*, arguing that
@@ -70,14 +82,14 @@ stress on an agent loop is.
   `cmd/agentloop` with `ext.ExecPack` (run commands) and filesystem packs — an
   agent that reads and changes a workspace, which is precisely the open-ended
   work §11's third boundary excludes. The boundary was crossed before it was
-  ever written down here. What is still unresolved is whether it *works*: no
-  eval yet says whether the harness holds up on repository work or degrades the
-  way §11 predicts. Until it does, this record is `Revisiting` and the boundary
-  should be treated as an open question, not as a rule to enforce.
+  ever written down here. Whether the harness holds up on repository work or
+  degrades the way §11 predicts is unmeasured; the boundary is stated as scope,
+  not enforced as a rule.
 - **Composition turns out to be rare in practice.** If real consumers write
   single-primitive scripts, they are paying sandbox overhead for nothing and
   should be using function calling.
-- **The fast-model default stops holding on our own evals.** `eval/` is the
+- **The fast-model default stops holding on our own evals** — step 2 holds it
+  today (97–99% on six cheap models). `eval/` is the
   instrument; if cheap models fail cases the harness was supposed to make safe,
   the "intelligence in the harness" claim is weaker than stated.
 
@@ -102,3 +114,4 @@ bend first.
   which is the strongest possible reason to leave the record open rather than
   quietly delete the boundary.
 - 2026-11-29 — The niche and the cheap-model default hold, measured ([bench step 2](../bench/02-retrieve-join-compute.md)): on retrieve → join → compute over hundreds to thousands of rows, six cheap models answer 97–99% right through code, against 46% with plain tool calling. What keeps this record `Revisiting` — whether the harness holds on repository work — is not what that bench measures.
+- 2026-11-29 — Status `Revisiting` → `Working`, scope stated as retrieve → join → compute → report ([bench step 2](../bench/02-retrieve-join-compute.md), [step 1](../bench/01-reliability.md)). Code agents answer 97–99% right on six cheap models against 46% for tool calling, at 65× the cost per right answer. Confidence stays Medium: the evidence is a controlled bench on fixtures, not use by a consumer. The gain comes from code-as-action, not the loop's extras. Repository work stays unmeasured, a possible step 3.
