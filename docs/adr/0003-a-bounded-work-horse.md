@@ -3,7 +3,7 @@
 - **Status:** Revisiting
 - **Confidence:** Medium
 - **Decided:** 2026-07-05 (stated in `studio-apps/core/agentloop/CONCEPT.md` §11)
-- **Last reviewed:** 2026-08-28
+- **Last reviewed:** 2026-11-29
 - **Consumers:** the library's own roadmap — this is the record that says which
   feature requests are in scope and which are somebody else's problem.
 
@@ -101,3 +101,4 @@ bend first.
   boundary in §11 now describes an intention the code has already left behind,
   which is the strongest possible reason to leave the record open rather than
   quietly delete the boundary.
+- 2026-11-29 — The niche and the cheap-model default hold, measured ([bench step 2](../bench/02-retrieve-join-compute.md)): on retrieve → join → compute over hundreds to thousands of rows, six cheap models answer 97–99% right through code, against 46% with plain tool calling. What keeps this record `Revisiting` — whether the harness holds on repository work — is not what that bench measures.

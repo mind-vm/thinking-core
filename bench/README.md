@@ -9,9 +9,8 @@ measurement (the spend-cap case: 2 turns, ~11k prompt tokens vs ~27k and a
 wrong answer), and ADR-0004 says so: "not on a comparison". This package
 is that comparison, made repeatable across tasks and models.
 
-It has not been run against a real model yet. No numbers are claimed
-here; results go in a later change, together with whatever the ADRs then
-need to say.
+Results: [docs/bench/02-retrieve-join-compute.md](../docs/bench/02-retrieve-join-compute.md)
+(2026-11-29, six cheap models: thinking-core 97% right, tool calling 46%).
 
 Step 1 came first and has numbers: [`reliability/`](reliability/README.md)
 measures the mechanics on ten small tasks under six ways of acting —
