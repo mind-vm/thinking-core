@@ -83,6 +83,10 @@ func TestBlocksRejectSpecsThatWouldDrawWrong(t *testing.T) {
 	cases := []struct{ name, script, want string }{
 		{"chart series not in rows", `emitChart({variant: "bar", data: ` + rows + `, x: "region", series: ["total"]})`, `series "total" is a key of no row`},
 		{"chart x not in rows", `emitChart({variant: "bar", data: ` + rows + `, x: "month", series: ["revenue"]})`, `x "month" is a key of no row`},
+		{"chart unit not a string", `emitChart({variant: "bar", data: ` + rows + `, x: "region", series: ["revenue"], unit: 5})`, "unit must be a short string"},
+		{"chart unit too long", `emitChart({variant: "bar", data: ` + rows + `, x: "region", series: ["revenue"], unit: "million euros"})`, "put the explanation in the title"},
+		{"chart horizontal not a boolean", `emitChart({variant: "bar", data: ` + rows + `, x: "region", series: ["revenue"], horizontal: "yes"})`, "horizontal must be true or false"},
+		{"chart horizontal on a line", `emitChart({variant: "line", data: ` + rows + `, x: "region", series: ["revenue"], horizontal: true})`, "horizontal only applies to bar charts, not line"},
 		{"chart without data", `emitChart({variant: "bar", data: [], x: "region", series: ["revenue"]})`, "data must be a non-empty array"},
 		{"table column not in rows", `emitTable({columns: ["region", "Revenue"], rows: ` + rows + `})`, `column "Revenue" is a key of no row, so it would show empty; the rows have "region", "revenue"`},
 		{"table without columns", `emitTable({rows: ` + rows + `})`, "columns must be a non-empty array"},
@@ -192,5 +196,24 @@ func TestBlocksRareVariantErrorsCarryTheirShape(t *testing.T) {
 	_, _, err = s.ExecuteTurn(`emitChart({variant: "bar", data: [{a: 1}], x: "z", series: ["a"]})`, nil)
 	if err == nil || strings.Contains(err.Error(), "(bar:") {
 		t.Errorf("a common variant's error should stay as it was, got %v", err)
+	}
+}
+
+func TestBlocksChartPassesUnitAndHorizontalThrough(t *testing.T) {
+	s, blocks := blocksSandbox(t)
+	// A multi-byte unit of the full length is accepted: the cap counts
+	// characters, not bytes.
+	if _, _, err := s.ExecuteTurn(`emitChart({variant: "bar", data: [{r: "A", v: 1}], x: "r", series: ["v"], unit: "Mio. €€€", horizontal: true});
+emitChart({variant: "line", data: [{r: "A", v: 1}], x: "r", series: ["v"], unit: "km/h", horizontal: false})`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(*blocks) != 2 {
+		t.Fatalf("want 2 blocks, got %d", len(*blocks))
+	}
+	if got := payloadJSON(t, (*blocks)[0]); !strings.Contains(got, `"unit":"Mio. €€€"`) || !strings.Contains(got, `"horizontal":true`) {
+		t.Errorf("bar payload lost unit/horizontal: %s", got)
+	}
+	if got := payloadJSON(t, (*blocks)[1]); !strings.Contains(got, `"unit":"km/h"`) {
+		t.Errorf("line payload lost unit: %s", got)
 	}
 }
