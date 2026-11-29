@@ -113,6 +113,12 @@ type RunResult struct {
 	// before composing it.
 	SystemPrompt string
 
+	// AnswerWarnings lists what Config.AnswerCheck found wrong with an
+	// answer that was accepted anyway (corrections spent, no iteration
+	// left, or the checker itself failed), for callers without event
+	// handling.
+	AnswerWarnings []string
+
 	// DataBytesCarried is the context-economy measurement: bytes of
 	// threaded working state withheld from prompts, summed per LLM
 	// call, net of the shape digests sent.

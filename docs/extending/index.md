@@ -126,6 +126,31 @@ sandbox.DefaultPolicy{AllowTools: []string{"sendEmail", "secret"}}
 backend and aren't policy-gated by default — gate them yourself in a
 custom `PolicyChecker` if that scoping isn't enough.
 
+## Checking the answer
+
+`answer()` ends a run. To verify it first (say, that the numbers a data
+assistant states match this run's query results), set `Config.AnswerCheck`:
+
+```go
+cfg.AnswerCheck = func(ctx context.Context, in agentloop.AnswerCheckInput) (string, error) {
+    // in.Request, in.Answer, in.State (at answer time), in.Logs
+    if !numbersMatch(in.Answer, in.State) {
+        return "the revenue in your answer differs from the query result", nil
+    }
+    return "", nil // accept
+}
+```
+
+A non-empty hint means the answer is not final: the model reads it in the
+next turn, framed as a notice that the application checked the answer, and
+the run continues. Corrections count against `MaxIterations` and are capped
+by `Config.MaxAnswerCorrections` (0 = 1, negative = unlimited). When the cap
+or the iteration budget is spent the answer is accepted and the unresolved
+hint is emitted as a `warning` event and listed in `RunResult.AnswerWarnings`.
+A check that returns an error never fails the run: the answer is accepted
+and the error is reported the same way. The held-answer rule (an `answer()`
+in a script that also logged) runs first; `done()`/`exit()` are not checked.
+
 ## Human in the loop
 
 `sandbox.InputPack(requester)` gives the agent `ask()`: a confirm, choice

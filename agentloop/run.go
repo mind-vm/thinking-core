@@ -211,7 +211,45 @@ type Config struct {
 	// two calls, that the run is about to be cut off, so work that is done
 	// gets reported instead of lost to the cap. Optional.
 	BudgetNotice bool
+
+	// AnswerCheck lets the application check the model's answer() before
+	// the run ends, for example to verify the numbers it states against
+	// the query results of this run. A non-empty hint means the answer is
+	// not final: the hint reaches the model in the next user turn and the
+	// run continues. An empty hint accepts the answer.
+	//
+	// It runs after the held-answer rule (an answer held for unread logs
+	// never reaches it) and only for answer(), not for done()/exit() or a
+	// reply without a script. Optional; nil keeps answer() final.
+	AnswerCheck func(ctx context.Context, in AnswerCheckInput) (hint string, err error)
+
+	// MaxAnswerCorrections bounds how many times AnswerCheck may send a
+	// run back. Zero means 1; negative means unlimited, still bounded by
+	// MaxIterations. Once it is spent, or no iteration is left to act on a
+	// hint, the answer is accepted and the hint is reported as a "warning"
+	// event and in RunResult.AnswerWarnings instead.
+	MaxAnswerCorrections int
 }
+
+// AnswerCheckInput is what Config.AnswerCheck sees. It is a struct so that
+// handing the checker more later does not break existing callers.
+type AnswerCheckInput struct {
+	// Request is the run's request, so the app knows session and tenant.
+	Request RunRequest
+	// Answer is the value the model passed to answer().
+	Answer string
+	// State is the carried state at answer time.
+	State json.RawMessage
+	// Logs is what the answering script logged. Empty for a successful
+	// turn (the held-answer rule takes those), but a script that threw
+	// after answer() can have logs.
+	Logs string
+}
+
+// answerCorrectionNotice frames an AnswerCheck hint for the model: it must
+// say that the app, not the model, found the problem, so the model fixes
+// the answer instead of arguing with its own earlier turn.
+const answerCorrectionNotice = "\n\nNOTICE: answer() was not accepted, so the task is still open: the application checked your answer and found a problem to fix. "
 
 // maxProseRetries bounds how many times a RequireScript loop corrects a
 // reply that carried no script before failing the run.
@@ -405,6 +443,10 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 
 	var sysPromptCaptured string
 	var dataBytesCarried int64
+	// answerWarnings and answerCorrections live across turns: the limit is
+	// per Run, and the warnings end up in the RunResult.
+	var answerWarnings []string
+	answerCorrections := 0
 	finalize := func(status string) RunResult {
 		summary := FinalizeSummary{
 			Status:           status,
@@ -428,6 +470,7 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 				Completion: summary.CompletionTokens,
 			},
 			DataBytesCarried: dataBytesCarried,
+			AnswerWarnings:   answerWarnings,
 		}
 	}
 
@@ -786,6 +829,34 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		if answered && execErr == nil && strings.TrimSpace(logs) != "" {
 			answered = false
 			resultContent += unreadAnswerNotice
+		}
+		if answered && l.cfg.AnswerCheck != nil {
+			hint, checkErr := l.cfg.AnswerCheck(ctx, AnswerCheckInput{Request: req, Answer: answerText, State: prevState, Logs: logs})
+			limit := l.cfg.MaxAnswerCorrections
+			if limit == 0 {
+				limit = 1
+			}
+			warn := ""
+			switch {
+			case checkErr != nil:
+				// A broken checker must not make every run fail: the
+				// answer stands and the failure is surfaced instead.
+				warn = "answer check failed, answer accepted unchecked: " + redactErr(l.cfg.Redactor, checkErr).Error()
+			case strings.TrimSpace(hint) == "":
+			case (limit > 0 && answerCorrections >= limit) || iter+1 >= l.cfg.MaxIterations:
+				// Out of corrections, or no turn left to act on the hint:
+				// accept, but do not drop what the app found.
+				warn = "answer accepted with an unresolved check: " + hint
+			default:
+				answerCorrections++
+				answered = false
+				resultContent += answerCorrectionNotice + hint
+			}
+			if warn != "" {
+				warn = l.cfg.Redactor.Apply(warn)
+				answerWarnings = append(answerWarnings, warn)
+				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warn})
+			}
 		}
 		if l.cfg.BudgetNotice && l.cfg.MaxIterations-iter-1 == 2 {
 			resultContent += "\n\nNOTICE: two replies are left before this task is cut off. If the work is done or nearly done, finish now (" +
