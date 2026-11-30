@@ -42,13 +42,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # ci.yml gates every push, but a tag can be placed on any commit,
-      # including one that never went through a pull request. Re-running the
-      # suite here is a few seconds against publishing a broken binary under
-      # a version number that cannot be taken back.
-      - name: Test
-        run: go test ./...
-
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"

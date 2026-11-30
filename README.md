@@ -352,10 +352,21 @@ handful of behaviours that are load-bearing in ways the types do not show.
 It is written for an agent working here, and is the fastest orientation for
 a person too.
 
-CI runs `gofmt`, `go vet`, and `go test -race` on Linux. It does not
-cross-compile, so a build-tag mistake in the platform-specific files
-(`ext/pack_exec_*.go`) is yours to catch: `GOOS=windows go build ./...`
-before you push anything that touches them.
+GitHub Actions only builds (`.github/workflows/ci.yml`). Checks run locally
+before every pull request:
+
+```sh
+gofmt -l .            # must print nothing
+go vet ./...
+go test -race ./...
+# ext/mcp and examples/blocks-tabler are modules of their own:
+(cd ext/mcp && go vet ./... && go test -race ./...)
+(cd examples/blocks-tabler && go tool templ generate && git diff --exit-code -- . && go vet ./... && go test -race ./...)
+```
+
+There is no cross-compile in CI, so a build-tag mistake in the
+platform-specific files (`ext/pack_exec_*.go`) is yours to catch:
+`GOOS=windows go build ./...` before you push anything that touches them.
 
 ## Releasing
 
