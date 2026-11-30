@@ -22,7 +22,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          # examples/blocks-tabler requires the newest Go of the modules built
+          # here; the older modules build with it too.
+          go-version-file: examples/blocks-tabler/go.mod
           cache: true
       - name: Build core
         run: go build ./...
