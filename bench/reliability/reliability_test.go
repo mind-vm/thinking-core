@@ -80,8 +80,8 @@ func TestCodeArmsCarry(t *testing.T) {
 			"const rows = state.rows; " + answer,
 		},
 		ArmMain: {
-			"function main(state) { state.rows = loadOrderHistory(); log(getQuestion()); return state; }",
-			"function main(state) { const rows = state.rows; " + answer + " return state; }",
+			"function main(s) { s.rows = loadOrderHistory(); log(getQuestion()); return s; }",
+			"function main(s) { const rows = s.rows; " + answer + " return s; }",
 		},
 		ArmData: {
 			"data.rows = loadOrderHistory(); log(getQuestion());",
@@ -128,7 +128,7 @@ func TestScriptArmCarriesNothing(t *testing.T) {
 
 // A main that forgets to return loses everything it held.
 func TestMainWithoutReturnLosesState(t *testing.T) {
-	steps := []string{"function main(state) { state.rows = loadOrderHistory(); }", "function main(state) { answer(String(state.rows)); return state; }"}
+	steps := []string{"function main(s) { s.rows = loadOrderHistory(); }", "function main(s) { answer(String(state.rows)); return s; }"}
 	f := &fakeModel{reply: func(n int, _ map[string]any) map[string]any { return script(steps[min(n, 1)]) }}
 	r := RunCode(context.Background(), serve(t, f), testModel, ArmMain, task(t, "04-carry"))
 	if r.Answers[0] != "undefined" {

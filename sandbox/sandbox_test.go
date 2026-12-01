@@ -16,7 +16,21 @@ func turn(t *testing.T, s *Sandbox, code string) (logs string, ret json.RawMessa
 	if err != nil {
 		t.Fatalf("ExecuteTurn: %v\ncode:\n%s", err, code)
 	}
+	if strings.Contains(code, "state.v =") {
+		ret = unwrapV(ret)
+	}
 	return logs, ret
+}
+
+// unwrapV returns what a legacy-style test script left in state.v: those
+// scripts return a value, which can no longer be assigned to state itself,
+// so they park it in one field. nil when the script returned nothing.
+func unwrapV(ret json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(ret, &m) != nil {
+		return ret
+	}
+	return m["v"]
 }
 
 // --- the return-threading contract ----------------------------------
@@ -56,7 +70,7 @@ func TestArgsFallsBackToAnEmptyObject(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New()
-			_, ret, err := s.ExecuteTurn(`state = (function(args){ return { type: typeof args, keys: Object.keys(args).length }; })(state);`, blob)
+			_, ret, err := s.ExecuteTurn(`state.v = (function(args){ return { type: typeof args, keys: Object.keys(args).length }; })(state);`, blob)
 			if err != nil {
 				t.Fatalf("ExecuteTurn: %v", err)
 			}
@@ -114,16 +128,16 @@ func TestStateUnchangedWhenScriptThrows(t *testing.T) {
 	}
 }
 
-// Replacing state outright carries too: it is read back after the script.
-func TestStateCanBeReplaced(t *testing.T) {
+// Changing what is in state carries from one turn to the next.
+func TestStateFieldsCarry(t *testing.T) {
 	s := New()
-	_, ret := turn(t, s, `state = { n: 6 * 7 };`)
-	_, ret2, err := s.ExecuteTurn(`state = { doubled: state.n * 2 };`, ret)
+	_, ret := turn(t, s, `state.n = 6 * 7; state.gone = 1;`)
+	_, ret2, err := s.ExecuteTurn(`state.doubled = state.n * 2; delete state.gone; Object.assign(state, { more: true });`, ret)
 	if err != nil {
 		t.Fatalf("second turn: %v", err)
 	}
-	if string(ret2) != `{"doubled":84}` {
-		t.Errorf("ret = %s, want {\"doubled\":84}", ret2)
+	if string(ret2) != `{"n":42,"doubled":84,"more":true}` {
+		t.Errorf("ret = %s", ret2)
 	}
 }
 
@@ -131,7 +145,7 @@ func TestStateCanBeReplaced(t *testing.T) {
 
 func TestAnswerEndsTheRun(t *testing.T) {
 	s := New()
-	turn(t, s, `state = (function(args){ answer("the result"); })(state);`)
+	turn(t, s, `state.v = (function(args){ answer("the result"); })(state);`)
 
 	value, ok := s.TakeAnswer()
 	if !ok {
@@ -145,7 +159,7 @@ func TestAnswerEndsTheRun(t *testing.T) {
 // Documented behaviour: calling it more than once keeps the last value.
 func TestAnswerKeepsTheLastValue(t *testing.T) {
 	s := New()
-	turn(t, s, `state = (function(args){ answer("first"); answer("second"); })(state);`)
+	turn(t, s, `state.v = (function(args){ answer("first"); answer("second"); })(state);`)
 
 	value, ok := s.TakeAnswer()
 	if !ok || value != "second" {
@@ -155,7 +169,7 @@ func TestAnswerKeepsTheLastValue(t *testing.T) {
 
 func TestNoAnswerReportsNone(t *testing.T) {
 	s := New()
-	turn(t, s, `state = (function(args){ return 1; })(state);`)
+	turn(t, s, `state.v = (function(args){ return 1; })(state);`)
 	if _, ok := s.TakeAnswer(); ok {
 		t.Error("a run that never called answer() should report none")
 	}
@@ -165,11 +179,11 @@ func TestNoAnswerReportsNone(t *testing.T) {
 // one, or a later turn inherits a conclusion it never reached.
 func TestAnswerDoesNotSurviveIntoTheNextTurn(t *testing.T) {
 	s := New()
-	turn(t, s, `state = (function(args){ answer("from the first turn"); })(state);`)
+	turn(t, s, `state.v = (function(args){ answer("from the first turn"); })(state);`)
 	if _, ok := s.TakeAnswer(); !ok {
 		t.Fatal("first turn should have answered")
 	}
-	turn(t, s, `state = (function(args){ return 1; })(state);`)
+	turn(t, s, `state.v = (function(args){ return 1; })(state);`)
 	if value, ok := s.TakeAnswer(); ok {
 		t.Errorf("second turn reported an answer of %q", value)
 	}
@@ -184,7 +198,7 @@ func TestGlobalsDoNotLeakBetweenTurns(t *testing.T) {
 	s := New()
 	turn(t, s, `globalThis.leaked = "from the first turn"; var alsoLeaked = 1;`)
 
-	_, ret := turn(t, s, `state = (function(args){ return { leaked: typeof globalThis.leaked }; })(state);`)
+	_, ret := turn(t, s, `state.v = (function(args){ return { leaked: typeof globalThis.leaked }; })(state);`)
 	if !strings.Contains(string(ret), `"leaked":"undefined"`) {
 		t.Errorf("a global survived the turn boundary: %s", ret)
 	}
@@ -207,7 +221,7 @@ func TestLogsAreClearedBetweenTurns(t *testing.T) {
 
 func TestScriptErrorIsReturnedWithItsLogs(t *testing.T) {
 	s := New()
-	logs, ret, err := s.ExecuteTurn(`state = (function(args){ log("got this far"); throw new Error("boom"); })(state);`, nil)
+	logs, ret, err := s.ExecuteTurn(`state.v = (function(args){ log("got this far"); throw new Error("boom"); })(state);`, nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -237,7 +251,7 @@ func TestPackPanicIsRecovered(t *testing.T) {
 	}
 	s := New(exploding)
 
-	_, _, err := s.ExecuteTurn(`state = (function(args){ return explode(); })(state);`, nil)
+	_, _, err := s.ExecuteTurn(`state.v = (function(args){ return explode(); })(state);`, nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -246,7 +260,7 @@ func TestPackPanicIsRecovered(t *testing.T) {
 	}
 
 	// Still usable afterwards.
-	if _, ret := turn(t, s, `state = (function(args){ return 1; })(state);`); string(ret) != "1" {
+	if _, ret := turn(t, s, `state.v = (function(args){ return 1; })(state);`); string(ret) != "1" {
 		t.Errorf("the sandbox did not survive the panic: %s", ret)
 	}
 }
@@ -258,7 +272,7 @@ func TestExecutionTimeoutInterruptsARunawayLoop(t *testing.T) {
 	s.SetExecTimeout(100 * time.Millisecond)
 
 	start := time.Now()
-	_, _, err := s.ExecuteTurn(`state = (function(args){ while (true) {} })(state);`, nil)
+	_, _, err := s.ExecuteTurn(`state.v = (function(args){ while (true) {} })(state);`, nil)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -274,12 +288,12 @@ func TestExecutionTimeoutInterruptsARunawayLoop(t *testing.T) {
 func TestSandboxIsUsableAfterATimeout(t *testing.T) {
 	s := New()
 	s.SetExecTimeout(100 * time.Millisecond)
-	if _, _, err := s.ExecuteTurn(`state = (function(args){ while (true) {} })(state);`, nil); err == nil {
+	if _, _, err := s.ExecuteTurn(`state.v = (function(args){ while (true) {} })(state);`, nil); err == nil {
 		t.Fatal("want a timeout")
 	}
 
 	s.SetExecTimeout(5 * time.Second)
-	if _, ret := turn(t, s, `state = (function(args){ return "recovered"; })(state);`); string(ret) != `"recovered"` {
+	if _, ret := turn(t, s, `state.v = (function(args){ return "recovered"; })(state);`); string(ret) != `"recovered"` {
 		t.Errorf("ret = %s", ret)
 	}
 }
@@ -291,7 +305,7 @@ func TestTurnEmitsScriptAndResultEvents(t *testing.T) {
 	s := New()
 	s.SetOnEvent(func(e Event) { kinds = append(kinds, e.Kind) })
 
-	turn(t, s, `state = (function(args){ return 1; })(state);`)
+	turn(t, s, `state.v = (function(args){ return 1; })(state);`)
 
 	if len(kinds) < 2 || kinds[0] != EventScript || kinds[len(kinds)-1] != EventScriptResult {
 		t.Errorf("kinds = %v, want script … script_result", kinds)
@@ -303,7 +317,7 @@ func TestFailedTurnEmitsAnErrorEvent(t *testing.T) {
 	s := New()
 	s.SetOnEvent(func(e Event) { kinds = append(kinds, e.Kind) })
 
-	if _, _, err := s.ExecuteTurn(`state = (function(args){ throw new Error("boom"); })(state);`, nil); err == nil {
+	if _, _, err := s.ExecuteTurn(`state.v = (function(args){ throw new Error("boom"); })(state);`, nil); err == nil {
 		t.Fatal("want an error")
 	}
 	var sawError bool
@@ -388,14 +402,14 @@ func TestExecuteReturnsTheLastExpression(t *testing.T) {
 func TestBlocksAreInjected(t *testing.T) {
 	s := New()
 	s.SetBlocks([]string{"a `raw` line", "second"})
-	_, ret := turn(t, s, `state = { n: blocks.length, first: blocks[0], isArray: Array.isArray(blocks) };`)
+	_, ret := turn(t, s, `Object.assign(state, { n: blocks.length, first: blocks[0], isArray: Array.isArray(blocks) });`)
 	for _, want := range []string{`"n":2`, `"isArray":true`, "`raw`"} {
 		if !strings.Contains(string(ret), want) {
 			t.Errorf("ret = %s, missing %s", ret, want)
 		}
 	}
 	s.SetBlocks(nil)
-	_, ret = turn(t, s, `state = { n: blocks.length };`)
+	_, ret = turn(t, s, `state.n = blocks.length;`)
 	if string(ret) != `{"n":0}` {
 		t.Errorf("no blocks: ret = %s, want {\"n\":0}", ret)
 	}

@@ -18,7 +18,7 @@ import (
 // add on top of the bare mechanism.
 const (
 	ArmScript = "A-script" // a plain script, nothing carries over
-	ArmMain   = "B-main"   // function main(state) { …; return state }
+	ArmMain   = "B-main"   // function main(s) { …; return s }
 	ArmState  = "C-state"  // a plain script, the global state carries (today's library)
 	ArmData   = "D-data"   // a global data object whose values are shown each turn
 	ArmTools  = "E-tools"  // native tool calls
@@ -85,7 +85,7 @@ const protocolTail = "- log() what you need to read yourself: counts, names, sma
 // C's is the library's own (agentloop.TextEmissionSystemPrompt).
 var carryLine = map[string]string{
 	ArmScript: "- Each script runs fresh: nothing carries over to the next script. What you need again, fetch again or read from your earlier output.\n",
-	ArmMain:   "- Each reply defines function main(state) { … return state; }. It is called with what the previous main returned ({} the first time), and only what it returns carries over, saved with JSON.stringify. You see its shape, not its values.\n",
+	ArmMain:   "- Each reply defines function main(s) { … return s; }. It is called with what the previous main returned ({} the first time), and only what it returns carries over, saved with JSON.stringify. You see its shape, not its values.\n",
 	ArmState:  "- Each script runs fresh; only `state` carries over, saved with JSON.stringify. You see its shape, not its values.\n",
 	ArmData:   "- Each script runs fresh; only the global `data` carries over, saved with JSON.stringify. Its current value is shown to you before each script.\n",
 }
@@ -113,10 +113,10 @@ func wrap(arm, code string) string {
 		// A script without main is run as it stands, so state assigned at
 		// the top level still carries: the arm's prompt asks for main, and
 		// noMain counts how often a model ignores that.
-		return code + "\n;if (typeof main === 'function') { const __next = main(state); state = (__next === undefined || __next === null) ? {} : __next; }"
+		return code + "\n;if (typeof main === 'function') { const __next = main(state); if (__next !== state) { for (const __k of Object.keys(state)) delete state[__k]; Object.assign(state, __next); } }"
 	case ArmData:
 		// On the script's first line, so error line numbers stay right.
-		return "globalThis.data = state; " + code + "\n;state = globalThis.data;"
+		return "globalThis.data = state; " + code + "\n;if (globalThis.data !== state) { for (const __k of Object.keys(state)) delete state[__k]; Object.assign(state, globalThis.data); }"
 	}
 	return code
 }

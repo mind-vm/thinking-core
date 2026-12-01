@@ -20,7 +20,7 @@ reaches the next step differs.
 | arm | how the model acts | what carries to the next step |
 |---|---|---|
 | A-script | one JavaScript block per reply | nothing; only what it logged is in the conversation |
-| B-main | a block defining `function main(state) { … return state }` | what `main` returned; its shape is shown |
+| B-main | a block defining `function main(s) { … return s }` | what `main` returned; its shape is shown |
 | C-state | a plain script (the library's protocol today) | the global `state`; its shape is shown |
 | D-data | a plain script over a global `data` | `data`; its *values* are shown each turn (the first thinking-core) |
 | E-tools | native tool calls | every tool result, in the conversation |

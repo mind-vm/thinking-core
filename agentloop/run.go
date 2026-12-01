@@ -816,6 +816,11 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 			lastError = ""
 			prevState = ret // thread full-fidelity state into the next turn
 			persistBlob = ret
+			// Remarks about what the turn did to state (a Map saved as {}):
+			// not errors, so the script's logs stand and the notice follows.
+			for _, n := range sb.TakeNotices() {
+				resultContent += "\n\nNOTICE: " + n
+			}
 		}
 		finalOutput, doneCalled := "", false
 		if l.cfg.UserOutput && execErr == nil {
