@@ -18,7 +18,7 @@ import (
 // add on top of the bare mechanism.
 const (
 	ArmScript = "A-script" // a plain script, nothing carries over
-	ArmMain   = "B-main"   // function main(state) { …; return state }
+	ArmMain   = "B-main"   // function main(s) { …; return s }
 	ArmState  = "C-state"  // a plain script, the global state carries (today's library)
 	ArmData   = "D-data"   // a global data object whose values are shown each turn
 	ArmTools  = "E-tools"  // native tool calls
@@ -65,6 +65,13 @@ type Result struct {
 	CostUSD          float64 `json:"cost_usd"`
 	DurationMs       int64   `json:"duration_ms"`
 
+	// How often the sandbox's state guard spoke in this run (step 3):
+	// `state = x` refused, a script declaring its own state refused before
+	// it ran, and NOTICEs about values JSON drops (Map, Set, function).
+	GuardReplace int `json:"guard_replace,omitempty"`
+	GuardShadow  int `json:"guard_shadow,omitempty"`
+	GuardNotice  int `json:"guard_notice,omitempty"`
+
 	Transcript []Msg `json:"-"`
 }
 
@@ -85,8 +92,8 @@ const protocolTail = "- log() what you need to read yourself: counts, names, sma
 // C's is the library's own (agentloop.TextEmissionSystemPrompt).
 var carryLine = map[string]string{
 	ArmScript: "- Each script runs fresh: nothing carries over to the next script. What you need again, fetch again or read from your earlier output.\n",
-	ArmMain:   "- Each reply defines function main(state) { … return state; }. It is called with what the previous main returned ({} the first time), and only what it returns carries over, saved with JSON.stringify. You see its shape, not its values.\n",
-	ArmState:  "- Each script runs fresh; only `state` carries over, saved with JSON.stringify. You see its shape, not its values.\n",
+	ArmMain:   "- Each reply defines function main(s) { … return s; }. It is called with what the previous main returned ({} the first time), and only what it returns carries over, saved with JSON.stringify. You see its shape, not its values.\n",
+	ArmState:  "- Each script runs in a fresh scope; only `state` carries over.\n",
 	ArmData:   "- Each script runs fresh; only the global `data` carries over, saved with JSON.stringify. Its current value is shown to you before each script.\n",
 }
 
@@ -96,7 +103,7 @@ const answerLogDecl = "/** End the task and give result (markdown or JSON) to th
 var carryDecl = map[string]string{
 	ArmScript: "",
 	ArmMain:   "\n/** You define it in every reply. It gets what the previous main returned ({} the first time); what it returns is kept for the next one. */\ndeclare function main(state: Record<string, any>): Record<string, any>;",
-	ArmState:  "\n/** Persists between your scripts. You see its shape, not its values. */\ndeclare const state: Record<string, any>;",
+	ArmState:  "\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record<string, any>;",
 	ArmData:   "\n/** Persists between your scripts. Its current value is shown to you before each script. */\ndeclare let data: Record<string, any>;",
 }
 
@@ -113,10 +120,10 @@ func wrap(arm, code string) string {
 		// A script without main is run as it stands, so state assigned at
 		// the top level still carries: the arm's prompt asks for main, and
 		// noMain counts how often a model ignores that.
-		return code + "\n;if (typeof main === 'function') { const __next = main(state); state = (__next === undefined || __next === null) ? {} : __next; }"
+		return code + "\n;if (typeof main === 'function') { const __next = main(state); if (__next !== state) { for (const __k of Object.keys(state)) delete state[__k]; Object.assign(state, __next); } }"
 	case ArmData:
 		// On the script's first line, so error line numbers stay right.
-		return "globalThis.data = state; " + code + "\n;state = globalThis.data;"
+		return "globalThis.data = state; " + code + "\n;if (globalThis.data !== state) { for (const __k of Object.keys(state)) delete state[__k]; Object.assign(state, globalThis.data); }"
 	}
 	return code
 }
@@ -271,6 +278,11 @@ func DriveCode(ctx context.Context, c *Chat, m Model, arm string, sb *sandbox.Sa
 					logs = "(no output)"
 				}
 				out += logs
+				// As agentloop does: remarks about what the turn did to
+				// state (a Map saved as {}) follow the script's logs.
+				for _, n := range sb.TakeNotices() {
+					out += "\n\nNOTICE: " + n
+				}
 			}
 			first = false
 			history = append(history, Msg{Role: "user", Content: out})
@@ -398,6 +410,7 @@ func jsonEscape(s string) string {
 
 // finish checks the outcome and, when the run failed, names why.
 func finish(r *Result, t Task, w *World) {
+	r.GuardReplace, r.GuardShadow, r.GuardNotice = guardCounts(r.Transcript)
 	o := &Outcome{Answers: r.Answers, Calls: r.Calls, Tickets: w.Tickets()}
 	r.Pass, r.Expect = t.Check(o)
 	if !r.Pass {
@@ -455,6 +468,31 @@ func classify(r *Result, t Task, o *Outcome) string {
 	}
 	return "wrong_answer"
 }
+
+// guardCounts counts the turns in which the state guard spoke, read back
+// out of what the model was shown; the texts are the sandbox's
+// (sandbox/state.go).
+func guardCounts(ms []Msg) (replace, shadow, notice int) {
+	for _, m := range ms {
+		c, ok := m.Content.(string)
+		if !ok || m.Role != "user" || !strings.HasPrefix(c, "Execution result:") {
+			continue
+		}
+		// Turns, not occurrences: a retry hint may quote the error again.
+		if strings.Contains(c, "state cannot be replaced") {
+			replace++
+		}
+		if strings.Contains(c, "declares its own `state`") {
+			shadow++
+		}
+		if stateNotice.MatchString(c) {
+			notice++
+		}
+	}
+	return
+}
+
+var stateNotice = regexp.MustCompile(`NOTICE: (state\b|\d+ more values in state)`)
 
 var undefinedRef = regexp.MustCompile(`ReferenceError: ([\pL_$][\pL\pN_$]*) is not defined`)
 

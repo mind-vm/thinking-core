@@ -20,10 +20,12 @@ import "strings"
 // reply or wrote the sandbox's output itself (down to an invented
 // answer()) in 12 of 24 first turns; with it, 24 of 24 were clean.
 //
-// The state line says what the runtime does in JavaScript's own terms —
-// a fresh scope per script, state round-tripped through JSON.stringify —
-// so a model that keeps rows in a local variable, or puts a Map in state,
-// knows from the prompt why the next script sees nothing.
+// The bullet states only the one thing a model cannot see in the code it
+// writes — each script gets a fresh scope, so a local variable is gone next
+// turn. What state is (saved with JSON.stringify, shape not values, fields
+// added not replaced) sits on its declaration in the sandbox's core
+// declarations, where the model reads it beside the type; the sandbox throws
+// on `state = …` (see sandbox.defineState), so the error carries the rest.
 //
 // The finish sentence stays this short on purpose. A small model calling
 // answer() as a progress report is handled by the loop (see
@@ -49,7 +51,7 @@ func textEmissionPrompt(userOutput bool) string {
 }
 
 const textEmissionTemplate = "You solve tasks by writing JavaScript. Reply with exactly one ```javascript block and nothing else, then stop: it runs in a sandbox, and what it logs comes back to you as the next message. Continue like that until {{finish}}.\n\n" +
-	"- Each script runs fresh; only `state` carries over, saved with JSON.stringify. You see its shape, not its values.\n" +
+	"- Each script runs in a fresh scope; only `state` carries over.\n" +
 	"- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n" +
 	"- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is."
 

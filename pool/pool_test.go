@@ -322,3 +322,30 @@ func TestSandboxPool_ConcurrentBuildSerializes(t *testing.T) {
 		t.Errorf("expected builds-1 cleanups for lost races, got builds=%d cleanups=%d", fb.builds, len(fb.cleanups))
 	}
 }
+
+// state is an accessor defined once per sandbox: a pooled sandbox keeps
+// refusing replacement on every later run, and one session's state never
+// shows up in another session's sandbox.
+func TestSandboxPool_StateStaysProtectedAndPrivate(t *testing.T) {
+	p := pool.New(&fakeBuilder{}, pool.Options{})
+	defer p.Close()
+
+	a1, release, _ := p.Build(context.Background(), agentloop.Session{ID: "a"}, agentloop.Scope{}, nil)
+	if _, _, err := a1.ExecuteTurn(`state.secret = "A"`, nil); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	a2, release, _ := p.Build(context.Background(), agentloop.Session{ID: "a"}, agentloop.Scope{}, nil)
+	defer release()
+	if a2 != a1 {
+		t.Fatal("session a did not get its sandbox back")
+	}
+	if _, _, err := a2.ExecuteTurn(`state = {}`, nil); err == nil {
+		t.Error("the reused sandbox accepted state = {}")
+	}
+	b, releaseB, _ := p.Build(context.Background(), agentloop.Session{ID: "b"}, agentloop.Scope{}, nil)
+	defer releaseB()
+	if _, ret, err := b.ExecuteTurn(`state.seen = typeof state.secret`, nil); err != nil || string(ret) != `{"seen":"undefined"}` {
+		t.Errorf("session b saw %s, %v", ret, err)
+	}
+}

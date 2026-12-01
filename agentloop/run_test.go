@@ -508,7 +508,7 @@ func TestRun_ProtocolReplacesTheDefaultContract(t *testing.T) {
 // summary reports exactly the withheld delta.
 func TestRun_DataBytesCarried(t *testing.T) {
 	// A payload big enough that the digest is obviously smaller.
-	big := `state = (function(args){ var blob = ''; for (var i = 0; i < 200; i++) blob += 'record-' + i + ';'; return { blob: blob, count: 200 }; })(state);`
+	big := `state.v = (function(args){ var blob = ''; for (var i = 0; i < 200; i++) blob += 'record-' + i + ';'; return { blob: blob, count: 200 }; })(state);`
 	fake := newFakeLLM("fake",
 		llm.CompletionResponse{Content: "```javascript\n" + big + "\n```"},
 		llm.CompletionResponse{Content: "DONE\nStored."},

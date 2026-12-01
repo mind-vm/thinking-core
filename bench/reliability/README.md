@@ -20,7 +20,7 @@ reaches the next step differs.
 | arm | how the model acts | what carries to the next step |
 |---|---|---|
 | A-script | one JavaScript block per reply | nothing; only what it logged is in the conversation |
-| B-main | a block defining `function main(state) { … return state }` | what `main` returned; its shape is shown |
+| B-main | a block defining `function main(s) { … return s }` | what `main` returned; its shape is shown |
 | C-state | a plain script (the library's protocol today) | the global `state`; its shape is shown |
 | D-data | a plain script over a global `data` | `data`; its *values* are shown each turn (the first thinking-core) |
 | E-tools | native tool calls | every tool result, in the conversation |
@@ -65,4 +65,8 @@ every arm end to end against a scripted fake model, with no key; the root
 The models are in `../cmd/reliability/main.go`: open-weight or cheap models on
 Eden AI's EU endpoint with zero data retention, at their list price.
 
-Results: [docs/bench/01-reliability.md](../../docs/bench/01-reliability.md).
+Results: [docs/bench/01-reliability.md](../../docs/bench/01-reliability.md);
+arms C and L again with `state` that cannot be replaced (step 3):
+[docs/bench/03-state-guard.md](../../docs/bench/03-state-guard.md). Each result line
+counts the turns in which that guard spoke (`guard_replace`, `guard_shadow`,
+`guard_notice`).

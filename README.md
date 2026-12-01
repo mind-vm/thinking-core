@@ -170,9 +170,14 @@ A failed request is retried up to three times by default — set
 ### Scripts and state
 
 The model writes plain scripts. Data it wants to keep goes into `state`
-(`state.rows = rows`, or `state = {…}`); the next script finds it there, and
-the model is shown its shape, not its values. A script that throws leaves
-state as it was. Each script runs in its own scope, so locals do not leak
+by adding fields (`state.rows = rows`); the next script finds it there, and
+the model is shown its shape, not its values. `state` itself cannot be
+replaced: `state = {…}` throws a TypeError that says to set fields instead,
+and a script that declares its own `state` (`let state`, a parameter, a
+function) is refused before it runs, because either would silently drop
+what was kept. A Map, a Set, a class instance or a function put in state
+cannot be saved as JSON; the turn's result carries a notice naming the
+path. A script that throws leaves state as it was. Each script runs in its own scope, so locals do not leak
 and a top-level `const` can be declared again next turn. The whole protocol
 prompt is four lines (`TextEmissionSystemPrompt`); `RunRequest.InitialState`
 seeds state for the first script.

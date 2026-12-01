@@ -24,7 +24,9 @@ log(rows.length, "open");     // what the model reads
 agentloop executes that script in a sandboxed
 [goja](https://github.com/dop251/goja) runtime — a pure-Go JS engine, no
 subprocess, no V8. Whatever the script leaves in `state` is `state` again in
-the *next* turn.
+the *next* turn. The model adds fields to `state`; it cannot replace it
+(`state = {…}` throws, with the fix in the message), so a slip cannot wipe
+what was kept.
 
 A run ends when the script calls `answer(result)` — an explicit signal that
 the agent is done, rather than agentloop guessing from the shape of the

@@ -312,12 +312,14 @@ func TestPackDeclaresItsPrimitives(t *testing.T) {
 // result, via the same state protocol the loop uses.
 func execString(t *testing.T, sb *sandbox.Sandbox, expr string) string {
 	t.Helper()
-	_, ret, err := sb.ExecuteTurn("state = (function(args){ return "+expr+"; })(state);", json.RawMessage(`{}`))
+	_, ret, err := sb.ExecuteTurn("state.v = (function(args){ return "+expr+"; })(state);", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatalf("execute %s: %v", expr, err)
 	}
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(ret, &m)
 	var out string
-	if err := json.Unmarshal(ret, &out); err != nil {
+	if err := json.Unmarshal(m["v"], &out); err != nil {
 		t.Fatalf("unmarshal %s: %v", ret, err)
 	}
 	return out

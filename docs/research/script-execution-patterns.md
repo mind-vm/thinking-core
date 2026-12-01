@@ -114,6 +114,13 @@ an error costs one turn, a silent loss costs a wrong answer — argues for
 turning them into notices (shadowed `state`, keys that disappeared). That is a
 small change in the loop, not decided here.
 
+**Follow-up.** The first four rows no longer pass silently: `state` is now an
+accessor whose setter throws (`state = x`, `state = null`,
+`globalThis.state = x`), a script that declares its own `state` is refused
+before it runs, and a Map, Set, function or class instance in state is named
+by path in a notice in that turn's result. See
+[ADR-0017](../adr/0017-scripts-keep-data-in-state.md), revision 2026-12-01.
+
 ## Measured and unmeasured
 
 **Measured:** carry vs no carry (matters only on tasks that need a second

@@ -71,6 +71,17 @@ type Sandbox struct {
 	// script runs: a script that reassigns JSON must not change how its
 	// state is saved.
 	stringify goja.Callable
+	// parseJSON is JSON.parse taken the same way, for hydrating state.
+	parseJSON goja.Callable
+	// objectProto is Object.prototype, to tell a plain object from a class
+	// instance when saveState looks for values JSON cannot keep.
+	objectProto *goja.Object
+	// stateVal is what the global `state` reads. The global is an accessor
+	// defined in New, not a plain property: see defineState.
+	stateVal goja.Value
+	// notices are model-visible remarks about the turn that are not errors
+	// (a Map in state saved as {}); the loop collects them with TakeNotices.
+	notices []string
 	// clock is the running execution's timeout; nil outside Execute and when
 	// the timeout is disabled. Only the goroutine running the script touches
 	// the field; the clock itself is safe against its own timer goroutine.
@@ -96,6 +107,9 @@ func New(packs ...Pack) *Sandbox {
 	// Core primitives — always present.
 	s.registerCorePrimitives()
 	s.stringify, _ = goja.AssertFunction(rt.Get("JSON").ToObject(rt).Get("stringify"))
+	s.parseJSON, _ = goja.AssertFunction(rt.Get("JSON").ToObject(rt).Get("parse"))
+	s.objectProto = rt.Get("Object").ToObject(rt).Get("prototype").ToObject(rt)
+	s.defineState()
 
 	// Register packs.
 	for _, p := range packs {
@@ -316,7 +330,7 @@ declare function exit(message?: string): void;
 // help() lists them.
 const defaultCorePrompt = `{{finish}}/** Show values to yourself; you read them before writing the next script. */
 declare function log(...values: any[]): void;
-/** Persists between your scripts. You see its shape, not its values. */
+/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */
 declare const state: Record<string, any>;`
 
 // SetCorePrompt replaces the core declarations in SystemPrompt, for an
@@ -553,17 +567,19 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 		}
 	}()
 
-	// Inject `state` (what the previous script left there). Hydrate via
-	// JSON.parse for an ES5.1-safe round-trip; an empty/invalid blob
-	// yields {}.
-	if len(stateJSON) == 0 || string(stateJSON) == "null" {
-		_ = s.runtime.Set("state", s.runtime.NewObject())
-	} else if escaped, mErr := json.Marshal(string(stateJSON)); mErr == nil {
-		if _, pErr := s.runtime.RunString("state = JSON.parse(" + string(escaped) + ");"); pErr != nil {
-			_ = s.runtime.Set("state", s.runtime.NewObject())
-		}
-	} else {
-		_ = s.runtime.Set("state", s.runtime.NewObject())
+	// Hand the previous state to the accessor defined in New; an
+	// empty/invalid blob yields {}. Reset afterwards so a pooled sandbox
+	// does not hold the last script's data until the next turn.
+	s.notices = nil
+	s.stateVal = s.hydrateState(stateJSON)
+	defer func() { s.stateVal = s.runtime.NewObject() }()
+
+	// A `state` of the script's own would hide the carried one, and the
+	// turn would then keep nothing, silently; see declaresState.
+	if declaresState(code) {
+		err = errors.New(stateShadowedMsg)
+		s.Emit(Event{Kind: EventError, Summary: "script error", Detail: err.Error()})
+		return "", nil, err
 	}
 
 	// Inject `blocks`, the reply's other fenced blocks, as a real array.
@@ -574,8 +590,8 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	}
 
 	// The script runs in a closure of its own, so a top-level const may be
-	// declared again next turn; state is read back afterwards, so both
-	// state.x = … and state = {…} carry.
+	// declared again next turn. state itself cannot be replaced (its setter
+	// throws), so what the script changed inside it is what carries.
 	_, runErr := s.runtime.RunString("(function(){\n" + code + "\n})()")
 	if runErr != nil {
 		s.runtime.ClearInterrupt()
@@ -609,7 +625,7 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 // What JSON.stringify throws on (a cycle, a BigInt) is the script's error,
 // as it would be in any JS program; the caller keeps the previous state.
 func (s *Sandbox) saveState() (json.RawMessage, error) {
-	val := s.runtime.Get("state")
+	val := s.stateVal
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) || s.stringify == nil {
 		return nil, nil
 	}
@@ -621,6 +637,7 @@ func (s *Sandbox) saveState() (json.RawMessage, error) {
 		return nil, nil
 	}
 	encoded := out.String()
+	s.noticeUnsavable(val)
 	limit := s.maxStateBytes
 	if limit == 0 {
 		limit = DefaultMaxStateBytes
@@ -634,6 +651,15 @@ func (s *Sandbox) saveState() (json.RawMessage, error) {
 			len(encoded), limit)
 	}
 	return json.RawMessage(encoded), nil
+}
+
+// TakeNotices returns, and clears, the remarks the last turn left for the
+// model: things that did not fail the script but that it would otherwise
+// find out only a turn later, from a state that is missing something.
+func (s *Sandbox) TakeNotices() []string {
+	n := s.notices
+	s.notices = nil
+	return n
 }
 
 // DefaultMaxStateBytes caps the JSON a turn may leave in `state` when
