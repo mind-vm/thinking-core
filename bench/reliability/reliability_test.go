@@ -126,6 +126,22 @@ func TestScriptArmCarriesNothing(t *testing.T) {
 	}
 }
 
+// Arm C meets the state guard as the library does, and the run counts each
+// kind once per turn: a replace, a shadowing declaration, a Map notice.
+func TestStateGuardCounted(t *testing.T) {
+	steps := []string{
+		"state = {rows: loadOrderHistory()};",
+		"let state = {};",
+		"state.m = new Map(); log(getQuestion());",
+		"answer('none')",
+	}
+	f := &fakeModel{reply: func(n int, _ map[string]any) map[string]any { return script(steps[min(n, 3)]) }}
+	r := RunCode(context.Background(), serve(t, f), testModel, ArmState, task(t, "04-carry"))
+	if r.GuardReplace != 1 || r.GuardShadow != 1 || r.GuardNotice != 1 {
+		t.Fatalf("replace=%d shadow=%d notice=%d", r.GuardReplace, r.GuardShadow, r.GuardNotice)
+	}
+}
+
 // A main that forgets to return loses everything it held.
 func TestMainWithoutReturnLosesState(t *testing.T) {
 	steps := []string{"function main(s) { s.rows = loadOrderHistory(); }", "function main(s) { answer(String(state.rows)); return s; }"}

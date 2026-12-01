@@ -65,4 +65,8 @@ every arm end to end against a scripted fake model, with no key; the root
 The models are in `../cmd/reliability/main.go`: open-weight or cheap models on
 Eden AI's EU endpoint with zero data retention, at their list price.
 
-Results: [docs/bench/01-reliability.md](../../docs/bench/01-reliability.md).
+Results: [docs/bench/01-reliability.md](../../docs/bench/01-reliability.md);
+arms C and L again with `state` that cannot be replaced (step 3):
+[docs/bench/03-state-guard.md](../../docs/bench/03-state-guard.md). Each result line
+counts the turns in which that guard spoke (`guard_replace`, `guard_shadow`,
+`guard_notice`).
