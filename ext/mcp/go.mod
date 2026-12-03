@@ -2,7 +2,7 @@ module github.com/mind-vm/thinking-core/ext/mcp
 
 go 1.25.0
 
-require github.com/mind-vm/thinking-core v0.5.0
+require github.com/mind-vm/thinking-core v0.9.0
 
 require (
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
