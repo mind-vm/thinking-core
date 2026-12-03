@@ -375,10 +375,15 @@ platform-specific files (`ext/pack_exec_*.go`) is yours to catch:
 
 ## Releasing
 
-A release is an annotated tag on `main`, and that is all it is. A `v*`
-tag is already a Go module version — `go get` resolves it the moment it is
-pushed — and nothing runs on it: no workflow, no binaries, no release page.
-Anyone who wants a command builds it with `go install`.
+A release is an annotated tag on `main`. A `v*` tag is already a Go module
+version: `go get` resolves it the moment it is pushed. Pushing it also runs
+`.github/workflows/release.yml`, which has GoReleaser (`.goreleaser.yaml`)
+build the stock `agentloop` CLI (`./cmd/agentloop`) for linux, darwin and
+windows, attach the archives and `checksums.txt` to a GitHub release, and use
+the tag message as the release's header. That binary is the stock one; the
+`ext/mcp` build is not published and is installed with `go install`. The
+`browser/chrome/*` and `ext/mcp/*` tags are ignored by GoReleaser and publish
+nothing.
 
 **The tag message is the release's only explanation.** Its first line is
 the version; everything after it is the reason the number moved, what an
@@ -399,8 +404,9 @@ Three things will catch you:
   after the release its `require` names.
 - **`ext/mcp` is a separate module too**, with `ext/mcp/vX.Y.Z` tags, and its
   `require` on this module must name a release that contains `ext.MCPPack`
-  and `cmd/agentloop/cli`. Until that release exists, `go install` of its
-  command fails; the `replace` only helps inside the repository.
+  and `cmd/agentloop/cli`. It requires v0.9.0 and is tagged as
+  `ext/mcp/vX.Y.Z` after the PR that set that require; the `replace` only
+  helps inside the repository.
 
 ## Extending
 
