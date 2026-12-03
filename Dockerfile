@@ -8,8 +8,8 @@
 # a drift shows up as a failed build rather than a surprise toolchain download.
 FROM golang:1.25-alpine AS build
 WORKDIR /src
-# ext/mcp replaces the core with ../.., so the whole tree is the build context
-# and the go.mod files are fetched first to keep the module layer cached.
+# ext/mcp/go.work builds it against the core in ../.., so the whole tree is the
+# build context and the go.mod files are fetched first to keep the module layer cached.
 COPY go.mod go.sum ./
 COPY ext/mcp/go.mod ext/mcp/go.sum ./ext/mcp/
 RUN cd ext/mcp && go mod download

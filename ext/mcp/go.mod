@@ -44,9 +44,3 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 	modernc.org/sqlite v1.57.0 // indirect
 )
-
-// A replace, not a workspace, for the reason browser/chrome gives: a
-// go.work would pull this module's requirements into every `go` command run
-// from the repo root. Consumers ignore it and resolve the require above,
-// which has to name a published release containing ext.MCPPack.
-replace github.com/mind-vm/thinking-core => ../..

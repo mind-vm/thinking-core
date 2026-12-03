@@ -152,8 +152,8 @@ the agent is told so.
 server's tools functions of `require('mcp/name')`. Tools the server marks
 read-only run freely; the rest ask like a write does, and `--allow-mcp name`
 grants a server's tools up front. The stock binary links no MCP SDK and says so;
-install the one from `github.com/mind-vm/thinking-core/ext/mcp/cmd/agentloop`
-for this flag. A stdio server inherits only `PATH`, `HOME` and a few similar
+install the one from `github.com/mind-vm/thinking-core/ext/mcp/cmd/agentloop@latest`
+(`go install`) for this flag. A stdio server inherits only `PATH`, `HOME` and a few similar
 variables, never your API keys, and may still reach the network under
 `--no-network`; an HTTP server is refused there.
 

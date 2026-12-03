@@ -403,10 +403,13 @@ Three things will catch you:
   `browser/chrome/vX.Y.Z` tags and its own `require` on this module. Tag it
   after the release its `require` names.
 - **`ext/mcp` is a separate module too**, with `ext/mcp/vX.Y.Z` tags, and its
-  `require` on this module must name a release that contains `ext.MCPPack`
-  and `cmd/agentloop/cli`. It requires v0.9.0 and is tagged as
-  `ext/mcp/vX.Y.Z` after the PR that set that require; the `replace` only
-  helps inside the repository.
+  `require` on this module must name a release that contains everything
+  `ext/mcp` uses (`ext.MCPPack`, `cmd/agentloop/cli`). It has no `replace`,
+  because a `replace` makes `go install .../ext/mcp/cmd/agentloop@vX` fail;
+  `ext/mcp/go.work` (`use . ../..`) builds it against this repository's core
+  for local work and CI instead, and `go install ...@version` ignores it. When
+  `ext/mcp` needs core code that is not released yet, cut a core release
+  first, raise the `require`, then tag `ext/mcp/vX.Y.Z` after that PR.
 
 ## Extending
 
