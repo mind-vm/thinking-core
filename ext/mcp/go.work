@@ -1,0 +1,12 @@
+go 1.25.0
+
+// Local development and CI build this module against the core in this
+// repository. A go.work and not a `replace ../..` in go.mod: a replace
+// blocks `go install github.com/mind-vm/thinking-core/ext/mcp/cmd/agentloop@vX`,
+// while `go install ...@version` ignores workspace files. The file only
+// applies to go commands run from this directory, so root builds are
+// unaffected.
+use (
+	.
+	../..
+)
