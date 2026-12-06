@@ -17,6 +17,12 @@ export OPENAI_API_KEY=sk-...
 agentloop "What's 12 * 7? Reply with just the number."
 ```
 
+Each release tag also publishes prebuilt archives on GitHub, so no Go toolchain is
+needed: `agentloop_<version>_<os>_<arch>` is the stock CLI and
+`agentloop-mcp_<version>_<os>_<arch>` is the MCP-enabled one. Both contain a binary
+named `agentloop`. `go install github.com/mind-vm/thinking-core/ext/mcp/cmd/agentloop@latest`
+remains the source route to the MCP build.
+
 `agentloop doctor` checks the whole setup in one command: the resolved
 endpoint and model, one real request to confirm it answers, the workspace it
 would work in, and what it is permitted to do.

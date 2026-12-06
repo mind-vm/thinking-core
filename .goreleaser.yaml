@@ -3,6 +3,9 @@
 # The library needs nothing from this — a v* tag is already a Go module
 # version, and `go get` works whether or not a release exists. This exists so
 # people who want the command do not have to install a Go toolchain first.
+#
+# Two binaries ship from every v* tag: the stock CLI and the ext/mcp one, which
+# is the stock CLI plus MCP client support.
 version: 2
 
 project_name: agentloop
@@ -35,14 +38,54 @@ builds:
       - -s -w -X github.com/mind-vm/thinking-core/cmd/agentloop/cli.version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  # ext/mcp is its own module, so it is built from its own directory: that is
+  # what puts ext/mcp/go.work in effect, which resolves the core to this
+  # checkout rather than to the v0.9.0 its go.mod names. The binary is
+  # therefore the core at the tag being released, not an older one.
+  # Triggered by the core tag, not by ext/mcp/* tags (ignored below): one tag,
+  # one release, both binaries at the same version.
+  - id: agentloop-mcp
+    dir: ext/mcp
+    main: ./cmd/agentloop
+    binary: agentloop
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      # Same symbol as the stock build, so `agentloop version` reports the
+      # core version in both.
+      - -s -w -X github.com/mind-vm/thinking-core/cmd/agentloop/cli.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
 archives:
   - id: agentloop
+    ids: [agentloop]
     formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
     name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - README.md
+      - LICENSE
+
+  # The binary inside is still called agentloop, so this archive is a drop-in
+  # replacement for the stock one; only the archive name tells them apart.
+  - id: agentloop-mcp
+    ids: [agentloop-mcp]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}-mcp_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
       - README.md
       - LICENSE
@@ -87,3 +130,7 @@ release:
   # broken release.
   header: |
     {{ .TagBody }}
+
+    Two CLI archives are attached. `agentloop_*` is the stock CLI;
+    `agentloop-mcp_*` is the same CLI with MCP client support (the `mcp`
+    config section, `--mcp`). Both contain a binary named `agentloop`.
