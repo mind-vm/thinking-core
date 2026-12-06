@@ -378,12 +378,15 @@ platform-specific files (`ext/pack_exec_*.go`) is yours to catch:
 A release is an annotated tag on `main`. A `v*` tag is already a Go module
 version: `go get` resolves it the moment it is pushed. Pushing it also runs
 `.github/workflows/release.yml`, which has GoReleaser (`.goreleaser.yaml`)
-build the stock `agentloop` CLI (`./cmd/agentloop`) for linux, darwin and
-windows, attach the archives and `checksums.txt` to a GitHub release, and use
-the tag message as the release's header. That binary is the stock one; the
-`ext/mcp` build is not published and is installed with `go install`. The
-`browser/chrome/*` and `ext/mcp/*` tags are ignored by GoReleaser and publish
-nothing.
+build two CLIs for linux, darwin and windows: the stock `agentloop`
+(`agentloop_<version>_<os>_<arch>`, from `./cmd/agentloop`) and the MCP-enabled
+one (`agentloop-mcp_<version>_<os>_<arch>`, from `ext/mcp/cmd/agentloop`, built
+against the core at the tag through `ext/mcp/go.work`). Both archives hold a
+binary named `agentloop`, and both are attached to the GitHub release with
+`checksums.txt`; the tag message is the release's header. `go install
+github.com/mind-vm/thinking-core/ext/mcp/cmd/agentloop@latest` remains the
+source route to the MCP build. The `browser/chrome/*` and `ext/mcp/*` tags are
+ignored by GoReleaser and publish nothing.
 
 **The tag message is the release's only explanation.** Its first line is
 the version; everything after it is the reason the number moved, what an
