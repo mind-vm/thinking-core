@@ -148,7 +148,7 @@ func TestMCPPack_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sb := sandbox.New(sandbox.RequirePack(ctx), pack)
+	sb := sandbox.New(sandbox.RequirePack(), pack)
 	sb.SetPolicy(sandbox.DefaultPolicy{AllowTools: []string{"mcp.demo.boom"}})
 
 	out, err := sb.Execute(`

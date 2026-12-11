@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"strings"
 
-	"github.com/dop251/goja"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -44,37 +43,27 @@ declare module 'markdown' {
   m.sections(md) — Split by heading into [{heading, level, content, links}]
   m.plain(md) — Strip formatting, return plain text`,
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			// Register Go-backed parsing functions
-			_ = rt.Set("_md_links", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0).String()
-				return rt.ToValue(mdLinks([]byte(md)))
-			})
-
-			_ = rt.Set("_md_headings", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0).String()
-				return rt.ToValue(mdHeadings([]byte(md)))
-			})
-
-			_ = rt.Set("_md_items", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0).String()
-				return rt.ToValue(mdItems([]byte(md)))
-			})
-
-			_ = rt.Set("_md_sections", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0).String()
-				return rt.ToValue(mdSections([]byte(md)))
-			})
-
-			_ = rt.Set("_md_plain", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0).String()
-				return rt.ToValue(mdPlain([]byte(md)))
-			})
-
-			// Register JS wrapper module for require('markdown')
+		Funcs: []FuncSpec{
+			mdFunc("_md_links", func(md []byte) any { return mdLinks(md) }),
+			mdFunc("_md_headings", func(md []byte) any { return mdHeadings(md) }),
+			mdFunc("_md_items", func(md []byte) any { return mdItems(md) }),
+			mdFunc("_md_sections", func(md []byte) any { return mdSections(md) }),
+			mdFunc("_md_plain", func(md []byte) any { return mdPlain(md) }),
+		},
+		Install: func(s *Sandbox) {
+			// The JS wrapper module for require('markdown').
 			s.AddSkillCode("markdown", markdownModuleJS)
 		},
 	}
+}
+
+// mdFunc is one of the pure parsing functions behind require('markdown'). It
+// takes the text as the script wrote it, undefined included, as ""; they are
+// Compute: nothing leaves the runtime.
+func mdFunc(name string, parse func(md []byte) any) FuncSpec {
+	return FuncSpec{Name: name, Class: Compute, Handler: func(c Call) (any, error) {
+		return parse([]byte(c.String(0))), nil
+	}}
 }
 
 var markdownModuleJS = strings.TrimSpace(`

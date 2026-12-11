@@ -201,6 +201,9 @@ func (c Call) Value(i int) goja.Value {
 	return c.values[i]
 }
 
+// Arg is argument i as exported, nil when missing, undefined or null.
+func (c Call) Arg(i int) any { return c.arg(i) }
+
 func (c Call) arg(i int) any {
 	if i < 0 || i >= len(c.Args) {
 		return nil

@@ -170,7 +170,7 @@ func TestOpenAPIPack_GeneratedFunctionsCallTheRealAPI(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	s := sandbox.New(sandbox.RequirePack(ctx), sandbox.FetchPack(ctx, nil), pack)
+	s := sandbox.New(sandbox.RequirePack(), sandbox.FetchPack(ctx), pack)
 
 	out, err := s.Execute(`
 		var api = require("pet-store");
@@ -235,7 +235,7 @@ func TestOpenAPIPack_GeneratedFunctionsCallTheRealAPI(t *testing.T) {
 }
 
 // TestOpenAPIPack_RequireIsPolicyGatedByName confirms require("pet-store")
-// goes through the same per-module PolicyChecker gate as any other
+// goes through the same per-module gate as any other
 // skill — DefaultPolicy denies nothing by name by default, so a policy
 // that explicitly denies it must block the require() call.
 func TestOpenAPIPack_RequireIsPolicyGatedByName(t *testing.T) {
@@ -246,20 +246,16 @@ func TestOpenAPIPack_RequireIsPolicyGatedByName(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	s := sandbox.New(sandbox.RequirePack(ctx), sandbox.FetchPack(ctx, nil), pack)
-	s.SetPolicy(denyPolicy{tool: "pet-store"})
+	s := sandbox.New(sandbox.RequirePack(), sandbox.FetchPack(ctx), pack)
+	s.SetPolicy(sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+		if len(c.Targets) == 1 && c.Targets[0] == "pet-store" {
+			return sandbox.Deny("denied for test")
+		}
+		return sandbox.Allow()
+	}))
 
 	_, err = s.Execute(`require("pet-store")`)
 	if err == nil {
 		t.Fatalf("expected require(\"pet-store\") to be denied by policy")
 	}
-}
-
-type denyPolicy struct{ tool string }
-
-func (p denyPolicy) Check(_ context.Context, toolName string, _ map[string]any) (sandbox.PolicyCheckResult, error) {
-	if toolName == p.tool {
-		return sandbox.PolicyCheckResult{Allowed: false, Reason: "denied for test"}, nil
-	}
-	return sandbox.PolicyCheckResult{Allowed: true}, nil
 }

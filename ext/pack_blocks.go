@@ -8,8 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -115,60 +113,72 @@ declare function emitStats(spec: { id?: string; title?: string; cols?: number; i
 			"emitStats":    "emitStats({items, title?, cols?}) — show a grid of headline figures (KPIs).",
 			"charts":       chartsHelp(),
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			register := func(name, blockType string, check func(map[string]any) (map[string]any, error)) {
-				_ = rt.Set(name, func(call goja.FunctionCall) goja.Value {
-					spec, err := blockSpec(call.Argument(0))
-					if err == nil {
-						err = checkID(spec)
+		Funcs: []sandbox.FuncSpec{
+			{
+				Name:  "emitMarkdown",
+				Class: sandbox.Compute,
+				Handler: func(c sandbox.Call) (any, error) {
+					md := c.Arg(0)
+					if md == nil || strings.TrimSpace(c.String(0)) == "" {
+						return nil, fmt.Errorf("emitMarkdown: pass the markdown text as a string — nothing was shown")
 					}
-					if err == nil {
-						spec, err = check(spec)
+					payload := map[string]any{"markdown": c.String(0)}
+					if o := c.Map(1); o != nil {
+						if err := checkID(o); err != nil {
+							return nil, fmt.Errorf("emitMarkdown: %w — nothing was shown", err)
+						}
+						if id, ok := o["id"]; ok {
+							payload["id"] = id
+						}
 					}
-					if err != nil {
-						// One line: the loop keeps only the first line of a
-						// script error.
-						panic(rt.NewGoError(fmt.Errorf("%s: %w — nothing was shown", name, err)))
-					}
-					sb.Emit(sandbox.Event{Kind: sandbox.EventBlock, Summary: blockType, Payload: spec})
-					return goja.Undefined()
-				})
-			}
-			_ = rt.Set("emitMarkdown", func(call goja.FunctionCall) goja.Value {
-				md := call.Argument(0)
-				if goja.IsUndefined(md) || goja.IsNull(md) || strings.TrimSpace(md.String()) == "" {
-					panic(rt.NewGoError(fmt.Errorf("emitMarkdown: pass the markdown text as a string — nothing was shown")))
-				}
-				payload := map[string]any{"markdown": md.String()}
-				if o, ok := call.Argument(1).Export().(map[string]any); ok {
-					if err := checkID(o); err != nil {
-						panic(rt.NewGoError(fmt.Errorf("emitMarkdown: %w — nothing was shown", err)))
-					}
-					if id, ok := o["id"]; ok {
-						payload["id"] = id
-					}
-				}
-				sb.Emit(sandbox.Event{Kind: sandbox.EventBlock, Summary: "markdown", Payload: payload})
-				return goja.Undefined()
-			})
-			register("emitTable", "table", func(spec map[string]any) (map[string]any, error) {
+					c.Sandbox().Emit(sandbox.Event{Kind: sandbox.EventBlock, Summary: "markdown", Payload: payload})
+					return nil, nil
+				},
+			},
+			blockFunc("emitTable", "table", func(spec map[string]any) (map[string]any, error) {
 				return checkTable(spec, opts.maxTableRows())
-			})
-			register("emitChart", "chart", func(spec map[string]any) (map[string]any, error) {
+			}),
+			blockFunc("emitChart", "chart", func(spec map[string]any) (map[string]any, error) {
 				return checkChart(spec, opts.maxChartPoints())
-			})
-			register("emitStats", "stats", checkStats)
+			}),
+			blockFunc("emitStats", "stats", checkStats),
 		},
 	}
 }
 
-func blockSpec(v goja.Value) (map[string]any, error) {
-	if goja.IsUndefined(v) || goja.IsNull(v) {
+// blockFunc is one of the emit* primitives: it checks the spec and puts a
+// block on the event stream for a rich UI. Compute — nothing leaves the run
+// but the event.
+func blockFunc(name, blockType string, check func(map[string]any) (map[string]any, error)) sandbox.FuncSpec {
+	return sandbox.FuncSpec{
+		Name:  name,
+		Class: sandbox.Compute,
+		Handler: func(c sandbox.Call) (any, error) {
+			spec, err := blockSpec(c)
+			if err == nil {
+				err = checkID(spec)
+			}
+			if err == nil {
+				spec, err = check(spec)
+			}
+			if err != nil {
+				// One line: the loop keeps only the first line of a
+				// script error.
+				return nil, fmt.Errorf("%s: %w — nothing was shown", name, err)
+			}
+			c.Sandbox().Emit(sandbox.Event{Kind: sandbox.EventBlock, Summary: blockType, Payload: spec})
+			return nil, nil
+		},
+	}
+}
+
+func blockSpec(c sandbox.Call) (map[string]any, error) {
+	if c.Arg(0) == nil {
 		return nil, fmt.Errorf("pass a spec object")
 	}
-	m, ok := v.Export().(map[string]any)
+	m, ok := c.Arg(0).(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("pass a spec object, not %s", v.ExportType())
+		return nil, fmt.Errorf("pass a spec object, not %T", c.Arg(0))
 	}
 	return m, nil
 }

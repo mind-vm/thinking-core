@@ -161,13 +161,28 @@ func splitList(v string) []string {
 	return out
 }
 
-// policy is the PolicyChecker for this invocation.
+// policy is the Policy for this invocation.
 //
 // The loop installs a zero-value DefaultPolicy when none is configured,
 // which is the right shape but cannot carry the command grants
 // --allow-exec expresses, so one is built explicitly here.
-func (o *options) policy() sandbox.PolicyChecker {
+func (o *options) policy() sandbox.Policy {
 	return sandbox.DefaultPolicy{AllowCommands: o.execNames, AllowTools: o.mcpGrants}
+}
+
+// gateFor wires the sandbox's gate for this invocation: who answers an
+// approval, and where a yes is remembered.
+//
+// Under --approve deny nobody is asked, so the policy's own refusal reaches
+// the script — the text written for the model — instead of a decline it did
+// not earn. Under auto the prompter says yes, and the grant is recorded like
+// any other.
+func (o *options) gateFor(p *terminalPrompter, grants sandbox.GrantStore) func(agentloop.BuildContext) (sandbox.GateConfig, error) {
+	cfg := sandbox.GateConfig{Grants: grants}
+	if o.approval != approvalDeny {
+		cfg.Approvals = sandbox.AskForApproval(p)
+	}
+	return func(agentloop.BuildContext) (sandbox.GateConfig, error) { return cfg, nil }
 }
 
 // resolveApprovalMode settles how permission prompts get answered.
@@ -335,12 +350,12 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 
 	sess := &session{projectCx: projectCx, id: id, store: store, root: root}
 
-	// The prompter reads the session id through a closure because chat's
-	// /new changes it mid-process, and an approval must not carry across
-	// that boundary into a session the user meant to start clean.
-	prompter := newTerminalPrompter(in, os.Stderr, o.approval, store, func() string { return sess.id })
-	caps := buildCapabilities(o, client, prompter, prompter.questions(), root, warn)
-	mcpCaps, closers, err := mcpCapabilities(context.Background(), o, prompter)
+	// Approvals are remembered by the gate, per session: chat's /new starts a
+	// new session id, so an approval cannot carry across it into a session
+	// the user meant to start clean.
+	prompter := newTerminalPrompter(in, os.Stderr, o.approval)
+	caps := buildCapabilities(o, client, prompter.questions(), root, warn)
+	mcpCaps, closers, err := mcpCapabilities(context.Background(), o)
 	if err != nil {
 		root.Close()
 		if store != nil {
@@ -357,7 +372,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 		caps = append(caps, projectctx.Capabilities(docs)...)
 	}
 
-	sess.loop = agentloop.New(o.loopConfig(client, caps, sessions, steps))
+	sess.loop = agentloop.New(o.loopConfig(client, caps, sessions, steps, o.gateFor(prompter, sandbox.NewMemoryGrants())))
 	return sess, nil
 }
 
@@ -382,7 +397,7 @@ func (o *options) sized() bool { return o.contextWindow > 0 }
 // Split out of newSession because it is the part worth testing on its
 // own: newSession needs a provider, a database and a workspace, while
 // what the flags settle is exactly this struct.
-func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, sessions agentloop.SessionStore, steps agentloop.StepStore) agentloop.Config {
+func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, sessions agentloop.SessionStore, steps agentloop.StepStore, gate func(agentloop.BuildContext) (sandbox.GateConfig, error)) agentloop.Config {
 	cfg := agentloop.Config{
 		LLM:      client,
 		Sessions: sessions,
@@ -390,6 +405,7 @@ func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, ses
 		SandboxBuilder: &agentloop.DefaultSandboxBuilder{
 			Capabilities: caps,
 			MaxLogBytes:  o.profile().MaxLogBytes,
+			Gate:         gate,
 		},
 		Policy:        o.policy(),
 		Model:         o.model,

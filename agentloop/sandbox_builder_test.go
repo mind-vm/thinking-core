@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -22,9 +20,7 @@ func TestDefaultSandboxBuilder_RegistersCapabilityPacks(t *testing.T) {
 			return []sandbox.Pack{{
 				Name:        "say",
 				Description: "greet primitive",
-				Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-					_ = rt.Set("hello", func() string { return "hi" })
-				},
+				Funcs:       []sandbox.FuncSpec{{Name: "hello", Class: sandbox.Compute, Handler: func(sandbox.Call) (any, error) { return "hi", nil }}},
 			}}, nil
 		},
 	}
@@ -55,9 +51,7 @@ func TestDefaultSandboxBuilder_AppendsMetaPacks(t *testing.T) {
 				Name:        "demo",
 				Description: "demo cap",
 				Prompt:      "/** demo cap */ declare function demo(): void;",
-				Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-					_ = rt.Set("demo", func() {})
-				},
+				Funcs:       []sandbox.FuncSpec{{Name: "demo", Class: sandbox.Compute, Handler: func(sandbox.Call) (any, error) { return nil, nil }}},
 			}}, nil
 		},
 	}
@@ -93,9 +87,7 @@ func TestDefaultSandboxBuilder_CapabilityBuildErrorIsLogged(t *testing.T) {
 			return []sandbox.Pack{{
 				Name:        "ok",
 				Description: "ok",
-				Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-					_ = rt.Set("okmark", func() string { return "ok" })
-				},
+				Funcs:       []sandbox.FuncSpec{{Name: "okmark", Class: sandbox.Compute, Handler: func(sandbox.Call) (any, error) { return "ok", nil }}},
 			}}, nil
 		},
 	}

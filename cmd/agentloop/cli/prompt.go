@@ -2,15 +2,12 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/mind-vm/thinking-core/agentloopsql"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -46,7 +43,9 @@ func parseApprovalMode(s string) (approvalMode, error) {
 var errNoTerminal = errors.New("no terminal available to answer this prompt")
 
 // terminalPrompter implements sandbox.InputRequester against the
-// terminal, remembering approvals so a resumed session does not re-ask.
+// terminal. It does not remember answers: the sandbox's gate does, per
+// session, in a GrantStore, so a yes is recorded once and for every
+// function that shares it.
 //
 // It shares one buffered reader with whatever else reads stdin — the
 // chat REPL, in particular. Two independent bufio.Readers over the same
@@ -56,25 +55,10 @@ type terminalPrompter struct {
 	in   *bufio.Reader
 	out  io.Writer
 	mode approvalMode
-
-	// store persists approvals; nil for an ephemeral run, which simply
-	// forgets them when the process ends.
-	store *agentloopsql.Store
-	// sessionID is read at request time because chat's /new changes it
-	// mid-process, and grants must not carry across that boundary.
-	sessionID func() string
-
-	mu sync.Mutex
-	// remembered memoises this process's answers, so a run that asks the
-	// same question twice only troubles the user once even without a store.
-	remembered map[string]bool
 }
 
-func newTerminalPrompter(in *bufio.Reader, out io.Writer, mode approvalMode, store *agentloopsql.Store, sessionID func() string) *terminalPrompter {
-	return &terminalPrompter{
-		in: in, out: out, mode: mode, store: store, sessionID: sessionID,
-		remembered: map[string]bool{},
-	}
+func newTerminalPrompter(in *bufio.Reader, out io.Writer, mode approvalMode) *terminalPrompter {
+	return &terminalPrompter{in: in, out: out, mode: mode}
 }
 
 // Request implements sandbox.InputRequester.
@@ -107,17 +91,7 @@ func (p *terminalPrompter) confirm(req sandbox.InputRequestData) (any, error) {
 	case approvalDeny:
 		return false, nil
 	}
-
-	if granted, ok := p.recall(req.Message); ok {
-		return granted, nil
-	}
-
-	answer, err := p.yesNo(req)
-	if err != nil {
-		return nil, err
-	}
-	p.remember(req.Message, answer)
-	return answer, nil
+	return p.yesNo(req)
 }
 
 // yesNo puts one y/N question to the terminal and reads the answer.
@@ -133,15 +107,12 @@ func (p *terminalPrompter) yesNo(req sandbox.InputRequestData) (bool, error) {
 // questions returns the InputRequester behind the agent's ask()
 // primitive: the same terminal, none of the memory.
 //
-// The prompter remembers a confirm as a grant, and that is right for
-// "may I run this?" — a retried turn should not ask twice, and a yes is
-// worth keeping for the session. It is wrong for a question the script
-// itself is asking. "Delete the drafts?" answered yes once is not a
-// standing permission, must not be answered on the user's behalf next
-// time, and must not turn up in `sessions show` as something the
-// session approved. Auto and deny are likewise answers to "may I?", so
-// under either mode a question has no answer and reports errNoTerminal,
-// which is already how choice and text behave.
+// The gate's approval prompt goes through the prompter itself, where auto
+// and deny answer "may I?" for the user. That is wrong for a question the
+// script is asking. "Delete the drafts?" answered yes by --approve auto is
+// not an answer, and must not be given on the user's behalf. Under either
+// mode a question has no answer and reports errNoTerminal, which is already
+// how choice and text behave.
 func (p *terminalPrompter) questions() sandbox.InputRequester {
 	return questioner{p}
 }
@@ -293,51 +264,6 @@ func (p *terminalPrompter) readLine() (string, error) {
 		return "", fmt.Errorf("%w: %v", errNoTerminal, err)
 	}
 	return line, nil
-}
-
-// recall reports a remembered answer for this question, from this
-// process or from a previous run of the same session.
-func (p *terminalPrompter) recall(question string) (granted, known bool) {
-	p.mu.Lock()
-	if answer, ok := p.remembered[question]; ok {
-		p.mu.Unlock()
-		return answer, true
-	}
-	p.mu.Unlock()
-
-	if p.store == nil {
-		return false, false
-	}
-	ok, err := p.store.IsGranted(context.Background(), p.sessionID(), question)
-	if err != nil || !ok {
-		// A failed lookup means asking again — never assuming approval.
-		return false, false
-	}
-	fmt.Fprintf(p.out, "· already approved for this session: %s\n", question)
-	return true, true
-}
-
-// remember records an answer.
-//
-// Both answers are memoised for the rest of the process: a turn that
-// throws is re-run by the loop, and asking the same question again on
-// every retry is how a person gets trained to hit y without reading.
-//
-// Only an APPROVAL is persisted. A refusal that outlived the process
-// would silently block a capability the user might well allow next
-// time, with nothing on screen to explain why — so the next invocation
-// asks again.
-func (p *terminalPrompter) remember(question string, answer bool) {
-	p.mu.Lock()
-	p.remembered[question] = answer
-	p.mu.Unlock()
-
-	if !answer || p.store == nil {
-		return
-	}
-	if err := p.store.Grant(context.Background(), p.sessionID(), question); err != nil {
-		fmt.Fprintf(p.out, "· could not record the approval (it will be asked again): %s\n", err)
-	}
 }
 
 var _ sandbox.InputRequester = (*terminalPrompter)(nil)

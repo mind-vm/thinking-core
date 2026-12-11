@@ -55,7 +55,7 @@ func (a CodeBare) Run(ctx context.Context, model string, d *Data, task Task) Out
 	if err != nil {
 		return Outcome{Err: err}
 	}
-	sb := sandbox.New(sandbox.RequirePack(ctx), p)
+	sb := sandbox.New(sandbox.RequirePack(), p)
 	// The policy thinking-core states too: it allows the read-only tools.
 	sb.SetPolicy(sandbox.DefaultPolicy{})
 

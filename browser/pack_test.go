@@ -491,12 +491,12 @@ func TestPack_DefaultPolicyHonoursAllowlist(t *testing.T) {
 	wantCalls(t, d.calls, []string{"Navigate:https://shop.example.com/cart"})
 }
 
-// TestPack_PolicyCanDenyTheWholeTool confirms a checker that refuses
-// toolName "browser" stops every primitive, not just navigation.
+// TestPack_PolicyCanDenyTheWholeTool confirms a policy that refuses every
+// "browser." function stops every primitive, not just navigation.
 func TestPack_PolicyCanDenyTheWholeTool(t *testing.T) {
 	d := &fakeDriver{}
 	s := sandbox.New(browser.Pack(context.Background(), d, nil))
-	s.SetPolicy(denyBrowser{})
+	s.SetPolicy(denyBrowser)
 
 	for _, script := range []string{
 		`browser.goto("https://example.com")`,
@@ -512,11 +512,9 @@ func TestPack_PolicyCanDenyTheWholeTool(t *testing.T) {
 	}
 }
 
-type denyBrowser struct{}
-
-func (denyBrowser) Check(_ context.Context, tool string, _ map[string]any) (sandbox.PolicyCheckResult, error) {
-	if tool == "browser" {
-		return sandbox.PolicyCheckResult{Allowed: false, Reason: "browsing is off for this session"}, nil
+var denyBrowser = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+	if strings.HasPrefix(c.Name, "browser.") {
+		return sandbox.Deny("browsing is off for this session")
 	}
-	return sandbox.PolicyCheckResult{Allowed: true}, nil
-}
+	return sandbox.Allow()
+})

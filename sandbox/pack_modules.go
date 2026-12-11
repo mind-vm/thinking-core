@@ -121,7 +121,8 @@ func SkillPack(name, code, description string) Pack {
 		HelpEntries: map[string]string{
 			name: fmt.Sprintf("%s(args) — %s", name, description),
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
+		Install: func(s *Sandbox) {
+			rt := s.runtime
 			// Loadable via require(name).
 			s.AddSkillCode(name, code)
 
@@ -137,25 +138,34 @@ func SkillPack(name, code, description string) Pack {
 				return
 			}
 
-			// Public binding — emits the skill_call event around the
-			// underlying user function.
-			skillName := name
-			_ = rt.Set(name, func(call goja.FunctionCall) goja.Value {
-				s.Emit(Event{Kind: EventSkillCall, Summary: fmt.Sprintf("skill: %s", skillName)})
-				fn, ok := goja.AssertFunction(rt.Get(innerName))
-				if !ok {
-					panic(rt.NewGoError(fmt.Errorf("skill %s: not a function", skillName)))
-				}
-				var arg = goja.Undefined()
-				if len(call.Arguments) > 0 {
-					arg = call.Arguments[0]
-				}
-				result, err := fn(goja.Undefined(), arg)
-				if err != nil {
-					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("skill %s error", skillName), Detail: err.Error()})
-					panic(rt.NewGoError(err))
-				}
-				return result
+			// The public binding emits the skill_call event around the
+			// underlying user function. Its policy name is prefixed because a
+			// skill's name is the author's to choose, and one that shadowed a
+			// host function's would otherwise fail the whole sandbox build.
+			policyName := "skill." + name
+			if _, taken := s.specByName[policyName]; taken {
+				s.logs = append(s.logs, LogEntry{Message: fmt.Sprintf("skill %s: another skill of that name is already installed", name)})
+				return
+			}
+			s.Func(FuncSpec{
+				Name:   policyName,
+				Global: name,
+				Class:  Compute,
+				Handler: func(c Call) (any, error) {
+					s.Emit(Event{Kind: EventSkillCall, Summary: fmt.Sprintf("skill: %s", name)})
+					fn, ok := goja.AssertFunction(rt.Get(innerName))
+					if !ok {
+						return nil, fmt.Errorf("skill %s: not a function", name)
+					}
+					result, err := fn(goja.Undefined(), c.Value(0))
+					if err != nil {
+						s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("skill %s error", name), Detail: err.Error()})
+						// A JS error becomes a Go-side error with the same text:
+						// the skill's own stack is not the caller's to read.
+						panic(rt.NewGoError(err))
+					}
+					return result, nil
+				},
 			})
 		},
 	}

@@ -3,8 +3,6 @@ package sandbox
 import (
 	"slices"
 	"testing"
-
-	"github.com/dop251/goja"
 )
 
 // TestAutoReturn_LastLineContinuesAnEarlierOne covers a final line that
@@ -67,8 +65,8 @@ func TestExecute_MultiLineTemplateReachesThePackIntact(t *testing.T) {
 	}
 	for _, tc := range cases {
 		var got []string
-		s := New(Pack{Name: "rec", Register: func(rt *goja.Runtime, _ *Sandbox) {
-			_ = rt.Set("f", func(args ...string) { got = args })
+		s := New(Pack{Name: "rec", Install: func(s *Sandbox) {
+			_ = s.Runtime().Set("f", func(args ...string) { got = args })
 		}})
 		if _, err := s.Execute(tc.code); err != nil {
 			t.Errorf("Execute(%q): %v", tc.code, err)

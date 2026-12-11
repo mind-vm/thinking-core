@@ -19,16 +19,14 @@ var networkCapabilities = []string{"fetch", "http"}
 // place rather than reconstructing it, so a capability added to the
 // library later still reaches the CLI without a change here.
 //
-// Three edits. DefaultCapabilities builds FetchPack with a nil
-// InputRequester — the documented "no human available" case, where an
-// unapproved domain fails instead of asking — and a CLI does have a
-// human, so that capability's Build is swapped for one holding the
-// requester. The workspace pack is appended, rooted at the directory
+// Two edits. The workspace pack is appended, rooted at the directory
 // the invocation names. And because there is a human, the agent may
 // put a question to them: ask() is appended with asker, which is the
 // prompter's question-asking face rather than its permission-granting
-// one — see terminalPrompter.questions for why those differ.
-func buildCapabilities(o *options, client llm.Client, requester, asker sandbox.InputRequester, root *os.Root, warn func(string)) []agentloop.Capability {
+// one — see terminalPrompter.questions for why those differ. Who is
+// asked to approve a call is not a capability's business: the sandbox's
+// gate holds the prompter (see gateFor).
+func buildCapabilities(o *options, client llm.Client, asker sandbox.InputRequester, root *os.Root, warn func(string)) []agentloop.Capability {
 	caps := agentloop.DefaultCapabilities(client, o.model)
 
 	caps = append(caps, agentloop.Capability{
@@ -43,20 +41,6 @@ func buildCapabilities(o *options, client llm.Client, requester, asker sandbox.I
 		caps = slices.DeleteFunc(caps, func(c agentloop.Capability) bool {
 			return slices.Contains(networkCapabilities, c.Name)
 		})
-	} else {
-		patched := false
-		for i := range caps {
-			if caps[i].Name != "fetch" {
-				continue
-			}
-			caps[i].Build = func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-				return []sandbox.Pack{sandbox.FetchPack(bc.Ctx, requester)}, nil
-			}
-			patched = true
-		}
-		if !patched && warn != nil {
-			warn("no fetch capability to attach approval prompts to — unapproved domains will fail rather than ask")
-		}
 	}
 
 	if root != nil {
@@ -65,7 +49,7 @@ func buildCapabilities(o *options, client llm.Client, requester, asker sandbox.I
 			Description: "read and change files in the project directory",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
 				return []sandbox.Pack{
-					ext.WorkspacePack(bc.Ctx, root, ext.WorkspaceOptions{Approver: requester}),
+					ext.WorkspacePack(bc.Ctx, root, ext.WorkspaceOptions{}),
 				}, nil
 			},
 		})
@@ -77,10 +61,7 @@ func buildCapabilities(o *options, client llm.Client, requester, asker sandbox.I
 			Description: "run commands and read their output",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
 				return []sandbox.Pack{
-					ext.ExecPack(bc.Ctx, root, ext.ExecOptions{
-						Approver:   requester,
-						AllowShell: o.allowShell,
-					}),
+					ext.ExecPack(bc.Ctx, root, ext.ExecOptions{AllowShell: o.allowShell}),
 				}, nil
 			},
 		})

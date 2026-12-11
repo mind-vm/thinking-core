@@ -6,8 +6,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -91,24 +89,24 @@ declare function projectList(): ProjectDoc[];
 /** Read one project instruction file IN FULL. The "## Project instructions" section shows only each file's opening; call this before acting in an area an excerpted file covers. */
 declare function projectGet(name: string): string;`,
 		HelpEntries: helpEntries,
-		Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-			_ = rt.Set("projectList", func(goja.FunctionCall) goja.Value {
+		Funcs: []sandbox.FuncSpec{
+			{Name: "projectList", Class: sandbox.Read, Handler: func(sandbox.Call) (any, error) {
 				b, _ := json.Marshal(list)
 				var out any
 				_ = json.Unmarshal(b, &out)
-				return rt.ToValue(out)
-			})
-			_ = rt.Set("projectGet", func(call goja.FunctionCall) goja.Value {
-				name := call.Argument(0).String()
+				return out, nil
+			}},
+			{Name: "projectGet", Class: sandbox.Read, Handler: func(c sandbox.Call) (any, error) {
+				name := c.String(0)
 				if name == "" {
-					panic(rt.NewGoError(fmt.Errorf("projectGet: name is required")))
+					return nil, fmt.Errorf("projectGet: name is required")
 				}
 				if body, ok := resolveDoc(bodies, name); ok {
-					return rt.ToValue(body)
+					return body, nil
 				}
-				return rt.ToValue(fmt.Sprintf(
-					"No project instruction file named %q. Call projectList() to see the names.", name))
-			})
+				return fmt.Sprintf(
+					"No project instruction file named %q. Call projectList() to see the names.", name), nil
+			}},
 		},
 	}
 }

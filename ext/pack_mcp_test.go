@@ -82,16 +82,19 @@ func (r *mcpApprover) Request(d sandbox.InputRequestData) (any, error) {
 	return r.answer, r.err
 }
 
-func mcpSandbox(t *testing.T, f *fakeMCP, cfg ext.MCPConfig, policy sandbox.PolicyChecker) (*sandbox.Sandbox, sandbox.Pack) {
+func mcpSandbox(t *testing.T, f *fakeMCP, cfg ext.MCPConfig, policy sandbox.Policy, approver ...sandbox.InputRequester) (*sandbox.Sandbox, sandbox.Pack) {
 	t.Helper()
 	ctx := context.Background()
 	pack, err := ext.MCPPack(ctx, "gh", f, cfg)
 	if err != nil {
 		t.Fatalf("MCPPack: %v", err)
 	}
-	s := sandbox.New(sandbox.RequirePack(ctx), sandbox.SkillDiscoveryPack(nil), pack)
+	s := sandbox.New(sandbox.RequirePack(), sandbox.SkillDiscoveryPack(nil), pack)
 	if policy != nil {
 		s.SetPolicy(policy)
+	}
+	if len(approver) > 0 {
+		s.SetGate(sandbox.GateConfig{Approvals: sandbox.AskForApproval(approver[0])})
 	}
 	return s, pack
 }
@@ -284,7 +287,7 @@ func TestMCPPack_Grants(t *testing.T) {
 func TestMCPPack_AsksAndRemembers(t *testing.T) {
 	f := newFake()
 	ap := &mcpApprover{answer: true}
-	s, _ := mcpSandbox(t, f, ext.MCPConfig{Approver: ap}, sandbox.DefaultPolicy{})
+	s, _ := mcpSandbox(t, f, ext.MCPConfig{}, sandbox.DefaultPolicy{}, ap)
 
 	for i := 0; i < 3; i++ {
 		if _, err := s.Execute(`require("mcp/gh").createIssue({title:"t"})`); err != nil {
@@ -302,24 +305,27 @@ func TestMCPPack_AsksAndRemembers(t *testing.T) {
 	}
 }
 
-func TestMCPPack_DeclinedIsNotRemembered(t *testing.T) {
+// A no is not a grant, so it is not stored; but the sandbox does not ask the
+// same person the same question again within the run, or a script retrying
+// in a loop would talk its way into a yes.
+func TestMCPPack_DeclineIsRememberedForTheRunOnly(t *testing.T) {
 	f := newFake()
 	ap := &mcpApprover{answer: false}
-	s, _ := mcpSandbox(t, f, ext.MCPConfig{Approver: ap}, sandbox.DefaultPolicy{})
+	s, _ := mcpSandbox(t, f, ext.MCPConfig{}, sandbox.DefaultPolicy{}, ap)
 	for i := 0; i < 2; i++ {
 		_, err := s.Execute(`require("mcp/gh").createIssue({title:"t"})`)
 		if err == nil || !strings.Contains(err.Error(), "declined") {
 			t.Fatalf("err = %v", err)
 		}
 	}
-	if len(ap.asked) != 2 || len(f.calls) != 0 {
+	if len(ap.asked) != 1 || len(f.calls) != 0 {
 		t.Errorf("asked=%d calls=%v", len(ap.asked), f.calls)
 	}
 }
 
 func TestMCPPack_ReadOnlyNeverAsks(t *testing.T) {
 	ap := &mcpApprover{answer: true}
-	s, _ := mcpSandbox(t, newFake(), ext.MCPConfig{Approver: ap}, sandbox.DefaultPolicy{})
+	s, _ := mcpSandbox(t, newFake(), ext.MCPConfig{}, sandbox.DefaultPolicy{}, ap)
 	if _, err := s.Execute(`require("mcp/gh").ping()`); err != nil || len(ap.asked) != 0 {
 		t.Errorf("err=%v asked=%v", err, ap.asked)
 	}
@@ -328,26 +334,22 @@ func TestMCPPack_ReadOnlyNeverAsks(t *testing.T) {
 func TestMCPPack_PolicySeesArguments(t *testing.T) {
 	var seen map[string]any
 	var name string
-	pol := policyFunc(func(tool string, args map[string]any) (sandbox.PolicyCheckResult, error) {
-		if strings.HasPrefix(tool, "mcp.") {
-			name, seen = tool, args
+	var class sandbox.Class
+	pol := sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+		if strings.HasPrefix(c.Name, "mcp.") {
+			name, class = c.Name, c.Class
+			seen, _ = c.Args[0].(map[string]any)
 		}
-		return sandbox.PolicyCheckResult{Allowed: true}, nil
+		return sandbox.Allow()
 	})
 	s, _ := mcpSandbox(t, newFake(), ext.MCPConfig{}, pol)
 	if _, err := s.Execute(`require("mcp/gh").createIssue({title:"hi"})`); err != nil {
 		t.Fatal(err)
 	}
-	inner, _ := seen["arguments"].(map[string]any)
-	if name != "mcp.gh.create_issue" || seen["readOnly"] != false || seen["server"] != "gh" || inner["title"] != "hi" {
-		t.Errorf("name=%q args=%v", name, seen)
+	// The tool's own name, and its class from the server's readOnlyHint.
+	if name != "mcp.gh.create_issue" || class != sandbox.Irreversible || seen["title"] != "hi" {
+		t.Errorf("name=%q class=%v args=%v", name, class, seen)
 	}
-}
-
-type policyFunc func(string, map[string]any) (sandbox.PolicyCheckResult, error)
-
-func (p policyFunc) Check(_ context.Context, tool string, args map[string]any) (sandbox.PolicyCheckResult, error) {
-	return p(tool, args)
 }
 
 // --- construction ---------------------------------------------------

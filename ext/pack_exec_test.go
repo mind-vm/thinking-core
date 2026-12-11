@@ -16,7 +16,7 @@ import (
 )
 
 // execAt builds a sandbox with the exec pack rooted at a temp directory.
-func execAt(t *testing.T, opts ext.ExecOptions, policy sandbox.PolicyChecker) (*sandbox.Sandbox, string) {
+func execAt(t *testing.T, opts ext.ExecOptions, policy sandbox.Policy, approver ...sandbox.InputRequester) (*sandbox.Sandbox, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("these exercise POSIX shell behaviour")
@@ -35,6 +35,9 @@ func execAt(t *testing.T, opts ext.ExecOptions, policy sandbox.PolicyChecker) (*
 	sb := sandbox.New(ext.ExecPack(context.Background(), root, opts))
 	if policy != nil {
 		sb.SetPolicy(policy)
+	}
+	if len(approver) > 0 {
+		sb.SetGate(sandbox.GateConfig{Approvals: sandbox.AskForApproval(approver[0])})
 	}
 	return sb, dir
 }
@@ -273,8 +276,8 @@ func TestExecIsDeniedByTheDefaultPolicy(t *testing.T) {
 // run anything".
 func TestAllowCommandsGrantsByBasename(t *testing.T) {
 	approver := &recordingApprover{answer: false}
-	sb, _ := execAt(t, ext.ExecOptions{Approver: approver},
-		sandbox.DefaultPolicy{AllowCommands: []string{"echo"}})
+	sb, _ := execAt(t, ext.ExecOptions{},
+		sandbox.DefaultPolicy{AllowCommands: []string{"echo"}}, approver)
 
 	if got := run(t, sb, `return exec(["echo", "allowed"]).stdout.trim();`); got != `"allowed"` {
 		t.Errorf("got %s", got)
@@ -292,7 +295,7 @@ func TestAllowCommandsGrantsByBasename(t *testing.T) {
 
 func TestDeniedExecIsOfferedToTheUser(t *testing.T) {
 	approver := &recordingApprover{answer: true}
-	sb, _ := execAt(t, ext.ExecOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, _ := execAt(t, ext.ExecOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	if got := run(t, sb, `return exec(["echo", "hi"]).stdout.trim();`); got != `"hi"` {
 		t.Errorf("got %s", got)
@@ -309,7 +312,7 @@ func TestDeniedExecIsOfferedToTheUser(t *testing.T) {
 
 func TestRefusedExecDoesNotRun(t *testing.T) {
 	approver := &recordingApprover{answer: false}
-	sb, dir := execAt(t, ext.ExecOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, dir := execAt(t, ext.ExecOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	marker := filepath.Join(dir, "should-not-exist")
 	msg := runErr(t, sb, `return exec(["touch", `+strconvQuote(marker)+`]);`)

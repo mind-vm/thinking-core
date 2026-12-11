@@ -46,14 +46,9 @@ type WorkspaceOptions struct {
 	// hold credentials. Set explicitly to add vendor trees.
 	SkipDirs []string
 
-	// Approver is asked to allow a mutation the policy denied. Nil means
-	// no human is available, and a denied write simply fails — the same
-	// contract the fetch pack's InputRequester has.
-	Approver sandbox.InputRequester
-
 	// Refuse, when it returns a non-empty reason, refuses a writeFile or
 	// editFile on that path outright: before the policy, and without
-	// asking the Approver. It is for files no one should change by hand
+	// asking anyone. It is for files no one should change by hand
 	// — a lockfile, generated code — where a yes in the approval prompt
 	// would still be the wrong change. The reason reaches the model
 	// verbatim, so it should name what to do instead.
@@ -101,11 +96,11 @@ func (o WorkspaceOptions) skipDirs() []string {
 // enforced by the runtime rather than by path arithmetic here, which is
 // where this kind of thing is usually got wrong.
 //
-// Reads are ungated. Mutations are policy-gated as "writeFile" and
-// "editFile"; when the policy denies one and an Approver is configured,
-// the user is asked to allow it, and both primitives ask the same
-// question about a given path so approving an edit does not then
-// prompt again for a write to the same file.
+// Reads are Read calls, which DefaultPolicy allows. writeFile and editFile
+// are Write calls, so the policy decides them and, when it says Approve and
+// the sandbox's gate has someone to ask, the user is asked. Both share one
+// grant per path, so approving an edit does not then prompt again for a write
+// to the same file.
 func WorkspacePack(ctx context.Context, root *os.Root, opts WorkspaceOptions) sandbox.Pack {
 	w := &workspace{ctx: ctx, root: root, opts: opts}
 	for _, p := range opts.PreRead {
@@ -153,16 +148,96 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
   opts.limit caps matches. Binary and oversized files are skipped.
   Example: grep("func Test\\w+", { glob: "**/*.go", limit: 50 });`,
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			w.rt, w.sb = rt, sb
-			_ = rt.Set("readFile", w.readFile)
-			_ = rt.Set("writeFile", w.writeFile)
-			_ = rt.Set("editFile", w.editFile)
-			_ = rt.Set("listDir", w.listDir)
-			_ = rt.Set("glob", w.globFiles)
-			_ = rt.Set("grep", w.grep)
+		Funcs: []sandbox.FuncSpec{
+			{
+				Name:  "readFile",
+				Class: sandbox.Read,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.readFile(c.String(0), c.Map(1)), nil
+				},
+			},
+			{
+				Name:      "writeFile",
+				Class:     sandbox.Write,
+				Targets:   w.mutationTargets,
+				Validate:  func(c sandbox.Call) error { return w.validateWrite(c.String(0)) },
+				Ask:       askToModify,
+				GrantName: workspaceWriteGrant,
+				GrantKey:  pathKey,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.writeFile(c.String(0), c.String(1)), nil
+				},
+			},
+			{
+				Name:      "editFile",
+				Class:     sandbox.Write,
+				Targets:   w.mutationTargets,
+				Validate:  func(c sandbox.Call) error { return w.validateEdit(c.String(0), c.String(1), c.Map(3)) },
+				Ask:       askToModify,
+				GrantName: workspaceWriteGrant,
+				GrantKey:  pathKey,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.editFile(c.String(0), c.String(1), c.String(2), c.Map(3)), nil
+				},
+			},
+			{
+				Name:  "listDir",
+				Class: sandbox.Read,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.listDir(c.String(0)), nil
+				},
+			},
+			{
+				Name:  "glob",
+				Class: sandbox.Read,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.globFiles(c.String(0)), nil
+				},
+			},
+			{
+				Name:  "grep",
+				Class: sandbox.Read,
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.grep(c.String(0), c.Map(1)), nil
+				},
+			},
 		},
+		Install: func(sb *sandbox.Sandbox) { w.rt, w.sb = sb.Runtime(), sb },
 	}
+}
+
+// workspaceWriteGrant is the grant writeFile and editFile share: what a
+// person approves is changing a path, not which primitive did it.
+const workspaceWriteGrant = "workspace.write"
+
+func pathKey(c sandbox.Call) string {
+	if len(c.Targets) == 0 {
+		return ""
+	}
+	return c.Targets[0]
+}
+
+func askToModify(c sandbox.Call) string {
+	return fmt.Sprintf("Allow the agent to modify %s?", pathKey(c))
+}
+
+// mutationTargets is the path a writeFile or editFile is aimed at, in the
+// normalised form the grants and the policy both see. A path that does not
+// resolve has no target; Validate refuses it before anything asks.
+func (w *workspace) mutationTargets(args []any) []string {
+	name, _ := argAt(args, 0).(string)
+	rel, err := w.rel(name)
+	if err != nil {
+		return nil
+	}
+	return []string{rel}
+}
+
+func argAt(args []any, i int) any {
+	if i < len(args) {
+		return args[i]
+	}
+	return nil
 }
 
 type workspace struct {
@@ -188,14 +263,14 @@ func (w *workspace) markRead(rel string) {
 // requireRead refuses a mutation of a file the run has not looked at.
 // The refusal names the file and the one call that unblocks it: in this
 // loop the error string is the only documentation the model re-reads.
-func (w *workspace) requireRead(tool, rel string) {
+func (w *workspace) requireRead(tool, rel string) error {
 	if !w.opts.RequireReadBeforeWrite || w.read[rel] {
-		return
+		return nil
 	}
 	if _, err := w.root.Stat(rel); err != nil {
-		return // a new file has nothing to read
+		return nil // a new file has nothing to read
 	}
-	w.throw("%s: %s has not been read this run — call readFile(%q) first, then edit what it actually contains", tool, rel, rel)
+	return fmt.Errorf("%s: %s has not been read this run — call readFile(%q) first, then edit what it actually contains", tool, rel, rel)
 }
 
 // --- path handling --------------------------------------------------
@@ -229,58 +304,19 @@ func (w *workspace) throw(format string, args ...any) {
 	panic(w.rt.NewGoError(fmt.Errorf(format, args...)))
 }
 
-// --- authorisation --------------------------------------------------
-
-// authorize gates a mutation. The policy is consulted first, so a
-// deployment that grants writes outright never prompts; a denial then
-// becomes a question for the user, when there is someone to ask.
-//
-// Both mutating primitives ask the same question about a given path.
-// The approval is remembered by whatever answers it, so editing a file
-// and then writing it troubles the user once rather than twice.
-func (w *workspace) authorize(tool, rel string) {
-	res, err := w.sb.CheckPolicy(w.ctx, tool, map[string]any{"path": rel})
-	if err != nil {
-		w.throw("%s: policy check failed: %v", tool, err)
-	}
-	if res.Allowed {
-		return
-	}
-
-	reason := res.Reason
-	if reason == "" {
-		reason = "denied by policy"
-	}
-	if w.opts.Approver == nil {
-		w.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: tool + " blocked by policy", Detail: reason})
-		w.throw("%s: %s", tool, reason)
-	}
-
-	question := fmt.Sprintf("Allow the agent to modify %s?", rel)
-	w.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to modify " + rel})
-	value, err := w.sb.Request(w.opts.Approver, sandbox.InputRequestData{InputType: "confirm", Message: question})
-	if err != nil {
-		w.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "permission request failed", Detail: err.Error()})
-		w.throw("%s: %s (could not ask: %v)", tool, reason, err)
-	}
-	if approved, ok := value.(bool); !ok || !approved {
-		w.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "denied: " + rel})
-		w.throw("%s: the user declined to allow changes to %s", tool, rel)
-	}
-	w.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "approved: " + rel})
-}
-
-// refuse applies WorkspaceOptions.Refuse. It runs before requireRead
-// and authorize: reading a file first does not make it editable, and
-// nobody should be asked to approve a change that is wrong either way.
-func (w *workspace) refuse(tool, rel string) {
+// refuse applies WorkspaceOptions.Refuse. It runs before requireRead and
+// before the gate asks anyone: reading a file first does not make it
+// editable, and nobody should be asked to approve a change that is wrong
+// either way.
+func (w *workspace) refuse(tool, rel string) error {
 	if w.opts.Refuse == nil {
-		return
+		return nil
 	}
 	if reason := w.opts.Refuse(rel); reason != "" {
 		w.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: tool + " refused: " + rel, Detail: reason})
-		w.throw("%s: %s", tool, reason)
+		return fmt.Errorf("%s: %s", tool, reason)
 	}
+	return nil
 }
 
 // beforeWrite applies WorkspaceOptions.BeforeWrite.

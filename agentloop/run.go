@@ -70,9 +70,10 @@ type Config struct {
 	// SandboxBuilder constructs the sandbox for a Run. Required.
 	SandboxBuilder SandboxBuilder
 
-	// Policy gates side-effecting primitives. Optional; nil installs
-	// sandbox.DefaultPolicy (conservative: deny by default).
-	Policy sandbox.PolicyChecker
+	// Policy decides every host-function call a script makes. Optional; nil
+	// installs sandbox.DefaultPolicy (conservative: side effects need a
+	// person's approval, and without one are refused).
+	Policy sandbox.Policy
 
 	// Model is the default chat model when the session has none pinned.
 	// Optional; falls back to the LLM client's own default when empty.
@@ -360,7 +361,7 @@ func New(cfg Config) Loop {
 	}
 	if cfg.Policy == nil {
 		cfg.Policy = sandbox.DefaultPolicy{}
-		slog.Info("agentloop: no PolicyChecker configured — installing conservative sandbox.DefaultPolicy")
+		slog.Info("agentloop: no Policy configured — installing conservative sandbox.DefaultPolicy")
 	}
 	return &loop{cfg: cfg, tracer: resolveTracer(cfg.TracerProvider)}
 }

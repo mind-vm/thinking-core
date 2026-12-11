@@ -13,7 +13,7 @@ import (
 // sandbox holding only the ask capability's packs.
 func askSandbox(t *testing.T, p *terminalPrompter) *sandbox.Sandbox {
 	t.Helper()
-	caps := buildCapabilities(&options{}, nil, p, p.questions(), nil, nil)
+	caps := buildCapabilities(&options{}, nil, p.questions(), nil, nil)
 	for _, c := range caps {
 		if c.Name != "ask" {
 			continue
@@ -30,7 +30,7 @@ func askSandbox(t *testing.T, p *terminalPrompter) *sandbox.Sandbox {
 
 // A question reaches the terminal and its answer reaches the script.
 func TestAskReachesTheTerminal(t *testing.T) {
-	p, out := prompterFor(t, approvalPrompt, "y\n2\nAda\n", nil)
+	p, out := prompterFor(t, approvalPrompt, "y\n2\nAda\n")
 	sb := askSandbox(t, p)
 
 	got, err := sb.Execute(`ask({type: "confirm", message: "Go ahead?"})`)
@@ -62,10 +62,10 @@ func TestAskReachesTheTerminal(t *testing.T) {
 }
 
 // A question is not a permission: a yes is not remembered, so the same
-// question asked again is asked again, and it leaves no grant behind
-// for `sessions show` to list.
+// question asked again is asked again. ask() does not go through the gate's
+// grants, so it leaves nothing for `sessions show` to list either.
 func TestAskIsNotRemembered(t *testing.T) {
-	p, _ := prompterFor(t, approvalPrompt, "y\nn\n", nil)
+	p, _ := prompterFor(t, approvalPrompt, "y\nn\n")
 	sb := askSandbox(t, p)
 
 	first, err := sb.Execute(`ask({type: "confirm", message: "Delete the drafts?"})`)
@@ -79,9 +79,6 @@ func TestAskIsNotRemembered(t *testing.T) {
 	if first != "true" || second != "false" {
 		t.Fatalf("answers %q then %q; the second was answered from memory", first, second)
 	}
-	if _, known := p.recall("Delete the drafts?"); known {
-		t.Error("the question was recorded as a grant")
-	}
 }
 
 // --approve auto and deny answer "may I?", not questions. Under either,
@@ -90,7 +87,7 @@ func TestAskIsNotRemembered(t *testing.T) {
 func TestAskHasNoAnswerWithoutSomeoneToAsk(t *testing.T) {
 	for _, mode := range []approvalMode{approvalAuto, approvalDeny} {
 		t.Run(string(mode), func(t *testing.T) {
-			p, out := prompterFor(t, mode, "y\n", nil)
+			p, out := prompterFor(t, mode, "y\n")
 			sb := askSandbox(t, p)
 			_, err := sb.Execute(`ask({type: "confirm", message: "Go ahead?"})`)
 			if err == nil || !strings.Contains(err.Error(), errNoTerminal.Error()) {

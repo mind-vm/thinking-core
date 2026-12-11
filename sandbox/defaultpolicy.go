@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -11,42 +10,11 @@ import (
 	"strings"
 )
 
-// AllowAll is the explicit fail-open PolicyChecker. Every check passes
-// with no config. Use it in tests and in the rare deployment that
-// consciously wants ungated side effects — passing it is greppable and
-// reviewable, unlike a nil-means-open default.
-var AllowAll PolicyChecker = allowAllPolicy{}
-
-type allowAllPolicy struct{}
-
-func (allowAllPolicy) Check(context.Context, string, map[string]any) (PolicyCheckResult, error) {
-	return PolicyCheckResult{Allowed: true}, nil
-}
-
-// sideEffectTools are the primitives DefaultPolicy denies unless
-// explicitly granted: they move data out of the run (sendEmail), pull
-// sensitive material into it (secret), or change something on disk that
-// will still be changed after the run ends (writeFile, editFile).
-// fetch/http are handled by the URL rules instead.
-//
-// Workspace READS are deliberately absent. A read confined to the
-// workspace root cannot reach anything the user did not point the agent
-// at, and gating it would mean a permission prompt per file — which in
-// practice trains people to approve without reading. The mutations are
-// where the consequence is.
-var sideEffectTools = map[string]bool{
-	"sendEmail": true,
-	"secret":    true,
-	"writeFile": true,
-	"editFile":  true,
-	"exec":      true,
-}
-
-// DefaultPolicy is the conservative PolicyChecker agentloop's Loop
-// installs when Config.Policy is nil: side-effecting primitives are
-// denied unless explicitly granted, and fetch/http may not reach private
-// address ranges. The zero value is the safe default; a caller states
-// its grants:
+// DefaultPolicy is the conservative Policy agentloop's Loop installs when
+// Config.Policy is nil: side-effecting primitives need a person's approval
+// unless explicitly granted, and fetch/http/browser navigation may not reach
+// private address ranges without one. The zero value is the safe default; a
+// caller states its grants:
 //
 //	sandbox.DefaultPolicy{
 //	    AllowTools:       []string{"sendEmail"},
@@ -55,17 +23,16 @@ var sideEffectTools = map[string]bool{
 //
 // A caller that truly wants fail-open passes AllowAll.
 type DefaultPolicy struct {
-	// AllowTools grants side-effecting tool names ("sendEmail",
-	// "secret"). Empty means all of them are denied. An MCP tool is
+	// AllowTools grants side-effecting function names ("sendEmail",
+	// "secret"). Empty means all of them need approval. An MCP tool is
 	// "mcp.<server>.<tool>"; "mcp.<server>.*" grants every tool of one
 	// server.
 	AllowTools []string
 
 	// URLAllowPrefixes is the outbound allowlist for fetch/http and for
-	// browser navigation, matched by prefix (same semantics as
-	// URLAllowlistPolicy). Empty means public URLs are allowed (the
-	// fetch pack's per-domain user approval still applies); non-empty
-	// means only matching URLs are. An explicit prefix also overrides
+	// browser navigation, matched by prefix.
+	// Empty means public URLs are allowed; non-empty means only matching
+	// URLs are, and any other asks. An explicit prefix also overrides
 	// the private-network denial — listing an internal URL is a
 	// conscious decision.
 	URLAllowPrefixes []string
@@ -176,71 +143,14 @@ func (p DefaultPolicy) decideURLs(c Call) Decision {
 	return Allow()
 }
 
-// Check implements PolicyChecker.
-func (p DefaultPolicy) Check(_ context.Context, toolName string, args map[string]any) (PolicyCheckResult, error) {
-	switch toolName {
-	case "fetch", "http", "_http", "browser":
-		return p.checkURL(args)
-	case "exec":
-		if command, _ := args["command"].(string); command != "" &&
-			slices.Contains(p.AllowCommands, command) {
-			return PolicyCheckResult{Allowed: true}, nil
-		}
-	}
-	if strings.HasPrefix(toolName, "mcp.") {
-		return p.checkMCP(toolName, args), nil
-	}
-	if sideEffectTools[toolName] && !slices.Contains(p.AllowTools, toolName) {
-		return PolicyCheckResult{Allowed: false, Reason: p.refusal(toolName, args)}, nil
-	}
-	return PolicyCheckResult{Allowed: true}, nil
-}
-
-// checkMCP decides one MCP tool call, named "mcp.<server>.<tool>".
-//
-// MCP tools are not in sideEffectTools because the set is open: the names
-// come from whatever server was connected. The rule is inverted instead —
-// a tool is a side effect unless the server's own readOnlyHint says it is
-// not, the same reasoning as workspace reads: a read confined to what the
-// user pointed the agent at is not worth a prompt each. The hint is the
-// pack's to supply (ext.MCPPack passes it as args["readOnly"]); a caller
-// that does not trust a server sets MCPConfig.IgnoreReadOnlyHint, which
-// makes every tool of it a side effect here.
-//
-// AllowTools grants a tool by exact name, or a whole server with
-// "mcp.<server>.*". The wildcard is for MCP names only — it is not a
-// general glob, so "*" or "exec.*" in AllowTools still means nothing.
-func (p DefaultPolicy) checkMCP(toolName string, args map[string]any) PolicyCheckResult {
-	if ro, _ := args["readOnly"].(bool); ro {
-		return PolicyCheckResult{Allowed: true}
-	}
-	for _, grant := range p.AllowTools {
-		if grant == toolName {
-			return PolicyCheckResult{Allowed: true}
-		}
-		if prefix, ok := strings.CutSuffix(grant, "*"); ok && strings.HasPrefix(prefix, "mcp.") && prefix != "mcp." &&
-			strings.HasSuffix(prefix, ".") && strings.HasPrefix(toolName, prefix) {
-			return PolicyCheckResult{Allowed: true}
-		}
-	}
-	return PolicyCheckResult{Allowed: false, Reason: toolName +
-		" is not permitted in this run, so the tool was not called. " +
-		"Use the read-only tools and the other functions, and say plainly what you could not do."}
-}
-
-// refusal is the Reason for a denied tool. It is read by the model, not
-// by whoever configured the policy: the script that made the call gets
-// it as the error it throws, and nothing else reaches the model about
+// refusalFor is the Reason for a call that needs approval. It is read by the
+// model, not by whoever configured the policy: when nobody can be asked the
+// script that made the call gets it as the error it throws, and nothing else reaches the model about
 // why. So it says what was refused and what the model can do instead,
 // and never what an operator could change — the model cannot grant
 // itself a tool, and being told how only earns a retry. labs/codeloop
 // measured a developer-facing refusal costing a turn and teaching
 // nothing, and a model that then claimed to have done what was refused.
-func (p DefaultPolicy) refusal(toolName string, args map[string]any) string {
-	command, _ := args["command"].(string)
-	return p.refusalFor(toolName, command)
-}
-
 func (p DefaultPolicy) refusalFor(toolName, command string) string {
 	switch toolName {
 	case "writeFile", "editFile":
@@ -260,35 +170,6 @@ func (p DefaultPolicy) refusalFor(toolName, command string) string {
 		return "secret is not permitted in this run. Finish without the value, and say which one you needed."
 	}
 	return toolName + " is not permitted in this run. Do the task with the functions that are, and say plainly what you could not do."
-}
-
-func (p DefaultPolicy) checkURL(args map[string]any) (PolicyCheckResult, error) {
-	rawURL, _ := args["url"].(string)
-	if rawURL == "" {
-		// Config probe (fetchWhitelist(), pack warm-up): surface the
-		// allowlist for the pack to consult per-request.
-		cfg, _ := json.Marshal(map[string]any{"whitelist": p.URLAllowPrefixes})
-		return PolicyCheckResult{Allowed: true, ConfigJSON: cfg}, nil
-	}
-	for _, prefix := range p.URLAllowPrefixes {
-		if strings.HasPrefix(rawURL, prefix) {
-			return PolicyCheckResult{Allowed: true}, nil
-		}
-	}
-	if !p.AllowPrivateNetworks && isPrivateHostURL(rawURL) {
-		return PolicyCheckResult{
-			Allowed: false,
-			Reason:  fmt.Sprintf("this run may not reach %q: private and internal addresses are closed to it. Only public URLs can be fetched.", rawURL),
-		}, nil
-	}
-	if len(p.URLAllowPrefixes) > 0 {
-		return PolicyCheckResult{
-			Allowed: false,
-			Reason: fmt.Sprintf("this run may not reach %q. The URLs it may reach start with: %s.",
-				rawURL, strings.Join(p.URLAllowPrefixes, ", ")),
-		}, nil
-	}
-	return PolicyCheckResult{Allowed: true}, nil
 }
 
 // isPrivateHostURL reports whether rawURL's host is a non-public

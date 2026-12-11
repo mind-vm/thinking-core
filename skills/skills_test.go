@@ -286,7 +286,7 @@ func TestPacksKeepBodiesOutOfThePrompt(t *testing.T) {
 	if p.SkillType != "prompt" {
 		t.Errorf("SkillType = %q, want %q — it installs no primitives", p.SkillType, "prompt")
 	}
-	if p.Register != nil {
+	if p.Install != nil || len(p.Funcs) > 0 {
 		t.Error("a documentation-only skill should install nothing into the runtime")
 	}
 }
