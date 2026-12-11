@@ -13,6 +13,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -435,5 +436,57 @@ func TestResolveSleepWaitsUntilTheWakeUpTimeOrTheContextEnds(t *testing.T) {
 	}
 	if _, err := agentloop.ResolveSleep(context.Background(), sandbox.Suspension{Reason: sandbox.SuspendApproval}); !errors.Is(err, agentloop.ErrUnresolved) {
 		t.Errorf("approval: %v, want ErrUnresolved", err)
+	}
+}
+
+// The log is a durable trace a person may read later: a secret in an
+// approval question or an ask() answer must not be in any stored step or
+// emitted event, while the resume still finds its suspension.
+func TestStep_RedactsSuspendAndResumeSteps(t *testing.T) {
+	const secret = "sk-live-0123456789abcdef"
+	w := newWorld()
+	r := suspendRig(w, `danger("`+secret+`"); answer("x")`)
+	r.cfg.Redactor = redact.FromSecrets(map[string]string{"key": secret})
+	r.cfg.Policy = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+		if c.Class == sandbox.Write {
+			return sandbox.Approve("needs approval for " + secret)
+		}
+		return sandbox.Allow()
+	})
+	var events []agentloop.RunEvent
+	onEvent := func(e agentloop.RunEvent) { events = append(events, e) }
+	if _, err := r.step(t, agentloop.StepRequest{Message: "go", OnEvent: onEvent}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.step(t, agentloop.StepRequest{OnEvent: onEvent})
+	if err != nil || res.Suspend == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// Resume from what the log holds, as a worker in another process would.
+	again, err := r.step(t, agentloop.StepRequest{})
+	if !errors.Is(err, agentloop.ErrRunSuspended) {
+		t.Fatal(err)
+	}
+	rs := agentloop.Resume{Call: again.Suspend.Call, Kind: agentloop.ResumeDenied, Reason: "no " + secret}
+	if _, err := r.step(t, agentloop.StepRequest{Resume: &rs, OnEvent: onEvent}); err != nil {
+		t.Fatalf("resume from redacted log: %v", err)
+	}
+	var saw bool
+	for _, s := range r.steps.All("s1") {
+		if s.StepType == agentloop.StepTypeSuspend || s.StepType == agentloop.StepTypeResume {
+			saw = true
+		}
+		if strings.Contains(s.Content, secret) || strings.Contains(string(s.ToolArgs), secret) {
+			t.Errorf("%s step holds the secret: %q %s", s.StepType, s.Content, s.ToolArgs)
+		}
+	}
+	if !saw {
+		t.Fatal("no suspend/resume steps")
+	}
+	for _, e := range events {
+		b, _ := json.Marshal(e)
+		if strings.Contains(string(b), secret) {
+			t.Errorf("event %s holds the secret: %s", e.Type, b)
+		}
 	}
 }

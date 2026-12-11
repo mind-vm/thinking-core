@@ -172,6 +172,10 @@ func (l *loop) appendResume(ctx context.Context, env *runEnv, view runView, r Re
 		return fmt.Errorf("agentloop: resume: %w", err)
 	}
 	content := describeResume(view.suspended.Suspension.Reason, r)
+	args = l.redactToolArgs(args, func() any {
+		return resumeArgs{Script: r.Call.Seq, Index: r.Call.Index, Kind: r.Kind, Value: json.RawMessage(redactedValue),
+			Reason: "[redacted]", AtMs: l.cfg.Now().UnixMilli()}
+	})
 	if err := l.write(ctx, env, RunStep{StepType: StepTypeResume, Content: content, ToolArgs: args}); err != nil {
 		return err
 	}
@@ -229,6 +233,11 @@ func (l *loop) suspend(ctx context.Context, env *runEnv, pending *RunStep, susp 
 		return StepResult{Outcome: OutcomeContinue}, fmt.Errorf("agentloop: suspend: %w", err)
 	}
 	content := describeSuspension(susp)
+	args = l.redactToolArgs(args, func() any {
+		s := *susp
+		s.Payload = json.RawMessage(redactedValue)
+		return suspendArgs{Script: pending.Seq, Suspension: s}
+	})
 	if err := l.write(ctx, env, RunStep{StepType: StepTypeSuspend, Content: content, ToolArgs: args}); err != nil {
 		return StepResult{Outcome: OutcomeContinue}, err
 	}
@@ -258,4 +267,26 @@ func (l *loop) warnAbandoned(ctx context.Context, env *runEnv, before []RunStep)
 		"the previous run is suspended (%s) and this message abandons it; it cannot be resumed afterwards",
 		describeSuspension(&v.suspended.Suspension))})
 	_ = l.cfg.CallCache.Forget(ctx, env.sess.ID, v.suspended.Script)
+}
+
+const redactedValue = `"[redacted]"`
+
+// redactToolArgs applies Config.Redactor to a suspend or resume step's
+// ToolArgs, the durable trace a person may review later. Approval questions,
+// targets, ask() prompts and answers are free text that can hold a secret.
+// Redaction works on the JSON bytes, so it is kept only if the result still
+// parses; otherwise fallback gives the same step with its free-text fields
+// replaced, never the raw value. The fields a resume is matched on (script
+// Seq, call index, reason, kind) are numbers and fixed words, which a
+// registered secret value does not match, so they survive either way.
+func (l *loop) redactToolArgs(raw json.RawMessage, fallback func() any) json.RawMessage {
+	out := l.cfg.Redactor.ApplyBytes(append([]byte(nil), raw...))
+	if json.Valid(out) {
+		return out
+	}
+	b, err := json.Marshal(fallback())
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return l.cfg.Redactor.ApplyBytes(b)
 }
