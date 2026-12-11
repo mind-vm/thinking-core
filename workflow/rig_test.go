@@ -52,10 +52,14 @@ func newEngine(t *testing.T, pool *pgxpool.Pool, srv *fakellm.Server, mod func(*
 	return e
 }
 
+func newRigParts(t *testing.T, replies ...string) (*pgxpool.Pool, *fakellm.Server) {
+	t.Helper()
+	return pgtest.New(t), fakellm.New(t, replies...)
+}
+
 func newRig(t *testing.T, mod func(*Options), replies ...string) *rig {
 	t.Helper()
-	pool := pgtest.New(t)
-	srv := fakellm.New(t, replies...)
+	pool, srv := newRigParts(t, replies...)
 	e := newEngine(t, pool, srv, mod)
 	tenant, _, err := e.CreateTenant(context.Background(), "acme")
 	if err != nil {

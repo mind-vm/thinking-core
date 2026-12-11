@@ -36,6 +36,18 @@ func (p pendingResume) resume() *agentloop.Resume {
 }
 
 func (w *phaseWorker) Work(ctx context.Context, job *river.Job[PhaseArgs]) error {
+	// The slot comes before the registration: a job that is turned away
+	// never ran, so a kill has nothing to cancel and the registry must not
+	// say it is in flight.
+	out, err := w.e.acquire(ctx, job.Args.AgentID, job.ID)
+	if err != nil {
+		return err
+	}
+	if out == leaseFull {
+		return w.e.snooze()
+	}
+	defer w.e.release(job.Args.AgentID, job.ID)
+
 	// Registered for the whole job: a hard kill reaches the phase through
 	// this context, wherever in the job it is.
 	ctx, end := w.e.runs.begin(ctx, job.Args.AgentID)

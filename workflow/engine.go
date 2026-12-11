@@ -99,6 +99,8 @@ type hooks struct {
 	// beforeFinish runs when a job has decided it has nothing to do, before
 	// it looks at the agent one last time.
 	beforeFinish func(ctx context.Context, agentID string)
+	// snooze replaces the random wait of a job whose tenant is full.
+	snooze func() time.Duration
 }
 
 // New builds an Engine. It does not start working: call StartWorker.
@@ -314,8 +316,8 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 		return Agent{}, err
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status) VALUES ($1, $2, $3, $4, $5)`,
-		id, tenantID, def.ID, def.Version, StatusRunning); err != nil {
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros) VALUES ($1, $2, $3, $4, $5, $6)`,
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros); err != nil {
 		return Agent{}, fmt.Errorf("workflow: insert agent: %w", err)
 	}
 	var state any
