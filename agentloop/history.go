@@ -37,13 +37,24 @@ const HistoryWindow = 80
 // translate a compactor's message-space split back into the Seq a new
 // checkpoint has to name.
 func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int64) {
+	return replay(windowSteps(steps, window))
+}
+
+// windowSteps keeps the most recent window steps. A run being resumed
+// windows the steps before its own start and only then appends its own
+// checkpoint: windowing after would let the checkpoint push a step out.
+func windowSteps(steps []RunStep, window int) []RunStep {
 	if window <= 0 {
 		window = HistoryWindow
 	}
 	if len(steps) > window {
-		steps = steps[len(steps)-window:]
+		return steps[len(steps)-window:]
 	}
+	return steps
+}
 
+// replay turns already-windowed steps into messages; see rehydrateHistory.
+func replay(steps []RunStep) ([]llm.Message, []int64) {
 	summary, retainFrom, at, compacted := lastCheckpoint(steps)
 
 	out := make([]llm.Message, 0, len(steps)+1)
