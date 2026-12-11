@@ -132,6 +132,8 @@ func classify(in classifyInput) verdict {
 	switch {
 	case res.Status == "max_iterations":
 		return verdict{Action: actCommit, Status: StatusPaused, Reason: ReasonMaxIterations}
+	case errors.Is(err, ErrPricingUnreadable):
+		return verdict{Action: actStatusOnly, Status: StatusPaused, Reason: ReasonPricing}
 	case errors.Is(err, ErrBudgetExhausted):
 		return verdict{Action: actStatusOnly, Status: StatusPaused, Reason: ReasonBudget}
 	case isTransient(err):

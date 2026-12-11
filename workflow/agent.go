@@ -29,6 +29,8 @@ const (
 	ReasonInput         = "input"
 	ReasonMaxIterations = "max_iterations"
 	ReasonBudget        = "budget"
+	// ReasonPricing is a pause because the definition's pricing cannot be read.
+	ReasonPricing = "pricing unreadable"
 	// ReasonManual is a pause somebody asked for.
 	ReasonManual = "manual"
 )
@@ -70,7 +72,10 @@ type Definition struct {
 	Packs             []string
 	AllowIrreversible []string
 	Limits            Limits
-	// Pricing is read by the budget meter; the engine stores it verbatim.
+	// Pricing is read by the budget meter: {"input_micros_per_mtok": n,
+	// "output_micros_per_mtok": n}. Empty means a free definition (a local
+	// model), whose calls cost nothing; a malformed value is refused by
+	// PutDefinition and, if one is stored anyway, pauses the agent.
 	Pricing   json.RawMessage
 	CreatedAt time.Time
 }
