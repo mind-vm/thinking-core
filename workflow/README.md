@@ -12,6 +12,86 @@ engine will flush in its own commit transaction. `migrate` applies River's schem
 `internal/fakellm` is a scripted OpenAI-wire endpoint for driving the loop
 without an API key.
 
+## Running it
+
+One binary, `cmd/workflow`. Postgres is the only state; the model is any
+OpenAI-wire endpoint, configured the way `agentloop` is (`OPENAI_API_KEY`,
+`OPENAI_BASE_URL`, `OPENAI_CHAT_MODEL`, `OPENAI_MAX_RETRIES`).
+
+```sh
+docker compose -f deploy/compose.yaml up --build     # Postgres + `serve --role=all`
+
+export WORKFLOW_DATABASE_URL='postgres://postgres:postgres@localhost:5432/workflow?sslmode=disable'
+go run ./cmd/workflow tenant create --name acme       # prints id and token, once
+go run ./cmd/workflow definition put --tenant <id> --file def.json
+```
+
+`def.json` is the body of `PUT /v1/definitions/{id}` plus the id:
+`{"id": "support", "model": "gpt-4o-mini", "system_prompt": "...", "packs": []}`.
+The stock binary registers no capabilities beyond the core's defaults:
+anything that reaches the host is something a program embedding the engine
+opts into through `Options.Capabilities`, not something a database row can
+switch on. `cli.Run` takes those as `cli.Options`, which is how
+`cmd/workflow/internal/e2ebin` adds two counting packs for the tests.
+
+`docker build -f workflow/Dockerfile .` from the repository root builds the
+image (the root is the context because `go.work` builds against the core
+beside it).
+
+| Command | Does |
+| --- | --- |
+| `migrate` | applies River's schema and this module's; idempotent, safe to run concurrently |
+| `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
+| `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
+| `definition put --tenant ID --file F` | publishes a new version |
+
+**Roles.** `server` serves the API and inserts jobs but works none, so it
+needs no model credentials. **It does not run the periodic agent sweep**: the
+sweep (which re-queues agents whose job was lost and wakes sleepers that
+missed their timer) is a River periodic job, and only a client with workers
+has a leader to run it. A deployment of `server` processes alone therefore
+advances nothing, and one without a `worker` or `all` process never recovers
+an orphaned agent. `worker` serves no HTTP. SIGTERM stops fetching jobs and
+lets running phases finish for `--shutdown-timeout`, then cancels them; a
+cancelled phase returns to the queue without costing an attempt, and a process
+that is killed outright leaves the same state for the next worker to pick up.
+
+## HTTP API
+
+Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or
+unknown token is `401` with `WWW-Authenticate`. A route acts for that tenant
+only: another tenant's agent, approval or input is `404`, exactly like one
+that does not exist. `X-Actor` names the person behind a call and is stored as
+`decided_by` on approvals and answers (the token identifies the tenant, not
+the person). Errors are `{"error": "..."}`; the engine's `ErrNotFound` is
+`404`, `ErrState` `409`, a malformed request `400`.
+
+| Route | Does |
+| --- | --- |
+| `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`; `201 {id, version}` |
+| `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; `201` |
+| `GET /v1/agents?status=` | the tenant's agents, newest first (at most 1000) |
+| `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |
+| `POST /v1/agents/{id}/messages` | `{message}` |
+| `POST /v1/agents/{id}/pause`, `/resume`, `/kill` | resume takes an optional `{message}`, kill an optional `{hard}`; all answer with the agent |
+| `POST /v1/agents/{id}/input` | `{value, input_id?}` answers the agent's `ask()`; `409` if it is not waiting for input |
+| `GET /v1/agents/{id}/steps?after=&limit=` | the step log (default page 200, at most 1000) |
+| `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
+| `GET /v1/approvals?status=` | the tenant's approvals |
+| `POST /v1/approvals/{id}` | `{approve, reason?}`; `409` if already decided or the agent is not waiting for it |
+| `GET /healthz` | no token |
+
+**Stream.** Frames are `id: <events.id>`, `event: <type>`, `data: <agentrun.Event JSON>`,
+so a client of `agentloop serve` reads them unchanged. Besides the step types
+(`user`, `execute_js`, `suspend`, `resume`, `execute_js_result`, `response`,
+...) the feed carries `status`, `approval`, `approval_decided`, `input` and
+`warning`; for those the fields are in `args`. Send the last `id` seen as
+`Last-Event-ID` (or `?after=`) to continue: the replay comes from the events
+table, then live events follow, woken by Postgres `LISTEN` on one connection
+per process. A `: heartbeat` comment goes out every 15 s, and each one also
+re-reads the table, so a lost notification costs latency, not an event. The
+stream stays open after the agent finishes; close it from the client.
+
 ## Tests
 
 They need Postgres and skip without it:
@@ -21,6 +101,10 @@ docker run -d --name thinking-core-workflow-pg -e POSTGRES_PASSWORD=postgres -p 
 export WORKFLOW_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable'
 go test -race ./...
 ```
+
+`cmd/workflow` also builds the binary and runs it as subprocesses: `TestRestartE2E`
+kills a worker with SIGKILL while an agent waits for an approval and checks
+that the next worker finishes it with every handler run once.
 
 The URL is an admin connection: each test creates and drops a database of
 its own from a migrated template.

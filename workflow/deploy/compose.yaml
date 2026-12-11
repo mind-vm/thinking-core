@@ -1,0 +1,45 @@
+# A complete local stack: Postgres and one workflow process that serves the
+# API and works the agents.
+#
+#   docker compose -f workflow/deploy/compose.yaml up --build
+#   export WORKFLOW_DATABASE_URL=postgres://postgres:postgres@localhost:5432/workflow?sslmode=disable
+#   workflow tenant create --name acme        # prints the token once
+#
+# The model comes from the environment (OPENAI_API_KEY, and optionally
+# OPENAI_BASE_URL and OPENAI_CHAT_MODEL); put them in a .env file beside this
+# one or export them before `up`.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: workflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d workflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  workflow:
+    build:
+      context: ../..
+      dockerfile: workflow/Dockerfile
+    command: ["serve", "--role=all", "--listen=:8080"]
+    environment:
+      WORKFLOW_DATABASE_URL: postgres://postgres:postgres@postgres:5432/workflow?sslmode=disable
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY for the workers}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4o-mini}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 40s
+
+volumes:
+  pgdata:
