@@ -209,7 +209,7 @@ func TestResolveStoresContinuePicksTheMostRecent(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	for _, id := range []string{"older", "newer"} {
-		if err := seed.Append(context.Background(), agentloop.RunStep{
+		if _, err := seed.Append(context.Background(), agentloop.RunStep{
 			SessionID: id, StepType: "user", Content: "hi", ToolArgs: []byte("{}"),
 		}); err != nil {
 			t.Fatalf("Append: %v", err)

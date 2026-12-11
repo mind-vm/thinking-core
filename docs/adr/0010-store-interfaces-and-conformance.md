@@ -3,7 +3,7 @@
 - **Status:** Working
 - **Confidence:** Medium
 - **Decided:** 2026-08-21
-- **Last reviewed:** 2026-10-18
+- **Last reviewed:** 2026-12-11
 - **Consumers:** every application — persistence is the one thing agentloop
   deliberately does not provide.
 
@@ -69,12 +69,10 @@ conceding the same point.
 - **A conformance failure is found in the field rather than by the kit.** Then
   the kit is under-specified. Both halves exist now, so a field failure is
   evidence about the tests, not about coverage.
-- **A third store appears with a fourth ordering rule.** `agentloopsql` orders
-  by insertion rather than `StepIndex`, because the loop restarts numbering once
-  a session outgrows its history window. That is a real contract detail the
-  interface does not state; a third implementation getting it wrong means it
-  belongs in `LastN`'s doc comment and in the harness, not in one store's
-  package doc.
+- **A store cannot assign a Seq that only grows.** The contract now leaves
+  ordering to a number the store hands out. A backend without a cheap
+  monotonic sequence (a sharded or multi-writer store) would make that the
+  wrong place, and the loop would have to name steps another way.
 
 ## Cost of change
 
@@ -106,3 +104,13 @@ costs nobody anything.
   a repeated index and asserts insertion order; the kitchensink gained an
   identity column and orders by that — not by its UUIDv7 id, which is
   monotonic only within one backend, and the store writes through a pool.
+- 2026-12-11 — **The position is the store's now.** `RunStep.StepIndex` is
+  gone; `Append` assigns and returns a `Seq` that only grows within a
+  session, and the kit asserts that instead of insertion order under
+  repeated indices. The repeat had a second victim the kit never saw: a
+  compaction checkpoint named a `StepIndex` to retain from, so in a session
+  past its history window it hid the wrong steps. Checkpoints name a Seq
+  now (`retain_from_seq`); an old marker is skipped and re-summarized.
+  Every implementer's `Append` signature changes — a breaking change taken
+  deliberately for the workflow engine ([Fachkonzept](../workflow/fachkonzept.md)),
+  whose per-phase commits need a step identity that never repeats.

@@ -2,6 +2,7 @@ package agentloopsql_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,36 +47,66 @@ func TestSessionStore_Contract(t *testing.T) {
 	})
 }
 
-// The loop derives each step's index from the size of the history window
-// it just read, so a session that outgrows that window reuses indices it
-// has already written. The store has to accept that; a (session_id,
-// step_index) key would reject every write past the window.
-func TestAppendAcceptsReusedStepIndices(t *testing.T) {
+// A database written before Seq existed has a steps.step_index column,
+// NOT NULL with no default, so every insert that no longer names it
+// would fail. Open has to drop it and keep the old rows readable, in
+// their old order, with new steps after them.
+func TestOpenMigratesAStepIndexDatabase(t *testing.T) {
 	ctx := context.Background()
-	s := fresh(t)
+	path := filepath.Join(t.TempDir(), "old.db")
 
-	for _, idx := range []int32{0, 1, 2, 0, 1, 2} {
-		if err := s.Append(ctx, agentloop.RunStep{
-			SessionID: "s1", StepIndex: idx, StepType: "user",
-			Content: "turn", ToolArgs: json.RawMessage(`{}`),
-		}); err != nil {
-			t.Fatalf("Append index %d: %v", idx, err)
-		}
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
 	}
+	if _, err := old.Exec(`
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY, model TEXT NOT NULL DEFAULT '', system_prompt TEXT NOT NULL DEFAULT '',
+    data BLOB, message_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0, data_bytes_carried INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, step_index INTEGER NOT NULL,
+    step_type TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', tool_args BLOB,
+    duration_ms INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+INSERT INTO steps (session_id, step_index, step_type, content, tool_args, created_at)
+VALUES ('s1', 0, 'user', 'old one', '{}', '2026-01-01T00:00:00Z'),
+       ('s1', 0, 'response', 'old two', '{}', '2026-01-01T00:00:01Z');`); err != nil {
+		t.Fatalf("seed old schema: %v", err)
+	}
+	old.Close()
 
-	got, err := s.LastN(ctx, "s1", 100)
+	s, err := agentloopsql.Open(path, nil)
+	if err != nil {
+		t.Fatalf("Open old database: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	seq, err := s.Append(ctx, agentloop.RunStep{
+		SessionID: "s1", StepType: "user", Content: "new", ToolArgs: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("Append after migration: %v", err)
+	}
+	got, err := s.LastN(ctx, "s1", 10)
 	if err != nil {
 		t.Fatalf("LastN: %v", err)
 	}
-	if len(got) != 6 {
-		t.Fatalf("want all 6 steps, got %d", len(got))
+	want := []string{"old one", "old two", "new"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d steps, want %d", len(got), len(want))
 	}
-	// Insertion order, not index order.
-	want := []int32{0, 1, 2, 0, 1, 2}
-	for i, step := range got {
-		if step.StepIndex != want[i] {
-			t.Errorf("step %d: index %d, want %d — rows must come back in insertion order", i, step.StepIndex, want[i])
+	for i, w := range want {
+		if got[i].Content != w {
+			t.Errorf("step %d: %q, want %q", i, got[i].Content, w)
 		}
+	}
+	if got[2].Seq != seq || got[1].Seq >= seq {
+		t.Errorf("Seqs %d, %d, %d: the new step must come after the old ones and carry the Seq Append returned (%d)",
+			got[0].Seq, got[1].Seq, got[2].Seq, seq)
 	}
 }
 
@@ -85,12 +116,13 @@ func TestAppendPreservesEveryField(t *testing.T) {
 	created := time.Date(2026, 3, 4, 5, 6, 7, 890000000, time.UTC)
 
 	want := agentloop.RunStep{
-		SessionID: "s1", StepIndex: 3, StepType: "execute_js_result",
+		SessionID: "s1", StepType: "execute_js_result",
 		Content: "the result", ToolArgs: json.RawMessage(`{"k":"v"}`),
 		DurationMs: 1234, PromptTokens: 55, CompletionTokens: 6,
 		CreatedAt: created,
 	}
-	if err := s.Append(ctx, want); err != nil {
+	seq, err := s.Append(ctx, want)
+	if err != nil {
 		t.Fatalf("Append: %v", err)
 	}
 
@@ -102,7 +134,7 @@ func TestAppendPreservesEveryField(t *testing.T) {
 		t.Fatalf("want 1 step, got %d", len(got))
 	}
 	g := got[0]
-	if g.StepType != want.StepType || g.Content != want.Content || g.StepIndex != want.StepIndex ||
+	if g.StepType != want.StepType || g.Content != want.Content || g.Seq != seq ||
 		g.DurationMs != want.DurationMs || g.PromptTokens != want.PromptTokens || g.CompletionTokens != want.CompletionTokens {
 		t.Errorf("fields not round-tripped:\n got %+v\nwant %+v", g, want)
 	}
@@ -121,7 +153,7 @@ func TestSessionSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.db")
 
 	first := open(t, path)
-	if err := first.Append(ctx, agentloop.RunStep{
+	if _, err := first.Append(ctx, agentloop.RunStep{
 		SessionID: "s1", StepType: "user", Content: "remember this",
 		ToolArgs: json.RawMessage(`{}`),
 	}); err != nil {
@@ -172,13 +204,13 @@ func TestListOrdersByRecencyAndCarriesTheOpening(t *testing.T) {
 		{"older", "the first question"},
 		{"newer", "the second question"},
 	} {
-		if err := s.Append(ctx, agentloop.RunStep{
+		if _, err := s.Append(ctx, agentloop.RunStep{
 			SessionID: tc.id, StepType: "user", Content: tc.opening, ToolArgs: json.RawMessage(`{}`),
 		}); err != nil {
 			t.Fatalf("Append %s: %v", tc.id, err)
 		}
 		// A later, non-user step must not become the listed opening.
-		if err := s.Append(ctx, agentloop.RunStep{
+		if _, err := s.Append(ctx, agentloop.RunStep{
 			SessionID: tc.id, StepType: "response", Content: "an answer", ToolArgs: json.RawMessage(`{}`),
 		}); err != nil {
 			t.Fatalf("Append response: %v", err)
@@ -252,7 +284,7 @@ func TestMostRecent(t *testing.T) {
 
 	now := time.Now()
 	for i, id := range []string{"first", "second"} {
-		if err := s.Append(ctx, agentloop.RunStep{
+		if _, err := s.Append(ctx, agentloop.RunStep{
 			SessionID: id, StepType: "user", Content: "hi",
 			ToolArgs: json.RawMessage(`{}`), CreatedAt: now.Add(time.Duration(i) * time.Second),
 		}); err != nil {
@@ -272,7 +304,7 @@ func TestDelete(t *testing.T) {
 	ctx := context.Background()
 	s := fresh(t)
 
-	if err := s.Append(ctx, agentloop.RunStep{
+	if _, err := s.Append(ctx, agentloop.RunStep{
 		SessionID: "s1", StepType: "user", Content: "hi", ToolArgs: json.RawMessage(`{}`),
 	}); err != nil {
 		t.Fatalf("Append: %v", err)
@@ -333,8 +365,8 @@ func TestConcurrentStoresOverOneFile(t *testing.T) {
 
 			id := fmt.Sprintf("session-%d", w)
 			for i := 0; i < perWriter; i++ {
-				if err := store.Append(ctx, agentloop.RunStep{
-					SessionID: id, StepIndex: int32(i), StepType: "user",
+				if _, err := store.Append(ctx, agentloop.RunStep{
+					SessionID: id, StepType: "user",
 					Content: "turn", ToolArgs: json.RawMessage(`{}`),
 				}); err != nil {
 					errs <- fmt.Errorf("writer %d step %d: %w", w, i, err)
@@ -465,7 +497,7 @@ func TestDeleteTakesGrantsWithIt(t *testing.T) {
 	ctx := context.Background()
 	s := fresh(t)
 
-	if err := s.Append(ctx, agentloop.RunStep{
+	if _, err := s.Append(ctx, agentloop.RunStep{
 		SessionID: "s1", StepType: "user", Content: "hi", ToolArgs: json.RawMessage(`{}`),
 	}); err != nil {
 		t.Fatalf("Append: %v", err)

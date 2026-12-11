@@ -69,8 +69,10 @@ func TestSessionStore_Finalize(t *testing.T) {
 func TestStepStore_AppendAndLastN(t *testing.T) {
 	store := agentloopmem.NewStepStore()
 	ctx := context.Background()
+	var seqs []int64
 	for i := 0; i < 5; i++ {
-		_ = store.Append(ctx, agentloop.RunStep{SessionID: "x", StepType: "user", Content: "msg", StepIndex: int32(i)})
+		seq, _ := store.Append(ctx, agentloop.RunStep{SessionID: "x", StepType: "user", Content: "msg"})
+		seqs = append(seqs, seq)
 	}
 	got, err := store.LastN(ctx, "x", 3)
 	if err != nil {
@@ -79,8 +81,8 @@ func TestStepStore_AppendAndLastN(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("LastN(3) length: got %d", len(got))
 	}
-	if got[0].StepIndex != 2 || got[2].StepIndex != 4 {
-		t.Errorf("LastN order: got indices %d..%d", got[0].StepIndex, got[2].StepIndex)
+	if got[0].Seq != seqs[2] || got[2].Seq != seqs[4] {
+		t.Errorf("LastN order: got Seqs %d..%d, want %d..%d", got[0].Seq, got[2].Seq, seqs[2], seqs[4])
 	}
 	if all := store.All("x"); len(all) != 5 {
 		t.Errorf("All: got %d, want 5", len(all))
@@ -89,7 +91,7 @@ func TestStepStore_AppendAndLastN(t *testing.T) {
 
 func TestStepStore_LastN_LargerThanContent(t *testing.T) {
 	store := agentloopmem.NewStepStore()
-	_ = store.Append(context.Background(), agentloop.RunStep{SessionID: "x", StepType: "user"})
+	_, _ = store.Append(context.Background(), agentloop.RunStep{SessionID: "x", StepType: "user"})
 	got, _ := store.LastN(context.Background(), "x", 10)
 	if len(got) != 1 {
 		t.Fatalf("LastN(10) on 1-row store: got %d", len(got))

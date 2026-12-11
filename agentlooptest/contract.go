@@ -10,6 +10,7 @@ package agentlooptest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -63,27 +64,32 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 	ctx := context.Background()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	appendN := func(t *testing.T, s agentloop.StepStore, sessionID string, n int) {
+	// appendN appends n steps and returns the Seq the store assigned to
+	// each, in order.
+	appendN := func(t *testing.T, s agentloop.StepStore, sessionID string, n int) []int64 {
 		t.Helper()
 		if h.EnsureSession != nil {
 			h.EnsureSession(sessionID)
 		}
+		seqs := make([]int64, 0, n)
 		for i := 0; i < n; i++ {
 			step := agentloop.RunStep{
 				SessionID: sessionID,
-				StepIndex: int32(i),
 				StepType:  "response",
-				Content:   "content",
+				Content:   fmt.Sprintf("content %d", i),
 				// The loop always writes a non-nil ToolArgs ("{}"); mirror
 				// that so the contract matches the real shape a NOT NULL
 				// column sees.
 				ToolArgs:  []byte("{}"),
 				CreatedAt: base.Add(time.Duration(i) * time.Second),
 			}
-			if err := s.Append(ctx, step); err != nil {
+			seq, err := s.Append(ctx, step)
+			if err != nil {
 				t.Fatalf("Append #%d: %v", i, err)
 			}
+			seqs = append(seqs, seq)
 		}
+		return seqs
 	}
 
 	t.Run("LastN on an empty session returns no rows and no error", func(t *testing.T) {
@@ -97,9 +103,22 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 		}
 	})
 
-	t.Run("Append then LastN returns rows oldest-first with fields preserved", func(t *testing.T) {
+	t.Run("Append assigns a Seq that only grows", func(t *testing.T) {
 		s := h.NewStore()
-		appendN(t, s, sessMain, 4)
+		seqs := appendN(t, s, sessMain, 4)
+		for i, seq := range seqs {
+			if seq <= 0 {
+				t.Errorf("Append #%d: Seq %d, want > 0 (zero is what a caller leaves unset)", i, seq)
+			}
+			if i > 0 && seq <= seqs[i-1] {
+				t.Errorf("Append #%d: Seq %d after %d, want strictly increasing", i, seq, seqs[i-1])
+			}
+		}
+	})
+
+	t.Run("Append then LastN returns rows oldest-first with Seq and fields preserved", func(t *testing.T) {
+		s := h.NewStore()
+		seqs := appendN(t, s, sessMain, 4)
 		got, err := s.LastN(ctx, sessMain, 10)
 		if err != nil {
 			t.Fatalf("LastN: %v", err)
@@ -108,12 +127,30 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 			t.Fatalf("want 4 rows, got %d", len(got))
 		}
 		for i, row := range got {
-			if row.StepIndex != int32(i) {
-				t.Errorf("row %d: StepIndex got %d, want %d (rows must be oldest-first)", i, row.StepIndex, i)
+			if row.Seq != seqs[i] {
+				t.Errorf("row %d: Seq got %d, want %d (rows must be oldest-first and carry the Seq Append returned)", i, row.Seq, seqs[i])
 			}
-			if row.Content != "content" || row.StepType != "response" {
+			if row.Content != fmt.Sprintf("content %d", i) || row.StepType != "response" {
 				t.Errorf("row %d: fields not preserved: %+v", i, row)
 			}
+		}
+	})
+
+	// A store assigns Seq itself, so a Seq the caller passes in is not
+	// an instruction. Honouring it would let a stale or copied step
+	// reorder the log the loop replays.
+	t.Run("Append ignores a Seq the caller set", func(t *testing.T) {
+		s := h.NewStore()
+		first := appendN(t, s, sessMain, 1)[0]
+		seq, err := s.Append(ctx, agentloop.RunStep{
+			SessionID: sessMain, Seq: first, StepType: "response",
+			Content: "second", ToolArgs: []byte("{}"), CreatedAt: base,
+		})
+		if err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+		if seq <= first {
+			t.Errorf("Append with Seq preset to %d returned %d, want a new, larger Seq", first, seq)
 		}
 	})
 
@@ -122,19 +159,18 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 		if h.EnsureSession != nil {
 			h.EnsureSession(sessMain)
 		}
-		marker, err := json.Marshal(agentloop.CompactionCheckpoint{RetainFromStep: 42})
+		marker, err := json.Marshal(agentloop.CompactionCheckpoint{RetainFromSeq: 42})
 		if err != nil {
 			t.Fatalf("marshal checkpoint: %v", err)
 		}
 		step := agentloop.RunStep{
 			SessionID: sessMain,
-			StepIndex: 0,
 			StepType:  agentloop.StepTypeSummary,
 			Content:   "[summary] earlier turns",
 			ToolArgs:  marker,
 			CreatedAt: base,
 		}
-		if err := s.Append(ctx, step); err != nil {
+		if _, err := s.Append(ctx, step); err != nil {
 			t.Fatalf("Append checkpoint: %v", err)
 		}
 
@@ -164,7 +200,7 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 
 	t.Run("LastN caps to the most recent n, still oldest-first", func(t *testing.T) {
 		s := h.NewStore()
-		appendN(t, s, sessMain, 5) // indices 0..4
+		seqs := appendN(t, s, sessMain, 5)
 		got, err := s.LastN(ctx, sessMain, 2)
 		if err != nil {
 			t.Fatalf("LastN: %v", err)
@@ -172,56 +208,41 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 		if len(got) != 2 {
 			t.Fatalf("want 2 rows, got %d", len(got))
 		}
-		// The two most recent are indices 3 and 4, returned oldest-first.
-		if got[0].StepIndex != 3 || got[1].StepIndex != 4 {
-			t.Errorf("LastN(2) indices: got [%d %d], want [3 4]", got[0].StepIndex, got[1].StepIndex)
+		if got[0].Seq != seqs[3] || got[1].Seq != seqs[4] {
+			t.Errorf("LastN(2) Seqs: got [%d %d], want [%d %d]", got[0].Seq, got[1].Seq, seqs[3], seqs[4])
 		}
 	})
 
-	// The loop derives StepIndex from the size of the history window it
-	// just read, so once a session outgrows HistoryWindow every new step
-	// carries the same index (agentloop/AGENTS.md, "StepIndex repeats").
-	// A store that orders by step_index passes every other case here and
-	// then returns an arbitrary window from a long session — which is the
-	// ordering guarantee above, silently broken. Order by insertion.
-	t.Run("LastN is insertion order when StepIndex repeats", func(t *testing.T) {
+	// One sequence may serve every session, so the Seqs of interleaved
+	// sessions interleave too. LastN must still return only its own
+	// session's steps, in its own order.
+	t.Run("interleaved sessions keep their own order", func(t *testing.T) {
 		s := h.NewStore()
 		if h.EnsureSession != nil {
-			h.EnsureSession(sessMain)
+			h.EnsureSession(sessA)
+			h.EnsureSession(sessB)
 		}
-		// Two steps below the window, then several at the index a full
-		// window keeps producing. Content is what tells the rows apart,
-		// because the index no longer can.
-		type row struct {
-			index   int32
-			content string
-		}
-		rows := []row{{0, "first"}, {1, "second"}, {2, "third"}, {2, "fourth"}, {2, "fifth"}}
-		for i, r := range rows {
-			step := agentloop.RunStep{
-				SessionID: sessMain,
-				StepIndex: r.index,
-				StepType:  "response",
-				Content:   r.content,
-				ToolArgs:  []byte("{}"),
-				CreatedAt: base.Add(time.Duration(i) * time.Second),
-			}
-			if err := s.Append(ctx, step); err != nil {
-				t.Fatalf("Append %q: %v", r.content, err)
+		var wantA []int64
+		for i := 0; i < 3; i++ {
+			for _, id := range []string{sessA, sessB} {
+				seq, err := s.Append(ctx, agentloop.RunStep{
+					SessionID: id, StepType: "response", Content: fmt.Sprintf("%s %d", id[:1], i),
+					ToolArgs: []byte("{}"), CreatedAt: base.Add(time.Duration(i) * time.Second),
+				})
+				if err != nil {
+					t.Fatalf("Append: %v", err)
+				}
+				if id == sessA {
+					wantA = append(wantA, seq)
+				}
 			}
 		}
-		got, err := s.LastN(ctx, sessMain, 3)
+		got, err := s.LastN(ctx, sessA, 2)
 		if err != nil {
 			t.Fatalf("LastN: %v", err)
 		}
-		if len(got) != 3 {
-			t.Fatalf("want 3 rows, got %d", len(got))
-		}
-		want := []string{"third", "fourth", "fifth"}
-		for i, w := range want {
-			if got[i].Content != w {
-				t.Errorf("LastN(3)[%d]: Content got %q, want %q (rows must be the last three inserted, oldest-first, not ordered by StepIndex)", i, got[i].Content, w)
-			}
+		if len(got) != 2 || got[0].Seq != wantA[1] || got[1].Seq != wantA[2] {
+			t.Errorf("LastN(a, 2) = %+v, want Seqs %v", got, wantA[1:])
 		}
 	})
 

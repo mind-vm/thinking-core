@@ -700,6 +700,8 @@ type memorySteps struct {
 	// Error injection for failure-path tests. Nil = succeed (default).
 	appendErr error
 	lastNErr  error
+
+	seq int64 // shared across sessions, as a real store's sequence may be
 }
 
 func newMemorySteps() *memorySteps {
@@ -709,15 +711,17 @@ func newMemorySteps() *memorySteps {
 	}
 }
 
-func (m *memorySteps) Append(_ context.Context, step agentloop.RunStep) error {
+func (m *memorySteps) Append(_ context.Context, step agentloop.RunStep) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.appendErr != nil {
-		return m.appendErr
+		return 0, m.appendErr
 	}
+	m.seq++
+	step.Seq = m.seq
 	m.rows[step.SessionID] = append(m.rows[step.SessionID], step)
 	m.order[step.SessionID] = append(m.order[step.SessionID], step.StepType)
-	return nil
+	return step.Seq, nil
 }
 
 func (m *memorySteps) LastN(_ context.Context, id string, n int) ([]agentloop.RunStep, error) {

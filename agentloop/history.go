@@ -32,11 +32,11 @@ const HistoryWindow = 80
 // one's content was itself folded into the newer summary, so replaying
 // both would double it.
 //
-// The second return value is the StepIndex each message came from,
+// The second return value is the Seq each message came from,
 // positionally aligned with the first. compactHistory needs it to
-// translate a compactor's message-space split back into the step index
-// a new checkpoint has to name.
-func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int32) {
+// translate a compactor's message-space split back into the Seq a new
+// checkpoint has to name.
+func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int64) {
 	if window <= 0 {
 		window = HistoryWindow
 	}
@@ -47,7 +47,7 @@ func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int32) {
 	summary, retainFrom, at, compacted := lastCheckpoint(steps)
 
 	out := make([]llm.Message, 0, len(steps)+1)
-	stepOf := make([]int32, 0, len(steps)+1)
+	stepOf := make([]int64, 0, len(steps)+1)
 	if compacted {
 		out = append(out, llm.Message{Role: "user", Content: summary})
 		stepOf = append(stepOf, at)
@@ -59,7 +59,7 @@ func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int32) {
 			continue
 		}
 		// Everything the checkpoint covers is represented by its summary.
-		if compacted && step.StepIndex < retainFrom {
+		if compacted && step.Seq < retainFrom {
 			continue
 		}
 		role, text, ok := stepToTurn(step)
@@ -71,21 +71,20 @@ func rehydrateHistory(steps []RunStep, window int) ([]llm.Message, []int32) {
 			msg.ThoughtSignatures = signaturesFrom(step.ToolArgs)
 		}
 		out = append(out, msg)
-		stepOf = append(stepOf, step.StepIndex)
+		stepOf = append(stepOf, step.Seq)
 	}
 	return out, stepOf
 }
 
 // lastCheckpoint returns the most recent usable compaction checkpoint
-// among steps, along with the step index it retains from and its own
-// index.
+// among steps, along with the Seq it retains from and its own Seq.
 //
 // A checkpoint with an empty summary or an unreadable marker is skipped
 // rather than honoured: replaying nothing in place of the history it
 // claims to cover would erase that stretch of the conversation
 // outright, which is strictly worse than the redundant summarization
 // that ignoring it costs.
-func lastCheckpoint(steps []RunStep) (summary string, retainFrom, at int32, ok bool) {
+func lastCheckpoint(steps []RunStep) (summary string, retainFrom, at int64, ok bool) {
 	for i := len(steps) - 1; i >= 0; i-- {
 		step := steps[i]
 		if step.StepType != StepTypeSummary || strings.TrimSpace(step.Content) == "" {
@@ -95,7 +94,7 @@ func lastCheckpoint(steps []RunStep) (summary string, retainFrom, at int32, ok b
 		if err != nil {
 			continue
 		}
-		return step.Content, cp.RetainFromStep, step.StepIndex, true
+		return step.Content, cp.RetainFromSeq, step.Seq, true
 	}
 	return "", 0, 0, false
 }

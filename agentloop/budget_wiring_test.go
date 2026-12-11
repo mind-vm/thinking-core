@@ -19,7 +19,6 @@ func seedBulkHistory(t *testing.T, steps *memorySteps, id string, turns, bytesEa
 	for i := 0; i < turns; i++ {
 		step := agentloop.RunStep{
 			SessionID: id,
-			StepIndex: int32(i),
 			StepType:  "user",
 			Content:   body,
 			ToolArgs:  json.RawMessage(`{}`),
@@ -27,7 +26,7 @@ func seedBulkHistory(t *testing.T, steps *memorySteps, id string, turns, bytesEa
 		if i%2 == 1 {
 			step.StepType = "response"
 		}
-		if err := steps.Append(context.Background(), step); err != nil {
+		if _, err := steps.Append(context.Background(), step); err != nil {
 			t.Fatalf("seed step %d: %v", i, err)
 		}
 	}
