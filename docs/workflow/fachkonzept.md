@@ -22,6 +22,29 @@ Weg steht, wird er umgebaut, nicht umgangen.
 | 6 | `agent_events` und State sind getrennt vom Verlauf | **Das Step-Log ist die einzige Quelle für den Kontext.** Der Kontext ist eine Funktion aus Steps und State. | Replay und Debugging werden trivial, und der Kontext lässt sich nach einem Absturz exakt rekonstruieren. |
 | 7 | goja, später QJS oder wasm | goja bleibt; **Sobek** wird beobachtet, ein Wechsel hängt an benannten Bedingungen (Abschnitt 6) | Der Wechsel wäre ein Austausch des Imports hinter derselben Schnittstelle, bringt heute aber nichts, was die Engine braucht. |
 
+### Abweichungen, die ausgeliefert wurden (Stand Phase 0)
+
+Beim Bau von Phase 0 weicht der Core in fünf Punkten von diesem Konzept ab. Der
+Code gilt; die Abschnitte unten sind entsprechend zu lesen.
+
+- **Eine Ablehnung ist ein fangbarer Fehler am Call**, kein unfangbarer Abbruch
+  (Abschnitte 5 und 10). Das Script kann sie mit `try/catch` behandeln und
+  erhält den Grund; nur das *Warten* (Suspend) ist unfangbar. Ein abgelehnter
+  Call wird im selben Lauf nicht erneut gefragt.
+- **`sleep()` ist ein optionales Pack** (`sandbox.SleepPack`), nicht Teil des
+  Kern-Prompts (Abschnitt 4.4). Der Kern-Prompt bleibt minimal und gemessen; ein
+  Host, der warten kann (die Engine), registriert das Pack. Die CLI tut es nicht.
+- **`Config.Resolver` und `agentloop.ResolveSleep`.** `Run` beantwortet einen
+  Suspend im Prozess über einen `Resolver`; ohne Resolver nur `sleep`, jeder
+  andere Suspend beendet den Lauf als `suspended` mit `ErrRunSuspended`. `Step`
+  ruft den Resolver nie: Die Engine antwortet über `StepRequest.Resume`. Das
+  ersetzt den hier beschriebenen „In-Memory-Treiber“ (Abschnitt 4.4).
+- **Der Call-Cache ist `Config.CallCache`**, Schlüssel (Session, `Seq`, Index).
+  Ein Host, der pro `Step` einen neuen `Loop` baut, muss ihn teilen.
+- **Limits sind im Core standardmäßig aus.** Die Schranke zählt und begrenzt
+  erst, wenn der Host `GateConfig`-Limits setzt; der Core legt keine Zahl fest,
+  die eine Engine dann überstimmen müsste.
+
 Die Non-Goals aus V1 bleiben: keine DSL, kein Code von Kunden, keine
 MicroVMs, kein Message-Bus, keine Echtzeit zwischen Agents, kein
 Step-Journal *innerhalb* eines Scripts.
@@ -524,11 +547,17 @@ vergibt River sie neu; das Phasen-Modell hält diese Wartezeit kurz.
 
 | Phase | Inhalt | Ergebnis |
 | --- | --- | --- |
-| **0 – Core-Umbau** | Step-Log mit `seq`; Korrekturen als Steps; `Loop.Step` und `Run` als Treiber; State aus dem `SessionStore`; Schranke mit Klassen; Policy mit drei Ergebnissen; Suspend; `ScriptCheck`; `Date.now`/`Math.random` festhalten; alle Packs umgestellt | CLI, `serve` und `eval` laufen auf dem neuen Core, Bench-Ergebnisse unverändert |
+| **0 – Core-Umbau** (**erledigt**, PR #39–#45 und #46) | Step-Log mit `seq`; Korrekturen als Steps; `Loop.Step` und `Run` als Treiber; State aus dem `SessionStore`; Schranke mit Klassen; Policy mit drei Ergebnissen; Suspend; `ScriptCheck`; `Date.now`/`Math.random` festhalten; alle Packs umgestellt | CLI, `serve` und `eval` laufen auf dem neuen Core, Bench-Ergebnisse unverändert |
 | **1 – Engine-Kern** | `workflow/`: Postgres-Stores (Contract zuerst), `agent_phase`-Worker mit einer Transaktion pro Phase, Lifecycle, Epoch, Freigaben, Timer, Kill, Budget, API, SSE | ein Agent wartet drei Tage auf eine Freigabe und arbeitet danach korrekt weiter |
 | **1.1 – Härtung** | Outbox, Taint-Heuristik, Injection-Korpus in CI, Worker als eigener Prozess mit cgroup, Watchdog | mehrere Kunden auf einer Instanz |
 | **2 – Isolation** | zweiter Executor hinter `SandboxBuilder` (QJS/wazero oder wasmtime) mit Speicherlimit; Sobek-Entscheidung nach Abschnitt 6 | nicht vertrauenswürdige Tenants |
 | **3 – Skalierung** | NATS für Events, River Pro für Fairness, falls nötig | `LISTEN/NOTIFY` trägt nicht mehr |
+
+Phase 0 ist ausgeliefert: #39 (`Seq`, State über Runs), #40 (`Loop.Step`),
+#41 (Schranke), #42 (`ScriptCheck`, `eval`/`Function` zu), #43 (Uhr und Zufall
+pro Step), #44 und #45 (Suspend im Sandbox und im Loop), #46 (CLI auf dem
+Suspend-Pfad, Docs, ADRs 0020–0023). Das Prüfkriterium unten wurde nicht
+erneut als Bench-Lauf gemessen; die Goldens des Prompts sind unverändert.
 
 Phase 0 ist unabhängig von der Engine wertvoll. Sie räumt zwei bekannte Fallen
 weg (die Wiederholung von `StepIndex` und eine Policy, die jeder Pack selbst

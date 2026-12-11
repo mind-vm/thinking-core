@@ -83,6 +83,19 @@ believes in.
   indexing them by the name the server sent reads `undefined`.
 - **`parseUrl` returns `null`, never throws**, for anything without a host —
   including an absolute path like `/a/b`.
+- **A suspended script runs again from the top.** Approval, `ask()` and
+  `sleep()` stop the script at the call (uncatchably) and re-run it later.
+  Gated calls before the waiting one replay from `CallCache`, keyed by
+  (session, `Seq`, call `Index`); only `finally` blocks and unguarded globals
+  run twice, and `finally` does not run at the suspension itself.
+- **A handler that panics with a goja value never reaches the cache.** After
+  a side effect has happened a pack must return an error, not throw a goja
+  value, or the re-run does it again.
+- **A host that builds a new `Loop` per `Step` must share `Config.CallCache`.**
+  With a fresh cache the calls before the wait re-execute. For the same reason
+  pack-local state is lost on a cache hit in a new process (the handler is
+  skipped): do not make a call's correctness depend on an earlier handler
+  having run in this process.
 
 ## Verify by running it
 

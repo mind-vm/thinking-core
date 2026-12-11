@@ -120,6 +120,12 @@ holds for that invocation but is never stored, so a later run is free to
 allow what an earlier one declined. `agentloop sessions show <id>` lists what
 a session has approved; `agentloop sessions revoke <id>` forgets it.
 
+Approvals and `ask()` travel the loop's suspend path: the script stops at the
+call, you are asked, and the script runs again with its earlier calls replayed
+from a cache, so an approved write happens once. `--json` shows the `suspend`
+and `resume` events and `call` events with `cached: true`; the terminal hides
+them. The CLI does not register `sleep()`; `serve` still blocks on its broker.
+
 Reads of the workspace are **not** gated. Confined to the root they cannot
 reach anything you did not point the agent at, and a prompt per file would
 train you to approve without reading — the mutations are where the
