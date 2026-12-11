@@ -3,9 +3,9 @@
 - **Status:** Working
 - **Confidence:** High
 - **Decided:** 2026-06 (in `core/agentloop`), reshaped for the library 2026-08-21
-- **Last reviewed:** 2026-10-18
+- **Last reviewed:** 2026-12-11
 - **Consumers:** every application that adds a primitive — `Capability`,
-  `SandboxBuilder` and `PolicyChecker` are the three seams the README's
+  `SandboxBuilder` and `Policy` are the three seams the README's
   *Extending* section is about.
 
 ## Context
@@ -36,10 +36,13 @@ Three nested seams, each with one method:
   `EnabledCapabilities` is a per-session allowlist over it, so authority is
   per-run rather than global.
 
-Over all of them, **`sandbox.PolicyChecker` gates each side-effecting call**.
-`sandbox.DefaultPolicy` is conservative (deny side effects, block
-private-network fetches); `sandbox.AllowAll` is the explicit, named fail-open
-escape hatch — fail-open is available but never accidental.
+Over all of them, **one gate stands in front of every host function**. A pack
+cannot bind a Go function any other way than `Sandbox.Func`, which wraps it:
+`sandbox.Policy` decides each call by its class, and an Approve becomes a
+question to a person when the host wired one. `sandbox.DefaultPolicy` is
+conservative (reads and compute run; writes, commands and private-network URLs
+ask); `sandbox.AllowAll` is the explicit, named fail-open escape hatch —
+fail-open is available but never accidental.
 
 **A refusal's `Reason` is written for the model**, because the model is the one
 that reads it: the script that made the call gets it as the error it throws.
@@ -97,3 +100,8 @@ behaviour change for anyone relying on the default and should be treated as one.
   `labs/codeloop` measured the old wording ("grant it via
   `DefaultPolicy.AllowTools`") costing a turn and teaching nothing; a model
   once answered it by claiming the refused write had happened.
+- 2026-12-11 — The policy check moved out of the packs into one gate
+  (`Sandbox.Func`). Each pack had its own copy of deny-then-ask, and they had
+  drifted; a pack that forgot the check said nothing about it. `PolicyChecker`
+  became `Policy`, deciding by class; a refusal that a person can overturn is
+  `Approve`, not `Deny`.

@@ -35,8 +35,8 @@ The goja-based JS executor and its built-in packs:
 | `help` | `help()` — reads every pack's registered help entries |
 | skill discovery | `skillList()` / `skillGet()` — introspects the union of loaded packs |
 
-A `PolicyChecker` seam gates side-effecting primitives (`fetch`, `ai`, or
-your own) per call — see [Policy](/extending/#policy). One turn's `log()`
+A `Policy` seam decides every host-function call (`fetch`, `writeFile`, `ai`,
+or your own) by its class, asking a person when it says so — see [Policy](/extending/#policy). One turn's `log()`
 output is capped at `sandbox.DefaultMaxLogBytes` (16 KB), since logs are
 replayed in every later prompt of the session — see [Per-turn log
 output](/concepts/context/#per-turn-log-output).

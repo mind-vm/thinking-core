@@ -74,11 +74,28 @@ are.
 
 ## Policy
 
-Implement `sandbox.PolicyChecker` to gate side-effecting primitives —
-`fetch`, `ai`, or your own — per call.
+Implement `sandbox.Policy` to decide every host-function call — `fetch`,
+`writeFile`, `ai`, or your own. `Decide(ctx, call)` sees the function's name,
+its `Class` (`Read`, `Compute`, `Write`, `External`, `Irreversible`), the
+exported arguments, and its `Targets` (URLs, a command), and answers
+`Allow()`, `Deny(reason)` or `Approve(reason)`. `Chain` combines policies:
+the first Deny wins, then the first Approve.
 
-- **`sandbox.DefaultPolicy`** is a conservative default: deny side effects,
-  block private-network fetches.
+`Approve` asks a person when the sandbox's gate has someone to ask
+(`DefaultSandboxBuilder.Gate` returns a `sandbox.GateConfig` with `Approvals`
+and a `GrantStore`), and a yes is remembered per session. With nobody to ask,
+the reason is what the script's error says, so write it for the model: what
+was refused, and what to do instead. A person's no is remembered for the
+run, not stored.
+
+A function exists in the sandbox only if a pack bound it through
+`Sandbox.Func` — `Pack.Funcs` lists the specs, each with a required `Class`.
+`Validate` checks arguments before anyone is asked, `Targets` says where a
+call is headed, and `GrantName`/`GrantKey` say what one approval covers.
+
+- **`sandbox.DefaultPolicy`** is a conservative default: reads and compute
+  are allowed; writes, commands, mail and secrets ask unless granted;
+  private-network URLs ask.
 - **`sandbox.AllowAll`** is the explicit fail-open escape hatch, for
   contexts (a trusted internal tool, a sandboxed eval harness) where that
   conservatism isn't wanted.
@@ -110,21 +127,22 @@ caps = append(caps, agentloop.Capability{
     Name:        "sendEmail",
     Description: "Send a plain-text email",
     Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-        return []sandbox.Pack{ext.EmailPack(bc.Ctx, mySender.Send)}, nil
+        return []sandbox.Pack{ext.EmailPack(mySender.Send)}, nil
     },
 })
 ```
 
-`sendEmail` and `secret` are already in `sandbox.DefaultPolicy`'s
-side-effect list, so a bare `DefaultPolicy` denies both until granted:
+`sendEmail` (irreversible) and `secret` are gated by `sandbox.DefaultPolicy`,
+so a bare `DefaultPolicy` asks, or refuses when nobody can be asked, until
+granted:
 
 ```go
 sandbox.DefaultPolicy{AllowTools: []string{"sendEmail", "secret"}}
 ```
 
 `documentSearch` and `stores` are read-only against an application-scoped
-backend and aren't policy-gated by default — gate them yourself in a
-custom `PolicyChecker` if that scoping isn't enough.
+backend, so they are `Read` calls and `DefaultPolicy` allows them — decide
+them yourself in a custom `Policy` if that scoping isn't enough.
 
 ## Checking the answer
 
@@ -302,7 +320,7 @@ sess, err := mcp.ConnectStdio(ctx, mcp.StdioConfig{
 defer sess.Close()
 // mcp.ConnectHTTP(ctx, mcp.HTTPConfig{URL: ..., Headers: ...}) for a remote one.
 
-pack, err := ext.MCPPack(ctx, "fs", sess, ext.MCPConfig{Approver: requester})
+pack, err := ext.MCPPack(ctx, "fs", sess, ext.MCPConfig{})
 ```
 
 In the sandbox, `require('mcp/fs')` returns one synchronous function per tool,
@@ -313,10 +331,11 @@ its message. The prompt carries TypeScript declarations generated from each
 tool's input schema; past twelve tools it carries a one-line catalog and
 `skillGet("mcp/fs")` returns the declarations.
 
-Each call is policy-checked as `mcp.<server>.<tool>`. A tool the server marks
-`readOnlyHint` is allowed; any other is denied by `DefaultPolicy` unless
-`AllowTools` names it or `mcp.<server>.*`, and with an `Approver` the user is
-asked once per tool per session. The hint is the server's own word, so set
+Each tool is one gated function named `mcp.<server>.<tool>`. A tool the server
+marks `readOnlyHint` is a `Read` call and allowed; any other is `Irreversible`
+and `DefaultPolicy` asks about it unless `AllowTools` names it or
+`mcp.<server>.*`; when the gate has someone to ask, a yes covers the tool for
+the session. The hint is the server's own word, so set
 `MCPConfig.IgnoreReadOnlyHint` for a server you do not trust.
 
 ## Session-scoped sandbox reuse

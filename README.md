@@ -25,8 +25,9 @@ is kept verbatim) and large data never appears in the context window twice.
   rehydrate → prompt → execute → thread cycle for one user message.
 - **`sandbox`** — the goja-based JS executor and its built-in packs:
   `require`, `http`, `fetch` + `htmlToMarkdown`, `markdown` (structured
-  parsing), `ai`/`aiJSON`, `help`, and skill discovery. A `PolicyChecker`
-  seam gates side-effecting primitives.
+  parsing), `ai`/`aiJSON`, `help`, and skill discovery. Every host function
+  a script can call is bound through one gate (`Sandbox.Func`): a `Policy`
+  decides each call by its `Class`, and a person is asked when it says so.
 - **`llm`** — a small `Client` interface plus an OpenAI-wire-compatible
   implementation that works with OpenAI itself, [OpenRouter](https://openrouter.ai),
   [EdenAI](https://edenai.co), Groq, together.ai, a local vLLM/Ollama
@@ -578,10 +579,17 @@ Three things will catch you:
   session. Names that would shadow a built-in (`fetch`, `http`, `require`,
   …) are rejected: pack help entries merge by name, so such a skill would
   otherwise replace that primitive's own documentation.
-- **Policy** — implement `sandbox.PolicyChecker` to gate side-effecting
-  primitives (`fetch`, `ai`, or your own) per call. `sandbox.DefaultPolicy`
-  is a conservative default (deny side effects, block private-network
-  fetches); `sandbox.AllowAll` is the explicit fail-open escape hatch.
+- **Policy** — implement `sandbox.Policy` to decide every host-function
+  call (`fetch`, `writeFile`, `ai`, or your own): `Decide` sees the call's
+  name, `Class` (read, compute, write, external, irreversible), arguments
+  and targets, and answers Allow, Deny, or Approve — ask a person, whose
+  answer the gate remembers per session in a `GrantStore`. A pack binds a
+  function with `Sandbox.Func`, or lists it in `Pack.Funcs`; there is no
+  other way to expose Go to a script. `sandbox.DefaultPolicy` is a
+  conservative default (side effects ask, private-network URLs ask);
+  `sandbox.AllowAll` is the explicit fail-open escape hatch.
+  `DefaultSandboxBuilder.Gate` says who can be asked and where approvals
+  are kept, and may cap calls and result sizes per script.
 - **Human in the loop** — `sandbox.InputPack(requester)` gives the agent
   `ask()`: a confirm, choice or text question the script blocks on, or
   `type: "questions"` — one to four multiple-choice questions (options
