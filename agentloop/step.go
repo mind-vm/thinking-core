@@ -36,6 +36,8 @@ const (
 	// OutcomeFailed: the run ended without one. See Step for what err means
 	// next to it.
 	OutcomeFailed
+	// OutcomeSuspended (declared in suspend.go): the run is open and waiting;
+	// continue it with StepRequest.Resume.
 )
 
 // ErrNoOpenRun is returned by Step, called without a Message, when the
@@ -52,6 +54,12 @@ type StepRequest struct {
 	// RunID and the first Think follows. Empty continues the session's open
 	// run instead, whatever phase its steps say is next.
 	Message string
+
+	// Resume ends the suspension an open run is waiting on, and the same
+	// Step runs the script again from the top. It is exclusive with Message:
+	// a Message starts a new run, which abandons a suspended one. A Resume
+	// that matches no waiting call is ErrNotSuspended.
+	Resume *Resume
 
 	// Context is folded into the system prompt like RunRequest.Context. It
 	// is not stored, so the caller repeats it on every Step.
@@ -73,11 +81,17 @@ type StepResult struct {
 	Outcome Outcome
 
 	// Status is "completed", "error" or "max_iterations" once the run has
-	// ended, empty while it continues.
+	// ended, "suspended" while it waits on a Resume, empty while it
+	// continues.
 	Status string
 
 	// Steps are the steps this call appended, with Seq filled in.
 	Steps []RunStep
+
+	// Suspend is what the run waits for, when Outcome is OutcomeSuspended
+	// (Status "suspended"). The same value comes back from every Step on the
+	// run until a Resume answers it.
+	Suspend *sandbox.Suspension
 
 	// State is the session's state after an Act.
 	State json.RawMessage
@@ -138,6 +152,9 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 		span.End()
 	}()
 
+	if req.Resume != nil && req.Message != "" {
+		return StepResult{Outcome: OutcomeContinue}, errors.New("agentloop: StepRequest.Resume and Message are exclusive: a Message starts a new run, a Resume continues the suspended one")
+	}
 	runReq := RunRequest{
 		SessionID: req.SessionID, Scope: req.Scope, UserID: req.UserID,
 		Message: req.Message, Context: req.Context, OnEvent: req.OnEvent,
@@ -165,14 +182,16 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 
 	// One run's steps are at most the window of earlier history plus three
 	// per iteration (script, result, a final response or error) plus the
-	// user and summary steps. Loading less could lose the run's own start.
-	steps, err := l.cfg.Steps.LastN(ctx, req.SessionID, l.cfg.HistoryWindow+4*l.cfg.MaxIterations+4)
+	// user and summary steps, plus a suspend and a resume per iteration whose
+	// script waited. Loading less could lose the run's own start.
+	steps, err := l.cfg.Steps.LastN(ctx, req.SessionID, l.cfg.HistoryWindow+6*l.cfg.MaxIterations+4)
 	if err != nil {
 		return finish(StepResult{Outcome: OutcomeContinue}, fmt.Errorf("agentloop: load steps: %w", err))
 	}
 
 	if req.Message != "" {
 		env.runID = newRunID()
+		l.warnAbandoned(ctx, env, steps)
 		cleanup, u, err := l.start(ctx, env, steps, req.Message)
 		defer cleanup()
 		startUsage = u
@@ -187,16 +206,32 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 			}
 			return finish(StepResult{Outcome: OutcomeContinue}, ErrNoOpenRun)
 		}
-		if viewRun(run).closed {
+		view := viewRun(run)
+		if view.closed {
 			env.runID = runID
 			return finish(StepResult{Outcome: OutcomeContinue}, ErrNoOpenRun)
 		}
 		env.runID, env.run = runID, run
+		// Checked before the sandbox is built: a run that is only waiting
+		// costs a read of the log, which is what lets an engine poll it.
+		if view.suspended != nil && req.Resume == nil {
+			return finish(StepResult{Phase: PhaseAct, Outcome: OutcomeSuspended, Status: "suspended", Suspend: &view.suspended.Suspension}, ErrRunSuspended)
+		}
+		if req.Resume != nil {
+			if err := checkResume(view, *req.Resume); err != nil {
+				return finish(StepResult{Outcome: OutcomeContinue}, err)
+			}
+		}
 		cleanup, u, err := l.resume(ctx, env, prior)
 		defer cleanup()
 		startUsage = u
 		if err != nil {
 			return finish(StepResult{Outcome: OutcomeContinue}, err)
+		}
+		if req.Resume != nil {
+			if err := l.appendResume(ctx, env, view, *req.Resume); err != nil {
+				return finish(StepResult{Outcome: OutcomeContinue}, err)
+			}
 		}
 	}
 
@@ -426,6 +461,10 @@ func (l *loop) advance(ctx context.Context, env *runEnv) (StepResult, error) {
 
 	var res StepResult
 	var err error
+	if view.suspended != nil {
+		// Never run a script that is stopped at a wait nobody answered.
+		return StepResult{Phase: PhaseAct, Outcome: OutcomeSuspended, Status: "suspended", Suspend: &view.suspended.Suspension}, ErrRunSuspended
+	}
 	if view.pending != nil {
 		if env.turnSpan == nil {
 			l.openTurn(ctx, env, view.iter-1)
@@ -459,9 +498,7 @@ func (l *loop) advance(ctx context.Context, env *runEnv) (StepResult, error) {
 	return res, err
 }
 
-func pendingScript(run []RunStep) bool {
-	return len(run) > 0 && run[len(run)-1].StepType == "execute_js"
-}
+func pendingScript(run []RunStep) bool { return viewRun(run).pending != nil }
 
 // ctxEnded reports why the context ended and says so on the event stream.
 func (l *loop) ctxEnded(ctx context.Context, env *runEnv) error {

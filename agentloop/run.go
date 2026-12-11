@@ -84,6 +84,23 @@ type Config struct {
 	// worker, so it must be a pure function of the code. Nil checks nothing.
 	ScriptCheck func(code string) error
 
+	// Resolver answers a suspension inside Run, so a host that can wait in
+	// the call (a terminal asking a person) never sees one. It may return
+	// ErrUnresolved for a suspension it cannot answer; Run then returns
+	// ErrRunSuspended with Status "suspended" and the run stays open for
+	// Step. Nil resolves sleeps only (ResolveSleep): an approval or an
+	// ask() that suspends has no one to ask and ends the run suspended.
+	// Step never calls it.
+	Resolver Resolver
+
+	// CallCache holds the outcome of every gated call of a script that may
+	// still be re-run, so that waiting does not repeat its side effects.
+	// Nil installs an in-memory cache per Loop, which is right for Run and
+	// for one process; a Step driven across processes, or from a new Loop
+	// per call, passes one cache they share (or a persistent one) — with a
+	// fresh cache the calls before the suspension happen again on resume.
+	CallCache sandbox.CallCache
+
 	// Model is the default chat model when the session has none pinned.
 	// Optional; falls back to the LLM client's own default when empty.
 	Model string
@@ -368,6 +385,9 @@ func New(cfg Config) Loop {
 	if cfg.ContextBudget.enabled() && cfg.ContextBudget.allowance() <= 0 {
 		panic("agentloop: Config.ContextBudget.Reserve leaves no room for the prompt")
 	}
+	if cfg.CallCache == nil {
+		cfg.CallCache = sandbox.NewMemoryCallCache()
+	}
 	if cfg.Policy == nil {
 		cfg.Policy = sandbox.DefaultPolicy{}
 		slog.Info("agentloop: no Policy configured — installing conservative sandbox.DefaultPolicy")
@@ -453,6 +473,7 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		}
 	}
 
+	l.warnAbandoned(ctx, env, priorSteps)
 	cleanup, startUsage, err := l.start(ctx, env, priorSteps, req.Message)
 	defer cleanup()
 	tokens.Prompt += startUsage.Prompt
@@ -479,6 +500,24 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 			out := finalize("completed")
 			l.emitDone(req, out)
 			return out, nil
+		case step.Outcome == OutcomeSuspended:
+			r, rerr := l.resolve(ctx, *step.Suspend)
+			if errors.Is(rerr, ErrUnresolved) {
+				// Not failed: the run is open and a Step with a Resume
+				// continues it, once something can answer.
+				out := finalize("suspended")
+				out.Suspend = step.Suspend
+				return out, ErrRunSuspended
+			}
+			if rerr != nil {
+				return finalize("error"), rerr
+			}
+			if r.Call == (sandbox.CallRef{}) {
+				r.Call = step.Suspend.Call
+			}
+			if aerr := l.appendResume(ctx, env, viewRun(env.run), r); aerr != nil {
+				return finalize("error"), aerr
+			}
 		}
 	}
 }

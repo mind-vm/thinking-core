@@ -20,6 +20,9 @@ package agentloop
 //	                  the oldest turns were dropped to fit; Args =
 //	                  {"messages_dropped", "estimated_tokens",
 //	                  "allowance"}
+//	suspend           a script stopped to wait; Content = what for; Args =
+//	                  {"reason", "call", "payload"}
+//	resume            the wait ended; Content = how
 //	response          final markdown answer; Content = the answer
 //	response_chunk    streamed token from a final-text turn;
 //	                  Content = the chunk (no Args)
