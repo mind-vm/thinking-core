@@ -319,3 +319,44 @@ func TestSuspendErrorFromAHandlerSkipsAfter(t *testing.T) {
 		t.Errorf("err %v, after %d", err, obs.after)
 	}
 }
+
+// The question and targets are not always enough to decide on: a mail body
+// is neither. The arguments ride along so the approver sees what would run.
+func TestSuspendingApprovalsPayloadCarriesTheArguments(t *testing.T) {
+	var ran int
+	s := approvalSandbox(approveAll(), &ran)
+	_, _, err := exec(s, `danger("to@example.com", {body: "hi", n: 2})`)
+	var susp *Suspension
+	if !errors.As(err, &susp) {
+		t.Fatalf("err = %v", err)
+	}
+	var p ApprovalPayload
+	if err := json.Unmarshal(susp.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	var args []any
+	if err := json.Unmarshal(p.Args, &args); err != nil || len(args) != 2 || args[0] != "to@example.com" {
+		t.Fatalf("args %s (%v)", p.Args, err)
+	}
+	if m, _ := args[1].(map[string]any); m["body"] != "hi" || m["n"] != float64(2) {
+		t.Errorf("args %s", p.Args)
+	}
+}
+
+// A Sensitive function's arguments may be the secret itself, and the payload
+// is stored in the log and shown to a person, so it carries none.
+func TestSuspendingApprovalsPayloadOmitsArgumentsOfASensitiveSpec(t *testing.T) {
+	s := New()
+	s.SetPolicy(approveAll())
+	s.SetGate(GateConfig{Approvals: SuspendingApprovals()})
+	s.SetSession(Session{ID: "sess", Seq: 7})
+	s.Func(FuncSpec{Name: "login", Class: Write, Sensitive: true, Handler: func(Call) (any, error) { return nil, nil }})
+	_, _, err := exec(s, `login("hunter2")`)
+	var susp *Suspension
+	if !errors.As(err, &susp) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(string(susp.Payload), "hunter2") || strings.Contains(string(susp.Payload), `"args"`) {
+		t.Errorf("payload of a Sensitive call carries its arguments: %s", susp.Payload)
+	}
+}

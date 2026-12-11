@@ -490,3 +490,42 @@ func TestStep_RedactsSuspendAndResumeSteps(t *testing.T) {
 		}
 	}
 }
+
+// The approval payload now carries the call's arguments, which is where a
+// secret most plausibly sits. The stored suspend step must not keep it, yet
+// the step must still say there were arguments.
+func TestStep_RedactsSecretInApprovalArgs(t *testing.T) {
+	const secret = "sk-live-0123456789abcdef"
+	w := newWorld()
+	r := suspendRig(w, `danger("`+secret+`")`)
+	r.cfg.Redactor = redact.FromSecrets(map[string]string{"key": secret})
+	r.cfg.Policy = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+		if c.Class == sandbox.Write {
+			return sandbox.Approve("needs approval")
+		}
+		return sandbox.Allow()
+	})
+	if _, err := r.step(t, agentloop.StepRequest{Message: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.step(t, agentloop.StepRequest{})
+	if err != nil || res.Suspend == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	var stored int
+	for _, s := range r.steps.All("s1") {
+		if s.StepType != agentloop.StepTypeSuspend {
+			continue
+		}
+		stored++
+		if strings.Contains(string(s.ToolArgs), secret) || strings.Contains(s.Content, secret) {
+			t.Errorf("stored suspend step holds the secret: %s", s.ToolArgs)
+		}
+		if !strings.Contains(string(s.ToolArgs), `"args"`) {
+			t.Errorf("stored suspend step dropped the args field: %s", s.ToolArgs)
+		}
+	}
+	if stored == 0 {
+		t.Fatal("no suspend step stored")
+	}
+}
