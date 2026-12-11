@@ -1,0 +1,354 @@
+// Package cli is the workflow command, as a function. The binary is a thin
+// main over Run so that a test can build a variant with extra capabilities
+// registered, without the production binary carrying any.
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/workflow"
+	"github.com/mind-vm/thinking-core/workflow/api"
+	"github.com/mind-vm/thinking-core/workflow/migrate"
+)
+
+// Options is what a build of the command adds to the stock one.
+type Options struct {
+	// Capabilities are the packs a definition may name. Empty in the stock
+	// binary: anything that reaches the host is something an embedder opts
+	// into, not something a database row can switch on.
+	Capabilities map[string]agentloop.Capability
+}
+
+// EnvDatabaseURL names the Postgres connection string every command reads.
+const EnvDatabaseURL = "WORKFLOW_DATABASE_URL"
+
+const usage = `usage: workflow <command> [flags]
+
+commands:
+  migrate                          apply the database schema (River's and ours)
+  serve [--role=all|server|worker] run the API, the workers, or both
+  tenant create --name NAME        create a tenant and print its token (once)
+  definition put --tenant ID --file FILE
+                                   publish a new version of a definition
+
+environment:
+  WORKFLOW_DATABASE_URL   Postgres connection string
+  OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_CHAT_MODEL, OPENAI_MAX_RETRIES
+                          the model workers think with (roles worker, all)
+`
+
+// Run executes one command line and returns the exit code.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	var err error
+	switch args[0] {
+	case "migrate":
+		err = runMigrate(ctx, args[1:], stdout, stderr)
+	case "serve":
+		err = runServe(ctx, args[1:], stdout, stderr, opts)
+	case "tenant":
+		err = runTenant(ctx, args[1:], stdout, stderr)
+	case "definition":
+		err = runDefinition(ctx, args[1:], stdout, stderr)
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usage)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "workflow: unknown command %q\n\n%s", args[0], usage)
+		return 2
+	}
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		return 0
+	default:
+		fmt.Fprintf(stderr, "workflow: %v\n", err)
+		return 1
+	}
+}
+
+func newFlags(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+func connect(ctx context.Context) (*pgxpool.Pool, error) {
+	url := os.Getenv(EnvDatabaseURL)
+	if url == "" {
+		return nil, fmt.Errorf("%s is not set", EnvDatabaseURL)
+	}
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	return pool, nil
+}
+
+func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if err := newFlags("migrate", stderr).Parse(args); err != nil {
+		return err
+	}
+	pool, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := migrate.Up(ctx, pool); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "schema is up to date")
+	return nil
+}
+
+// adminEngine is an engine for commands that only read and write rows: no
+// workers, so no model is needed.
+func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
+	pool, err := connect(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	return eng, pool.Close, nil
+}
+
+func runTenant(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "create" {
+		return errors.New("usage: workflow tenant create --name NAME")
+	}
+	fs := newFlags("tenant create", stderr)
+	name := fs.String("name", "", "tenant name")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *name == "" {
+		return errors.New("tenant create needs --name")
+	}
+	eng, closeFn, err := adminEngine(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	t, token, err := eng.CreateTenant(ctx, *name)
+	if err != nil {
+		return err
+	}
+	// The token goes to stdout alone so a script can capture it; the rest is
+	// for the person at the terminal, and the token cannot be shown again.
+	fmt.Fprintf(stderr, "tenant %s created (id %s). The token below is shown once: only its hash is stored.\n", t.Name, t.ID)
+	fmt.Fprintf(stdout, "id=%s\ntoken=%s\n", t.ID, token)
+	return nil
+}
+
+// definitionFile is the JSON a definition is published from. It is the body
+// of PUT /v1/definitions/{id} plus the id.
+type definitionFile struct {
+	ID                string          `json:"id"`
+	Model             string          `json:"model"`
+	SystemPrompt      string          `json:"system_prompt"`
+	Packs             []string        `json:"packs"`
+	AllowIrreversible []string        `json:"allow_irreversible"`
+	Limits            workflow.Limits `json:"limits"`
+	Pricing           json.RawMessage `json:"pricing"`
+}
+
+func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "put" {
+		return errors.New("usage: workflow definition put --tenant ID --file FILE")
+	}
+	fs := newFlags("definition put", stderr)
+	tenant := fs.String("tenant", "", "tenant id")
+	file := fs.String("file", "", "definition JSON file")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *tenant == "" || *file == "" {
+		return errors.New("definition put needs --tenant and --file")
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+	var df definitionFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&df); err != nil {
+		return fmt.Errorf("%s: %w", *file, err)
+	}
+	if df.ID == "" || df.Model == "" {
+		return fmt.Errorf("%s: a definition needs an id and a model", *file)
+	}
+	eng, closeFn, err := adminEngine(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	d, err := eng.PutDefinition(ctx, *tenant, workflow.Definition{ID: df.ID, Model: df.Model, SystemPrompt: df.SystemPrompt,
+		Packs: df.Packs, AllowIrreversible: df.AllowIrreversible, Limits: df.Limits, Pricing: df.Pricing})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "definition %s version %d\n", d.ID, d.Version)
+	return nil
+}
+
+const serveUsage = `Roles:
+  all     the API and the workers in one process (default)
+  server  the API only. Inserts jobs but works none, so it needs no model.
+          It does NOT run the periodic agent sweep, which re-queues agents whose
+          job was lost and wakes sleepers: that timer lives in a process with
+          workers. Run at least one worker or all process, or that recovery
+          never happens.
+  worker  the workers only, no HTTP.
+`
+
+func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) error {
+	fs := newFlags("serve", stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage: workflow serve [flags]\n\n%s\nflags:\n", serveUsage)
+		fs.PrintDefaults()
+	}
+	role := fs.String("role", "all", "all, server or worker")
+	listen := fs.String("listen", ":8080", "address of the HTTP API (roles all, server)")
+	workers := fs.Int("workers", 4, "phase jobs run at once (roles all, worker)")
+	doMigrate := fs.Bool("migrate", true, "apply the schema before starting")
+	grace := fs.Duration("shutdown-timeout", 30*time.Second, "how long running phases may finish after SIGTERM")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var serveAPI, work bool
+	switch *role {
+	case "all":
+		serveAPI, work = true, true
+	case "server":
+		serveAPI = true
+	case "worker":
+		work = true
+	default:
+		return fmt.Errorf("--role must be all, server or worker, not %q", *role)
+	}
+
+	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	pool, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if *doMigrate {
+		if err := migrate.Up(ctx, pool); err != nil {
+			return err
+		}
+	}
+
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities}
+	if work {
+		client, err := llm.NewOpenAI(llm.ConfigFromEnv())
+		if err != nil {
+			return err
+		}
+		eo.LLM, eo.Workers = client, *workers
+	}
+	eng, err := workflow.New(eo)
+	if err != nil {
+		return err
+	}
+	if work {
+		// Not ctx itself: River treats a cancelled start context as a hard stop,
+		// and SIGTERM should let running phases finish (see --shutdown-timeout).
+		if err := eng.StartWorker(context.WithoutCancel(ctx)); err != nil {
+			return err
+		}
+		log.Info("workers started", "workers", *workers, "role", *role)
+	} else {
+		log.Warn("role server runs no workers and no periodic sweep: agents advance only while a worker or all process is running")
+	}
+
+	var httpSrv *http.Server
+	var hubDone chan struct{}
+	stopHub := func() {}
+	baseCtx, cancelStreams := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelStreams()
+	serveErr := make(chan error, 1)
+	if serveAPI {
+		hub := api.NewHub(pool, log)
+		hubCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		hubDone = make(chan struct{})
+		go func() { defer close(hubDone); hub.Run(hubCtx) }()
+		stopHub = cancel
+		ln, err := net.Listen("tcp", *listen)
+		if err != nil {
+			stopHub()
+			<-hubDone
+			return err
+		}
+		// No WriteTimeout: it would cut every SSE stream at that age.
+		httpSrv = &http.Server{
+			Handler:           api.New(api.Config{Engine: eng, Pool: pool, Hub: hub, Logger: log}),
+			ReadHeaderTimeout: 10 * time.Second,
+			BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		}
+		fmt.Fprintf(stdout, "listening on %s\n", ln.Addr())
+		go func() { serveErr <- httpSrv.Serve(ln) }()
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-serveErr:
+	}
+
+	log.Info("shutting down")
+	if httpSrv != nil {
+		// Streams are open-ended: ending their contexts first is what lets
+		// Shutdown finish before its deadline.
+		cancelStreams()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = httpSrv.Shutdown(sctx)
+		cancel()
+		stopHub()
+		<-hubDone
+	}
+	if work {
+		sctx, cancel := context.WithTimeout(context.Background(), *grace)
+		if err := eng.Stop(sctx); err != nil {
+			// Past the grace period a phase is dropped and its job returns to
+			// the queue without costing an attempt.
+			log.Warn("phases did not finish in time; cancelling them", "error", err)
+			cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = eng.StopAndCancel(cctx)
+			ccancel()
+		}
+		cancel()
+	}
+	if errors.Is(runErr, http.ErrServerClosed) {
+		runErr = nil
+	}
+	return runErr
+}
