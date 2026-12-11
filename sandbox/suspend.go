@@ -78,6 +78,12 @@ type ApprovalPayload struct {
 	Question string   `json:"question"`
 	Reason   string   `json:"reason"`
 	Targets  []string `json:"targets"`
+	// Args are the call's arguments as JSON, so an approver sees what would
+	// run (a mail body is neither a question nor a target). Absent for a
+	// Sensitive spec: its arguments may be the secret, and this payload is
+	// stored in the log and shown to a person. Redaction of the stored step
+	// is a second line of defence, not the first.
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 // SleepPayload is what a suspended sleep carries. Until is absolute so a
@@ -131,9 +137,15 @@ func (suspendingApprovals) RequestApproval(_ context.Context, c Call, question, 
 	if targets == nil {
 		targets = []string{}
 	}
-	return false, Suspend(SuspendApproval, ApprovalPayload{
-		Func: c.Name, Class: c.Class.String(), Question: question, Reason: reason, Targets: targets,
-	})
+	p := ApprovalPayload{Func: c.Name, Class: c.Class.String(), Question: question, Reason: reason, Targets: targets}
+	if !c.Sensitive && len(c.Args) > 0 {
+		// An argument with no JSON form (a function) drops the field rather
+		// than the approval: the question still stands on its own.
+		if b, err := json.Marshal(c.Args); err == nil {
+			p.Args = b
+		}
+	}
+	return false, Suspend(SuspendApproval, p)
 }
 
 type suspendForInput struct{}
