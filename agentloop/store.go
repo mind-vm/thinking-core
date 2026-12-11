@@ -53,8 +53,15 @@ type FinalizeSummary struct {
 // window would restart once a session outgrew that window, and a
 // checkpoint naming such a position would hide the wrong steps. Callers
 // leave it zero on Append; the store fills it in.
+//
+// RunID names the activation a step belongs to: every step of one Run, or of
+// one chain of Step calls, carries the id the first of them was given. The
+// loop derives what is open and what its counters are from the steps that
+// share a RunID, so a store must return it unchanged. Steps written before
+// RunID existed read back with an empty one.
 type RunStep struct {
 	SessionID        string
+	RunID            string
 	Seq              int64
 	StepType         string
 	Content          string

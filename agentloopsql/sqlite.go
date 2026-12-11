@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS steps (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id         TEXT    NOT NULL,
+    run_id             TEXT    NOT NULL DEFAULT '',
     step_type          TEXT    NOT NULL,
     content            TEXT    NOT NULL DEFAULT '',
     tool_args          BLOB,
@@ -97,6 +98,10 @@ func Open(path string, clock func() time.Time) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := addRunID(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, clock: clock}, nil
 }
 
@@ -115,6 +120,24 @@ func dropStepIndex(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`ALTER TABLE steps DROP COLUMN step_index`); err != nil {
 		return fmt.Errorf("agentloopsql: drop steps.step_index: %w", err)
+	}
+	return nil
+}
+
+// addRunID adds steps.run_id to a database created before steps carried
+// their activation. The default is the empty string, which the loop reads
+// as "written before runs were tracked": such a step is history, never an
+// open run to resume.
+func addRunID(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('steps') WHERE name = 'run_id'`).Scan(&n); err != nil {
+		return fmt.Errorf("agentloopsql: inspect steps table: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE steps ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("agentloopsql: add steps.run_id: %w", err)
 	}
 	return nil
 }
@@ -260,9 +283,9 @@ func (s *Store) Append(ctx context.Context, step agentloop.RunStep) (int64, erro
 		return 0, fmt.Errorf("agentloopsql: touch session %s: %w", step.SessionID, err)
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO steps (session_id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		step.SessionID, step.StepType, step.Content, []byte(step.ToolArgs),
+		`INSERT INTO steps (session_id, run_id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		step.SessionID, step.RunID, step.StepType, step.Content, []byte(step.ToolArgs),
 		step.DurationMs, step.PromptTokens, step.CompletionTokens,
 		createdAt.UTC().Format(timeLayout))
 	if err != nil {
@@ -289,7 +312,7 @@ func (s *Store) LastN(ctx context.Context, sessionID string, n int) ([]agentloop
 		n = -1
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT session_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
+		`SELECT session_id, run_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
 		 FROM steps WHERE session_id = ? ORDER BY id DESC LIMIT ?`, sessionID, n)
 	if err != nil {
 		return nil, fmt.Errorf("agentloopsql: last steps for %s: %w", sessionID, err)
@@ -314,7 +337,7 @@ func (s *Store) LastN(ctx context.Context, sessionID string, n int) ([]agentloop
 // Steps returns a session's complete trace, oldest first.
 func (s *Store) Steps(ctx context.Context, sessionID string) ([]agentloop.RunStep, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT session_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
+		`SELECT session_id, run_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
 		 FROM steps WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("agentloopsql: steps for %s: %w", sessionID, err)
@@ -341,7 +364,7 @@ func scanStep(rows *sql.Rows) (agentloop.RunStep, error) {
 		toolArgs  []byte
 		createdAt string
 	)
-	if err := rows.Scan(&step.SessionID, &step.Seq, &step.StepType, &step.Content,
+	if err := rows.Scan(&step.SessionID, &step.RunID, &step.Seq, &step.StepType, &step.Content,
 		&toolArgs, &step.DurationMs, &step.PromptTokens, &step.CompletionTokens, &createdAt); err != nil {
 		return agentloop.RunStep{}, fmt.Errorf("agentloopsql: scan step: %w", err)
 	}
