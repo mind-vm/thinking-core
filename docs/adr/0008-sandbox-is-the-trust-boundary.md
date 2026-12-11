@@ -105,3 +105,6 @@ behaviour change for anyone relying on the default and should be treated as one.
   drifted; a pack that forgot the check said nothing about it. `PolicyChecker`
   became `Policy`, deciding by class; a refusal that a person can overturn is
   `Approve`, not `Deny`.
+- 2026-12-11 — [ADR-0022](0022-one-gate-for-host-calls.md) records the gate as
+  a decision of its own: classes, a three-valued policy, structured grants,
+  limits off in the core. It revises the "each pack asks" parts of this record.

@@ -92,3 +92,7 @@ prompt states most emphatically.
   limitations* still says so. What it does change is the cost of the fix — the
   persistence layer a suspend/resume seam would write into now exists, so the
   remaining work is the turn-boundary checkpoint, not the store beneath it.
+- 2026-12-11 — [ADR-0023](0023-suspend-as-the-one-way-to-wait.md): a script
+  that must wait is stopped with an uncatchable interrupt and run again from the
+  top, with earlier calls replayed from a cache. goja still has no
+  continuations; this is the workaround, and its price is the re-run.
