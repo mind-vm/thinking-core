@@ -533,10 +533,12 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 
 	// prevState carries the previous turn's return value into the next as
 	// `state`. Held in-process across iterations of this Run; full
-	// fidelity, never serialised into the prompt.
-	prevState := json.RawMessage("{}")
-	if len(req.InitialState) > 0 {
-		prevState = req.InitialState
+	// fidelity, never serialised into the prompt. It starts from what the
+	// session kept last time, because a session is an agent that outlives
+	// any one run, with the host's InitialState laid over it.
+	prevState, err := startingState(sess.Data, req.InitialState)
+	if err != nil {
+		return finalize("error"), err
 	}
 	emptyRetries := 0
 	proseRetries := 0
@@ -1195,4 +1197,50 @@ func retainFromSeq(retainedFrom int, stepOf []int64) (int64, bool) {
 		return stepOf[len(stepOf)-1] + 1, true
 	}
 	return stepOf[retainedFrom], true
+}
+
+// startingState is the state a Run's first script receives: the
+// session's last snapshot, with the top-level keys of initial laid over
+// it. The host names what is at hand now, so its keys win; whatever else
+// the agent kept stays. Either may be empty.
+//
+// A snapshot that is not a JSON object is dropped rather than failing
+// the run: the store holds what an earlier version of the loop saved,
+// and an agent that starts empty is better than one that cannot start.
+// A malformed InitialState is the caller's mistake in this call, and
+// says so.
+func startingState(carried, initial json.RawMessage) (json.RawMessage, error) {
+	state := map[string]json.RawMessage{}
+	if len(carried) > 0 {
+		if err := json.Unmarshal(carried, &state); err != nil || state == nil {
+			state = map[string]json.RawMessage{}
+		}
+	}
+	if len(initial) > 0 {
+		var over map[string]json.RawMessage
+		if err := json.Unmarshal(initial, &over); err != nil || over == nil {
+			return nil, fmt.Errorf("agentloop: InitialState must be a JSON object: %s", truncateForError(initial))
+		}
+		for k, v := range over {
+			state[k] = v
+		}
+	}
+	if len(state) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	out, err := json.Marshal(state)
+	if err != nil {
+		return nil, fmt.Errorf("agentloop: starting state: %w", err)
+	}
+	return out, nil
+}
+
+// truncateForError keeps a bad value readable in an error message
+// without pasting a megabyte of it.
+func truncateForError(raw json.RawMessage) string {
+	const max = 80
+	if len(raw) <= max {
+		return string(raw)
+	}
+	return string(raw[:max]) + "…"
 }

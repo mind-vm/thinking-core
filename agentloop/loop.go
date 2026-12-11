@@ -79,9 +79,11 @@ type RunRequest struct {
 	// Message.
 	Context string
 
-	// InitialState is what state holds when the first script runs, a JSON
-	// object; empty is {}. A host that tells the model what is at hand —
-	// who asks, what is open — hands it over here.
+	// InitialState is laid over the session's carried state before the
+	// first script runs: a JSON object whose top-level keys replace the
+	// carried ones of the same name. A host that tells the model what is
+	// at hand — who asks, what is open — hands it over here; what the
+	// agent kept under other keys stays. Empty adds nothing.
 	InitialState json.RawMessage
 
 	// OnEvent receives every observability emission as it happens. Nil
