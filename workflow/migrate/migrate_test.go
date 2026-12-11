@@ -1,0 +1,52 @@
+package migrate_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/mind-vm/thinking-core/workflow/internal/pgtest"
+	"github.com/mind-vm/thinking-core/workflow/migrate"
+)
+
+func TestUpTwiceIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Empty(t)
+	for range 2 {
+		if err := migrate.Up(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM workflow_migrations").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("recorded %d migrations, want 1", n)
+	}
+	var river bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('river_job') IS NOT NULL").Scan(&river); err != nil || !river {
+		t.Fatalf("river_job missing (err %v)", err)
+	}
+}
+
+func TestConcurrentUpDoesNotFail(t *testing.T) {
+	ctx := context.Background()
+	pool := pgtest.Empty(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- migrate.Up(ctx, pool)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

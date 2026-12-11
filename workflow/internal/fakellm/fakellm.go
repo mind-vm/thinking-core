@@ -1,0 +1,63 @@
+// Package fakellm is an OpenAI-wire endpoint that answers each completion
+// with the next canned reply, so tests drive the whole agent loop with no
+// API key and no network.
+package fakellm
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+// Server is the scripted endpoint. Point llm.Config.BaseURL at URL.
+type Server struct {
+	URL string
+
+	mu      sync.Mutex
+	replies []string
+	bodies  [][]byte
+}
+
+// New starts a server that returns replies in order and fails every request
+// after them with a 500: a loop that asks once too often is a test failure,
+// and a silent repeat of the last reply would hide it.
+func New(t testing.TB, replies ...string) *Server {
+	t.Helper()
+	s := &Server{replies: replies}
+	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(srv.Close)
+	s.URL = srv.URL
+	return s
+}
+
+// Script fences code the way the model is expected to answer: the engine
+// only runs JavaScript it finds in a ```javascript block.
+func Script(code string) string { return "```javascript\n" + code + "\n```" }
+
+// Requests returns the raw JSON body of every completion request so far, in
+// arrival order, for asserting on what the model was shown.
+func (s *Server) Requests() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]byte(nil), s.bodies...)
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	i := len(s.bodies)
+	s.bodies = append(s.bodies, body)
+	s.mu.Unlock()
+	if i >= len(s.replies) {
+		http.Error(w, fmt.Sprintf("fakellm: request %d but the script has %d replies", i+1, len(s.replies)), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": s.replies[i]}}}})
+	stop, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": "stop"}}})
+	fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk, stop)
+}
