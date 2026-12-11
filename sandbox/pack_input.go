@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -29,21 +31,23 @@ type InputRequester interface {
 	Request(req InputRequestData) (any, error)
 }
 
-// InputRequestData is the payload InputRequester.Request receives.
+// InputRequestData is the payload InputRequester.Request receives. The json
+// tags are lowerCamel because a suspended ask() stores it as the suspension's
+// payload, and that is read by hosts and clients outside Go.
 type InputRequestData struct {
 	// RequestID is a caller-allocated identifier. Optional.
-	RequestID string
+	RequestID string `json:"requestId,omitempty"`
 	// InputType is one of: "confirm", "choice", "text".
-	InputType string
+	InputType string `json:"inputType"`
 	// Message is the question shown to the user.
-	Message string
+	Message string `json:"message"`
 	// Options is required for InputType == "choice".
-	Options []string
+	Options []string `json:"options,omitempty"`
 	// Placeholder is hint text for InputType == "text" (optional).
-	Placeholder string
+	Placeholder string `json:"placeholder,omitempty"`
 	// Questions is required for InputType == "questions": one to four
 	// questions the user steps through and answers in one reply.
-	Questions []Question
+	Questions []Question `json:"questions,omitempty"`
 }
 
 // Question is one step of a "questions" prompt. The json tags are the
@@ -168,8 +172,25 @@ func askSpec(requester InputRequester) FuncSpec {
 				return nil, err
 			}
 
+			// A re-run of a script that was suspended here: the person has
+			// answered, so the requester is not asked again.
+			if r, ok := c.Resolved(); ok && r.Kind == "answered" {
+				value, err := checkResolvedAnswer(req, r.Value)
+				if err != nil {
+					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
+					return nil, fmt.Errorf("ask: the reply did not answer the questions as asked: %w", err)
+				}
+				s.Emit(Event{Kind: EventAskResult, Summary: fmt.Sprintf("ask result: %v", value), Result: fmt.Sprintf("%v", value)})
+				return value, nil
+			}
+
 			s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("ask (%s): %s", req.InputType, askSummary(req)), Detail: req.Message})
 			value, err := s.Request(requester, req)
+			var se *SuspendError
+			if errors.As(err, &se) {
+				// Not a failure: the gate suspends the script here.
+				return nil, err
+			}
 			if err != nil {
 				s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
 				return nil, fmt.Errorf("ask: %w", err)
@@ -189,6 +210,39 @@ func askSpec(requester InputRequester) FuncSpec {
 			return value, nil
 		},
 	}
+}
+
+// checkResolvedAnswer holds a stored answer to the same checks a live one
+// gets: it crossed a log and a transport, and the script branches on it.
+func checkResolvedAnswer(req InputRequestData, raw json.RawMessage) (any, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("the stored answer is not valid JSON: %w", err)
+	}
+	switch req.InputType {
+	case "questions":
+		return checkAnswers(req.Questions, v)
+	case "confirm":
+		if _, ok := v.(bool); !ok {
+			return nil, fmt.Errorf("want true or false, got %T", v)
+		}
+	case "choice":
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("want one of the options, got %T", v)
+		}
+		for _, o := range req.Options {
+			if o == s {
+				return v, nil
+			}
+		}
+		return nil, fmt.Errorf("%q is not one of the options", s)
+	case "text":
+		if _, ok := v.(string); !ok {
+			return nil, fmt.Errorf("want text, got %T", v)
+		}
+	}
+	return v, nil
 }
 
 // parseAsk validates the options object the script passed. Every error

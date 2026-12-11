@@ -426,7 +426,7 @@ type fakeObserver struct {
 }
 
 func (o *fakeObserver) Before(context.Context, Call) (any, bool, error) { return o.result, o.hit, nil }
-func (o *fakeObserver) After(context.Context, Call, any, error)         { o.after++ }
+func (o *fakeObserver) After(context.Context, Call, any, error) error   { o.after++; return nil }
 
 func TestCallArgumentAccessors(t *testing.T) {
 	var got struct {

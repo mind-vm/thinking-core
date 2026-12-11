@@ -2,8 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,6 +162,9 @@ type Call struct {
 	// Index is the call's position among this script's gated calls, from 0.
 	Index   int
 	Session Session
+	// Sensitive is the function's FuncSpec.Sensitive, so an observer that
+	// stores results can leave this one out: a secret must not land in a log.
+	Sensitive bool
 
 	ctx    context.Context
 	sb     *Sandbox
@@ -302,8 +303,10 @@ type FuncSpec struct {
 	// own cap for this function. Zero defers to the gate.
 	MaxResultBytes int
 
-	// Sensitive keeps the call's arguments and result out of its event, and a
-	// future result cache must not store them either.
+	// Sensitive keeps the call's arguments and result out of its event, and
+	// the replay cache does not store them either. Such a call therefore runs
+	// again when a suspended script is re-run: do not make one Sensitive and
+	// Irreversible at once unless running twice is harmless.
 	Sensitive bool
 
 	// Handler runs the call. Returning a goja.Value passes it through
@@ -391,11 +394,17 @@ func (a inputApprovals) RequestApproval(_ context.Context, c Call, question, _ s
 }
 
 // CallObserver is the hook for an idempotency key or a result cache: Before
-// may answer a call without running it, After sees what ran. Nothing in the
-// sandbox implements one yet; the gate only keeps the seam.
+// may answer a call without running it, After sees what ran. ReplayObserver
+// is the implementation the loop uses.
+//
+// After returns an error because recording is not optional for a call that
+// changed the world: if a Write or Irreversible call ran and its record could
+// not be stored, a later re-run would do it again. The gate then stops the
+// script (uncatchably) instead of letting it carry on. For other classes the
+// error is only a warning.
 type CallObserver interface {
 	Before(ctx context.Context, c Call) (result any, hit bool, err error)
-	After(ctx context.Context, c Call, result any, err error)
+	After(ctx context.Context, c Call, result any, err error) error
 }
 
 // GateConfig is what a host wires into a sandbox's gate.
@@ -509,14 +518,15 @@ func (s *Sandbox) newCall(spec *FuncSpec, ctx context.Context, values []goja.Val
 		args[i] = v.Export()
 	}
 	c := Call{
-		Name:    spec.Name,
-		Class:   spec.Class,
-		Args:    args,
-		Targets: []string{},
-		Session: s.session,
-		ctx:     ctx,
-		sb:      s,
-		values:  values,
+		Name:      spec.Name,
+		Class:     spec.Class,
+		Args:      args,
+		Targets:   []string{},
+		Session:   s.session,
+		Sensitive: spec.Sensitive,
+		ctx:       ctx,
+		sb:        s,
+		values:    values,
 	}
 	if spec.Targets != nil {
 		if t := spec.Targets(args); t != nil {
@@ -531,6 +541,7 @@ func (s *Sandbox) newCall(spec *FuncSpec, ctx context.Context, values []goja.Val
 // throw.
 type callOutcome struct {
 	verdict string
+	cached  bool
 	err     string
 	bytes   int
 	args    string
@@ -576,14 +587,24 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 		}
 	}
 
+	// A script re-run after a suspension passes through the same call again;
+	// the wait it ended moves its clock, once, before anything else about
+	// the call happens.
+	if r, ok := c.Resolved(); ok {
+		s.advanceClock(r.At)
+	}
+
 	verdict, err := s.decide(spec, c)
 	out.verdict = verdict
+	if errors.Is(err, errHalted) {
+		return goja.Undefined()
+	}
 	if err != nil {
 		out.err = err.Error()
 		s.throw(out.err)
 	}
 
-	obs := s.gate.Observer
+	obs := s.observer()
 	var (
 		result any
 		hit    bool
@@ -591,16 +612,43 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	if obs != nil {
 		var oerr error
 		result, hit, oerr = obs.Before(ctx, c)
-		if oerr != nil {
+		var re *replayedError
+		switch {
+		case errors.As(oerr, &re):
+			out.err, out.cached = re.msg, true
+			s.throw(out.err)
+		case oerr != nil:
 			out.err = fmt.Sprintf("%s: %v", spec.Name, oerr)
 			s.throw(out.err)
 		}
+		out.cached = hit
 	}
 	if !hit {
 		var herr error
 		result, herr = s.runHandler(spec, c, out)
+		// The handler may have halted the script itself (Authorize inside it
+		// asked, and the answer is to wait). Nothing it returned counts.
+		var se *SuspendError
+		if errors.As(herr, &se) {
+			s.halt(c, se)
+		}
+		if s.halted() {
+			out.verdict = "suspended"
+			if s.fatal != nil {
+				out.err = s.fatal.Error()
+			}
+			return goja.Undefined()
+		}
 		if obs != nil {
-			obs.After(ctx, c, result, herr)
+			if aerr := obs.After(ctx, c, result, herr); aerr != nil {
+				if mustNotRepeat(spec.Class) {
+					msg := fmt.Sprintf("%s ran, but its result could not be recorded (%v); the script stopped so it is not run twice. State is unchanged.", spec.Name, aerr)
+					out.err = msg
+					s.haltFatal(errors.New(msg))
+					return goja.Undefined()
+				}
+				s.Emit(Event{Kind: EventWarning, Summary: spec.Name + ": result not recorded", Detail: aerr.Error()})
+			}
 		}
 		if herr != nil {
 			out.err = herr.Error()
@@ -687,6 +735,29 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 	if s.declined[k.String()] {
 		return "declined", fmt.Errorf("%s: the user declined this earlier in this run; do not retry, do it another way or say what you could not do", spec.Name)
 	}
+	// A re-run after a suspension: the person's answer is in. It is consulted
+	// before the grant store so a "denied" is honoured even when an earlier
+	// grant would have covered the call, and a "granted" is remembered best
+	// effort below the same way a live yes is.
+	if r, ok := c.Resolved(); ok {
+		switch r.Kind {
+		case "granted":
+			question := askText(spec, c)
+			if err := s.gate.Grants.Grant(ctx, k, question); err != nil {
+				s.Emit(Event{Kind: EventWarning, Summary: "approval not remembered", Detail: err.Error()})
+			}
+			s.Emit(Event{Kind: EventAskResult, Summary: "approved: " + question})
+			return "approved", nil
+		case "denied":
+			s.declined[k.String()] = true
+			msg := fmt.Errorf("%s: the user declined this. Do not ask again; do it another way, or say plainly what you could not do", spec.Name)
+			if r.Reason != "" {
+				msg = fmt.Errorf("%w: %s", msg, r.Reason)
+			}
+			s.Emit(Event{Kind: EventAskResult, Summary: "declined: " + askText(spec, c)})
+			return "declined", msg
+		}
+	}
 	granted, err := s.gate.Grants.Granted(ctx, k)
 	if err != nil {
 		// Failing open here would turn a broken grant store into silent
@@ -704,6 +775,11 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 	question := askText(spec, c)
 	s.Emit(Event{Kind: EventAsk, Summary: "requesting permission: " + question})
 	yes, err := s.gate.Approvals.RequestApproval(ctx, c, question, reason)
+	var se *SuspendError
+	if errors.As(err, &se) {
+		s.halt(c, se)
+		return "suspended", errHalted
+	}
 	if err != nil {
 		s.Emit(Event{Kind: EventError, Summary: "permission request failed", Detail: err.Error()})
 		return "refused", fmt.Errorf("%s: %s (could not ask: %v)", spec.Name, orDefault(reason, noApprovalReason), err)
@@ -752,16 +828,7 @@ func (s *Sandbox) grantKey(spec *FuncSpec, c Call) GrantKey {
 	// An exact-argument key: approving writeFile("a", "x") does not approve a
 	// different write. A function-valued argument has no JSON form; it is
 	// hashed as a marker, which only ever makes the key coarser.
-	h := sha256.New()
-	for _, a := range c.Args {
-		b, err := json.Marshal(a)
-		if err != nil {
-			b = []byte(`"<fn>"`)
-		}
-		h.Write(b)
-		h.Write([]byte{0})
-	}
-	k.Key = hex.EncodeToString(h.Sum(nil))
+	k.Key = hashArgs(c.Args)
 	return k
 }
 
@@ -781,9 +848,15 @@ func (s *Sandbox) Authorize(ctx context.Context, name string, args ...any) error
 		values[i] = s.runtime.ToValue(a)
 		exported[i] = a
 	}
+	// The calling function's own index: Authorize is part of that call, not a
+	// call of its own, and a resolution is keyed by the call that was waiting.
+	index := s.calls - 1
+	if index < 0 {
+		index = 0
+	}
 	c := Call{
-		Name: spec.Name, Class: spec.Class, Args: exported, Targets: []string{}, Index: s.calls,
-		Session: s.session, ctx: ctx, sb: s, values: values,
+		Name: spec.Name, Class: spec.Class, Args: exported, Targets: []string{}, Index: index,
+		Session: s.session, Sensitive: spec.Sensitive, ctx: ctx, sb: s, values: values,
 	}
 	if spec.Targets != nil {
 		if t := spec.Targets(exported); t != nil {
@@ -792,6 +865,18 @@ func (s *Sandbox) Authorize(ctx context.Context, name string, args ...any) error
 	}
 	_, err := s.decide(spec, c)
 	return err
+}
+
+// observer is what the gate consults around a call: the replay cache first,
+// then the host's own.
+func (s *Sandbox) observer() CallObserver {
+	switch {
+	case s.replay != nil && s.gate.Observer != nil:
+		return chainObserver{s.replay, s.gate.Observer}
+	case s.replay != nil:
+		return s.replay
+	}
+	return s.gate.Observer
 }
 
 func (s *Sandbox) emitCall(spec *FuncSpec, c Call, out *callOutcome, start time.Time) {
@@ -813,6 +898,7 @@ func (s *Sandbox) emitCall(spec *FuncSpec, c Call, out *callOutcome, start time.
 			"ms":      time.Since(start).Milliseconds(),
 			"bytes":   out.bytes,
 			"error":   out.err,
+			"cached":  out.cached,
 		},
 	})
 }
