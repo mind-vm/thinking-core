@@ -145,3 +145,75 @@ func TestRedactor_New_MismatchedLengths_Degrades(t *testing.T) {
 		t.Fatalf("expected pass-through on length mismatch, got %q", got)
 	}
 }
+
+var jsonSecrets = []string{"a&b", "x<y>z", `p"w`, `back\slash`, "line1\nline2", "pässwört-日本", "tab\there"}
+
+func jsonForms(s string) []string {
+	forms := []string{s}
+	for _, html := range []bool{true, false} {
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(html)
+		_ = enc.Encode(s)
+		q := strings.TrimSuffix(buf.String(), "\n")
+		forms = append(forms, q[1:len(q)-1])
+	}
+	return forms
+}
+
+func assertClean(t *testing.T, out, secret string, wantValid bool) {
+	t.Helper()
+	for _, f := range jsonForms(secret) {
+		if strings.Contains(out, f) {
+			t.Errorf("secret %q still present as %q in %s", secret, f, out)
+		}
+	}
+	if wantValid && !json.Valid([]byte(out)) {
+		t.Errorf("output is not valid JSON: %s", out)
+	}
+}
+
+func TestRedactor_JSONEscapedForms(t *testing.T) {
+	for _, secret := range jsonSecrets {
+		r := redact.FromSecrets(map[string]string{"k": secret})
+		payload := map[string]any{"a": secret, "n": map[string]any{"deep": []any{"pre " + secret + " post"}}}
+
+		// (a) raw text
+		assertClean(t, r.Apply("x "+secret+" y"), secret, false)
+
+		// (b) json.Marshal (HTML-escaped)
+		b, _ := json.Marshal(payload)
+		assertClean(t, string(r.ApplyBytes(b)), secret, true)
+
+		// (c) SetEscapeHTML(false)
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(payload)
+		assertClean(t, string(r.ApplyBytes([]byte(buf.String()))), secret, true)
+
+		// (d) marshalled then unmarshalled round trip keeps the placeholder
+		var back map[string]any
+		if err := json.Unmarshal(r.ApplyBytes(b), &back); err != nil {
+			t.Fatal(err)
+		}
+		if back["a"] != "[redacted:secret.k]" {
+			t.Errorf("secret %q: got %v", secret, back["a"])
+		}
+	}
+}
+
+func TestRedactor_JSONFormsKeepLongestFirst(t *testing.T) {
+	r := redact.New([]string{"a&b", "a&bc"}, []string{"S", "L"})
+	b, _ := json.Marshal(map[string]string{"v": "a&bc"})
+	if got := string(r.ApplyBytes(b)); got != `{"v":"L"}` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestRedactor_ApplyLeavesEscapedFormsInPlainText(t *testing.T) {
+	r := redact.New([]string{"a&b"}, []string{"X"})
+	if got := r.Apply(`literal a\u0026b`); got != `literal a\u0026b` {
+		t.Fatalf("plain text over-redacted: %s", got)
+	}
+}
