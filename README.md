@@ -179,8 +179,9 @@ what was kept. A Map, a Set, a class instance or a function put in state
 cannot be saved as JSON; the turn's result carries a notice naming the
 path. A script that throws leaves state as it was. Each script runs in its own scope, so locals do not leak
 and a top-level `const` can be declared again next turn. The whole protocol
-prompt is four lines (`TextEmissionSystemPrompt`); `RunRequest.InitialState`
-seeds state for the first script.
+prompt is four lines (`TextEmissionSystemPrompt`). State outlives the run: the
+next run on the same session starts from what the last one kept, with
+`RunRequest.InitialState` laid over it key by key.
 
 ## The CLI
 
