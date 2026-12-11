@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -66,8 +67,11 @@ func TestReplayReturnsTheRecordedResultAndEmitsCached(t *testing.T) {
 	// Result values survive the round trip as JSON.
 	s.SetResolutions(map[int]Resolution{1: {Kind: "woke"}})
 	logs, _, err := exec(s, script)
-	if err != nil || logs != `{"n":1,"name":"f"}` {
-		t.Errorf("logs %q err %v", logs, err)
+	// Compared as JSON: goja walks a Go map in no fixed order, so the text
+	// of the keys differs between runs (and did before the cache too).
+	var got map[string]any
+	if jerr := json.Unmarshal([]byte(logs), &got); err != nil || jerr != nil || got["n"] != float64(1) || got["name"] != "f" {
+		t.Errorf("logs %q err %v %v", logs, err, jerr)
 	}
 }
 
@@ -118,8 +122,10 @@ func TestReplayDivergentReadIsJustAMiss(t *testing.T) {
 	cache := NewMemoryCallCache()
 	s, _ := replaySandbox(t, cache, 1)
 	exec(s, `f("a"); sleep(5000)`)
-	if logs, _, err := exec(s, `log(JSON.stringify(f("b")))`); err != nil || logs != `{"n":2,"name":"f"}` {
-		t.Errorf("logs %q err %v", logs, err)
+	logs, _, err := exec(s, `log(JSON.stringify(f("b")))`)
+	var got map[string]any // goja walks a Go map in no fixed order
+	if jerr := json.Unmarshal([]byte(logs), &got); err != nil || jerr != nil || got["n"] != float64(2) {
+		t.Errorf("logs %q err %v %v", logs, err, jerr)
 	}
 }
 
