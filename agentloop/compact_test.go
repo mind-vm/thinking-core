@@ -558,17 +558,17 @@ func equalMessages(a, b []llm.Message) bool {
 
 // checkpoint builds a StepTypeSummary step covering everything before
 // retainFrom.
-func checkpoint(t *testing.T, index, retainFrom int32, summary string) RunStep {
+func checkpoint(t *testing.T, seq, retainFrom int64, summary string) RunStep {
 	t.Helper()
-	marker, err := json.Marshal(CompactionCheckpoint{RetainFromStep: retainFrom})
+	marker, err := json.Marshal(CompactionCheckpoint{RetainFromSeq: retainFrom})
 	if err != nil {
 		t.Fatalf("marshal checkpoint: %v", err)
 	}
-	return RunStep{StepIndex: index, StepType: StepTypeSummary, Content: summary, ToolArgs: marker}
+	return RunStep{Seq: seq, StepType: StepTypeSummary, Content: summary, ToolArgs: marker}
 }
 
-func userStep(index int32, content string) RunStep {
-	return RunStep{StepIndex: index, StepType: "user", Content: content}
+func userStep(seq int64, content string) RunStep {
+	return RunStep{Seq: seq, StepType: "user", Content: content}
 }
 
 func contents(msgs []llm.Message) []string {
@@ -581,12 +581,12 @@ func contents(msgs []llm.Message) []string {
 
 func TestRehydrateReplaysCheckpointInsteadOfCoveredSteps(t *testing.T) {
 	steps := []RunStep{
-		userStep(0, "ancient one"),
-		userStep(1, "ancient two"),
-		userStep(2, "retained one"),
-		userStep(3, "retained two"),
-		checkpoint(t, 4, 2, "[summary] the ancient turns"),
-		userStep(5, "after the checkpoint"),
+		userStep(1, "ancient one"),
+		userStep(2, "ancient two"),
+		userStep(3, "retained one"),
+		userStep(4, "retained two"),
+		checkpoint(t, 5, 3, "[summary] the ancient turns"),
+		userStep(6, "after the checkpoint"),
 	}
 
 	msgs, stepOf := rehydrateHistory(steps, HistoryWindow)
@@ -600,23 +600,23 @@ func TestRehydrateReplaysCheckpointInsteadOfCoveredSteps(t *testing.T) {
 			t.Fatalf("replayed %q, want %q", got, want)
 		}
 	}
-	// The step indices must line up with the messages, since a later
-	// compaction translates its split back through them.
+	// The Seqs must line up with the messages, since a later compaction
+	// translates its split back through them.
 	if len(stepOf) != len(msgs) {
 		t.Fatalf("stepOf has %d entries for %d messages", len(stepOf), len(msgs))
 	}
-	if stepOf[1] != 2 || stepOf[3] != 5 {
-		t.Errorf("stepOf = %v, want the retained messages to carry their own indices", stepOf)
+	if stepOf[1] != 3 || stepOf[3] != 6 {
+		t.Errorf("stepOf = %v, want the retained messages to carry their own Seqs", stepOf)
 	}
 }
 
 func TestRehydrateReplaysOnlyTheNewestCheckpoint(t *testing.T) {
 	steps := []RunStep{
-		userStep(0, "oldest"),
-		checkpoint(t, 1, 0, "[summary] first pass"),
-		userStep(2, "middle"),
-		checkpoint(t, 3, 2, "[summary] second pass"),
-		userStep(4, "newest"),
+		userStep(1, "oldest"),
+		checkpoint(t, 2, 1, "[summary] first pass"),
+		userStep(3, "middle"),
+		checkpoint(t, 4, 3, "[summary] second pass"),
+		userStep(5, "newest"),
 	}
 
 	got := contents(mustRehydrate(t, steps))
@@ -642,20 +642,20 @@ func TestRehydrateIgnoresUnusableCheckpoints(t *testing.T) {
 	}{
 		{
 			name: "no marker",
-			step: RunStep{StepIndex: 2, StepType: StepTypeSummary, Content: "[summary] x"},
+			step: RunStep{Seq: 3, StepType: StepTypeSummary, Content: "[summary] x"},
 		},
 		{
 			name: "unparseable marker",
-			step: RunStep{StepIndex: 2, StepType: StepTypeSummary, Content: "[summary] x", ToolArgs: []byte("not json")},
+			step: RunStep{Seq: 3, StepType: StepTypeSummary, Content: "[summary] x", ToolArgs: []byte("not json")},
 		},
 		{
 			name: "empty summary",
-			step: checkpoint(t, 2, 1, "   "),
+			step: checkpoint(t, 3, 2, "   "),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			steps := []RunStep{userStep(0, "first"), userStep(1, "second"), tt.step, userStep(3, "third")}
+			steps := []RunStep{userStep(1, "first"), userStep(2, "second"), tt.step, userStep(4, "third")}
 			got := contents(mustRehydrate(t, steps))
 			want := []string{"first", "second", "third"}
 			if len(got) != len(want) {
@@ -676,32 +676,34 @@ func mustRehydrate(t *testing.T, steps []RunStep) []llm.Message {
 	return msgs
 }
 
-// ---- retainFromStep ----
+// ---- retainFromSeq ----
 
-func TestRetainFromStep(t *testing.T) {
-	stepOf := []int32{0, 3, 7, 9}
+func TestRetainFromSeq(t *testing.T) {
+	// Seqs with gaps, as a store sharing one sequence across sessions
+	// hands them out.
+	stepOf := []int64{3, 8, 21, 22}
 	tests := []struct {
 		name         string
 		retainedFrom int
-		stepOf       []int32
-		want         int32
+		stepOf       []int64
+		want         int64
 		wantOK       bool
 	}{
-		{name: "normal split", retainedFrom: 2, stepOf: stepOf, want: 7, wantOK: true},
+		{name: "normal split", retainedFrom: 2, stepOf: stepOf, want: 21, wantOK: true},
 		// Nothing folded away means there is no checkpoint worth writing.
 		{name: "retained everything", retainedFrom: 0, stepOf: stepOf},
 		{name: "negative", retainedFrom: -1, stepOf: stepOf},
 		{name: "no messages", retainedFrom: 1},
 		// Folding everything leaves the retained history starting one
 		// past the last replayed step.
-		{name: "folded everything", retainedFrom: 4, stepOf: stepOf, want: 10, wantOK: true},
-		{name: "beyond the end", retainedFrom: 99, stepOf: stepOf, want: 10, wantOK: true},
+		{name: "folded everything", retainedFrom: 4, stepOf: stepOf, want: 23, wantOK: true},
+		{name: "beyond the end", retainedFrom: 99, stepOf: stepOf, want: 23, wantOK: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := retainFromStep(tt.retainedFrom, tt.stepOf)
+			got, ok := retainFromSeq(tt.retainedFrom, tt.stepOf)
 			if ok != tt.wantOK || (ok && got != tt.want) {
-				t.Fatalf("retainFromStep(%d, %v) = (%d, %v), want (%d, %v)",
+				t.Fatalf("retainFromSeq(%d, %v) = (%d, %v), want (%d, %v)",
 					tt.retainedFrom, tt.stepOf, got, ok, tt.want, tt.wantOK)
 			}
 		})

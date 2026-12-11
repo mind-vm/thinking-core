@@ -109,6 +109,7 @@ func (s *SessionStore) Final(id string) (agentloop.FinalizeSummary, bool) {
 type StepStore struct {
 	mu   sync.Mutex
 	rows map[string][]agentloop.RunStep
+	seq  int64 // one sequence for every session, as the contract allows
 }
 
 // NewStepStore returns an empty in-memory StepStore.
@@ -117,11 +118,13 @@ func NewStepStore() *StepStore {
 }
 
 // Append implements agentloop.StepStore.
-func (s *StepStore) Append(_ context.Context, step agentloop.RunStep) error {
+func (s *StepStore) Append(_ context.Context, step agentloop.RunStep) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seq++
+	step.Seq = s.seq
 	s.rows[step.SessionID] = append(s.rows[step.SessionID], step)
-	return nil
+	return step.Seq, nil
 }
 
 // LastN implements agentloop.StepStore.

@@ -133,7 +133,7 @@ func sessionsShow(ctx context.Context, store *agentloopsql.Store, o *options, ar
 
 	for _, s := range steps {
 		fmt.Printf("\n--- %s (step %d, %s) ---\n%s\n",
-			s.StepType, s.StepIndex, s.CreatedAt.Local().Format("15:04:05"),
+			s.StepType, s.Seq, s.CreatedAt.Local().Format("15:04:05"),
 			strings.TrimRight(s.Content, "\n"))
 	}
 
@@ -227,14 +227,14 @@ func sessionJSON(r agentloopsql.SessionInfo) sessionLine {
 
 type stepLine struct {
 	Type      string `json:"type"`
-	StepIndex int32  `json:"step_index"`
+	Seq       int64  `json:"seq"`
 	Content   string `json:"content,omitempty"`
 	CreatedAt string `json:"created_at"`
 }
 
 func stepJSON(s agentloop.RunStep) stepLine {
 	return stepLine{
-		Type: s.StepType, StepIndex: s.StepIndex, Content: s.Content,
+		Type: s.StepType, Seq: s.Seq, Content: s.Content,
 		CreatedAt: s.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }

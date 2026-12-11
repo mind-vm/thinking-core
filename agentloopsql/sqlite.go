@@ -41,7 +41,6 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS steps (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id         TEXT    NOT NULL,
-    step_index         INTEGER NOT NULL,
     step_type          TEXT    NOT NULL,
     content            TEXT    NOT NULL DEFAULT '',
     tool_args          BLOB,
@@ -94,7 +93,30 @@ func Open(path string, clock func() time.Time) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("agentloopsql: apply schema: %w", err)
 	}
+	if err := dropStepIndex(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, clock: clock}, nil
+}
+
+// dropStepIndex removes the step_index column from a database created
+// before steps were ordered by Seq. The column was NOT NULL with no
+// default, so an old file would refuse every insert that no longer
+// names it. Its values were positions that repeat in long sessions and
+// nothing reads them, so dropping beats carrying them.
+func dropStepIndex(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('steps') WHERE name = 'step_index'`).Scan(&n); err != nil {
+		return fmt.Errorf("agentloopsql: inspect steps table: %w", err)
+	}
+	if n == 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE steps DROP COLUMN step_index`); err != nil {
+		return fmt.Errorf("agentloopsql: drop steps.step_index: %w", err)
+	}
+	return nil
 }
 
 // enableWAL puts the database in write-ahead logging mode, where a
@@ -216,8 +238,9 @@ func (s *Store) Finalize(ctx context.Context, id string, sum agentloop.FinalizeS
 
 // Append implements agentloop.StepStore. The session row is touched in
 // the same transaction so a session is never listed without the steps
-// that belong to it, or vice versa.
-func (s *Store) Append(ctx context.Context, step agentloop.RunStep) error {
+// that belong to it, or vice versa. The row's autoincrement id is the
+// step's Seq: one sequence for every session, which the contract allows.
+func (s *Store) Append(ctx context.Context, step agentloop.RunStep) (int64, error) {
 	createdAt := step.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = s.clock()
@@ -225,7 +248,7 @@ func (s *Store) Append(ctx context.Context, step agentloop.RunStep) error {
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("agentloopsql: append step: %w", err)
+		return 0, fmt.Errorf("agentloopsql: append step: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -234,17 +257,25 @@ func (s *Store) Append(ctx context.Context, step agentloop.RunStep) error {
 		`INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at`,
 		step.SessionID, now, now); err != nil {
-		return fmt.Errorf("agentloopsql: touch session %s: %w", step.SessionID, err)
+		return 0, fmt.Errorf("agentloopsql: touch session %s: %w", step.SessionID, err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO steps (session_id, step_index, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		step.SessionID, step.StepIndex, step.StepType, step.Content, []byte(step.ToolArgs),
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO steps (session_id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		step.SessionID, step.StepType, step.Content, []byte(step.ToolArgs),
 		step.DurationMs, step.PromptTokens, step.CompletionTokens,
-		createdAt.UTC().Format(timeLayout)); err != nil {
-		return fmt.Errorf("agentloopsql: append step: %w", err)
+		createdAt.UTC().Format(timeLayout))
+	if err != nil {
+		return 0, fmt.Errorf("agentloopsql: append step: %w", err)
 	}
-	return tx.Commit()
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("agentloopsql: append step: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("agentloopsql: append step: %w", err)
+	}
+	return seq, nil
 }
 
 // LastN implements agentloop.StepStore, returning the most recent n
@@ -258,7 +289,7 @@ func (s *Store) LastN(ctx context.Context, sessionID string, n int) ([]agentloop
 		n = -1
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT session_id, step_index, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
+		`SELECT session_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
 		 FROM steps WHERE session_id = ? ORDER BY id DESC LIMIT ?`, sessionID, n)
 	if err != nil {
 		return nil, fmt.Errorf("agentloopsql: last steps for %s: %w", sessionID, err)
@@ -283,7 +314,7 @@ func (s *Store) LastN(ctx context.Context, sessionID string, n int) ([]agentloop
 // Steps returns a session's complete trace, oldest first.
 func (s *Store) Steps(ctx context.Context, sessionID string) ([]agentloop.RunStep, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT session_id, step_index, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
+		`SELECT session_id, id, step_type, content, tool_args, duration_ms, prompt_tokens, completion_tokens, created_at
 		 FROM steps WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("agentloopsql: steps for %s: %w", sessionID, err)
@@ -310,7 +341,7 @@ func scanStep(rows *sql.Rows) (agentloop.RunStep, error) {
 		toolArgs  []byte
 		createdAt string
 	)
-	if err := rows.Scan(&step.SessionID, &step.StepIndex, &step.StepType, &step.Content,
+	if err := rows.Scan(&step.SessionID, &step.Seq, &step.StepType, &step.Content,
 		&toolArgs, &step.DurationMs, &step.PromptTokens, &step.CompletionTokens, &createdAt); err != nil {
 		return agentloop.RunStep{}, fmt.Errorf("agentloopsql: scan step: %w", err)
 	}

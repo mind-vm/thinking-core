@@ -12,11 +12,9 @@
 //
 // # Step ordering
 //
-// Steps are ordered by insertion, not by RunStep.StepIndex. That is not
-// a stylistic choice: the loop derives the next index from the number of
-// steps its history window returned, so a session that outgrows that
-// window restarts numbering and writes indices it has already used. A
-// (session_id, step_index) primary key would reject every write from
-// that point on. StepIndex is stored as recorded and read back
-// unchanged; the row's own autoincrement id is what LastN orders by.
+// A step's Seq is its row's autoincrement id, so the log is ordered by
+// insertion and one sequence serves every session in the file. A
+// database created before Seq existed carries a step_index column; Open
+// drops it, because it was NOT NULL with no default and its values were
+// positions that repeated once a session outgrew the history window.
 package agentloopsql

@@ -45,9 +45,17 @@ type FinalizeSummary struct {
 // resumes. Store implementations need do nothing special for it — it is
 // an ordinary append — but they must preserve ToolArgs verbatim, since
 // losing that marker turns the checkpoint into an unusable row.
+//
+// Seq is the step's place in the session's log, assigned by the store on
+// Append and strictly increasing within a session. It is what orders the
+// log and what a compaction checkpoint names, because it is the one
+// number that never repeats: a position derived from the loop's history
+// window would restart once a session outgrew that window, and a
+// checkpoint naming such a position would hide the wrong steps. Callers
+// leave it zero on Append; the store fills it in.
 type RunStep struct {
 	SessionID        string
-	StepIndex        int32
+	Seq              int64
 	StepType         string
 	Content          string
 	ToolArgs         json.RawMessage
@@ -59,11 +67,15 @@ type RunStep struct {
 
 // StepStore persists the per-turn trace of a session.
 //
+// Append assigns the step its Seq and returns it. Seqs only grow within
+// a session; gaps are allowed, so a store may use one sequence for every
+// session.
+//
 // LastN's ordering is load-bearing: it must return the most recent n
-// steps in CHRONOLOGICAL order (oldest first) — the loop replays this
-// straight into the LLM context window.
+// steps in CHRONOLOGICAL order (oldest first, by Seq) with Seq filled in
+// — the loop replays this straight into the LLM context window.
 type StepStore interface {
-	Append(ctx context.Context, step RunStep) error
+	Append(ctx context.Context, step RunStep) (int64, error)
 	LastN(ctx context.Context, sessionID string, n int) ([]RunStep, error)
 }
 

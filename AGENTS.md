@@ -46,11 +46,13 @@ believes in.
 
 ## What will bite you
 
-- **`RunStep.StepIndex` repeats.** The loop derives it from the size of the
-  history window it just read, so a long session reuses indices. Order steps
-  by insertion, never by index — `agentloopsql` explains it at length.
-- **`LastN` must return oldest-first.** The loop replays it straight into the
-  context window.
+- **The store assigns `RunStep.Seq`, not the loop.** `Append` returns it and
+  ignores any Seq the caller set. It replaced a loop-derived `StepIndex` that
+  repeated once a session outgrew its history window — and a compaction
+  checkpoint naming such an index hid the wrong steps. Nothing positional the
+  loop computes may name a step.
+- **`LastN` must return oldest-first, by Seq.** The loop replays it straight
+  into the context window.
 - **goja maps values by Go field name, not `json` tag.** A pack returning a
   struct surfaces `{Name}`, not `{name}`. Use `map[string]any` at the
   boundary and keep the documented interface true.

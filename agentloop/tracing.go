@@ -37,7 +37,7 @@ const (
 
 	attrCompactBefore     = "agentloop.compact.messages_before"
 	attrCompactAfter      = "agentloop.compact.messages_after"
-	attrCompactRetainFrom = "agentloop.compact.retain_from_step"
+	attrCompactRetainFrom = "agentloop.compact.retain_from_seq"
 
 	// Set on every turn span when a ContextBudget is configured, so a
 	// trace shows how close each turn ran to the window — the signal

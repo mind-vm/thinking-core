@@ -415,10 +415,15 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "history rehydrate failed: " + err.Error()})
 		priorSteps = nil
 	}
-	stepIdx := int32(len(priorSteps))
+	// stepsWritten counts this Run's own steps. It used to start at the
+	// size of the history window just read, which made RunResult.Steps
+	// report the window plus the run instead of the run, and made the
+	// step's position repeat once a session outgrew the window. The
+	// store's Seq is the position now; this is only a count.
+	var stepsWritten int32
 
 	writeStep := func(step RunStep) {
-		step.StepIndex = stepIdx
+		step.Seq = 0 // the store assigns it
 		step.SessionID = req.SessionID
 		step.CreatedAt = l.cfg.Now()
 		// Persisted, unlike the live RunEvent stream — a durable trace a
@@ -426,10 +431,10 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		// Config.Redactor exists to protect, arguably more than the
 		// transient callback.
 		step.Content = l.cfg.Redactor.Apply(step.Content)
-		if err := l.cfg.Steps.Append(ctx, step); err != nil {
+		if _, err := l.cfg.Steps.Append(ctx, step); err != nil {
 			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "persist step failed: " + err.Error()})
 		}
-		stepIdx++
+		stepsWritten++
 	}
 
 	// Persist the user turn first so multi-turn rehydrate sees it on
@@ -452,7 +457,7 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 			Status:           status,
 			PromptTokens:     usage.prompt.Load(),
 			CompletionTokens: usage.completion.Load(),
-			StepCount:        stepIdx,
+			StepCount:        stepsWritten,
 			DurationMs:       int32(time.Since(runStart).Milliseconds()),
 			DataBytesCarried: dataBytesCarried,
 		}
@@ -462,7 +467,7 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		return RunResult{
 			RunID:        req.SessionID,
 			FinalText:    l.cfg.Redactor.Apply(usage.lastFinal),
-			Steps:        int(stepIdx),
+			Steps:        int(stepsWritten),
 			Status:       status,
 			SystemPrompt: sysPromptCaptured,
 			Tokens: TokenUsage{
@@ -1111,7 +1116,7 @@ func (l *loop) fitBudget(messages []llm.Message, req RunRequest, span trace.Span
 // every path, including the error path: a provider call that produced
 // an unusable summary still cost what it cost, and a Run whose reported
 // usage omitted it would understate the session.
-func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTokenUsage, history []llm.Message, stepOf []int32, writeStep func(RunStep)) []llm.Message {
+func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTokenUsage, history []llm.Message, stepOf []int64, writeStep func(RunStep)) []llm.Message {
 	if l.cfg.Compactor == nil {
 		return history
 	}
@@ -1141,8 +1146,8 @@ func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTok
 	// else, so it warns rather than failing the run.
 	persisted := false
 	if res.Summary != "" {
-		if retain, ok := retainFromStep(res.RetainedFrom, stepOf); ok {
-			marker, err := json.Marshal(CompactionCheckpoint{RetainFromStep: retain})
+		if retain, ok := retainFromSeq(res.RetainedFrom, stepOf); ok {
+			marker, err := json.Marshal(CompactionCheckpoint{RetainFromSeq: retain})
 			if err != nil {
 				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "compaction checkpoint not persisted: " + err.Error()})
 			} else {
@@ -1171,21 +1176,22 @@ func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTok
 	return res.Messages
 }
 
-// retainFromStep translates a compactor's message-space RetainedFrom
-// into the StepIndex a checkpoint must name, using the step each
-// rehydrated message came from.
+// retainFromSeq translates a compactor's message-space RetainedFrom
+// into the Seq a checkpoint must name, using the step each rehydrated
+// message came from.
 //
 // It reports false when there is no checkpoint worth writing: a
 // RetainedFrom of zero or less means the compaction folded nothing
 // away, and recording a checkpoint that covers nothing would replay a
 // summary alongside the very history it summarizes.
-func retainFromStep(retainedFrom int, stepOf []int32) (int32, bool) {
+func retainFromSeq(retainedFrom int, stepOf []int64) (int64, bool) {
 	if retainedFrom <= 0 || len(stepOf) == 0 {
 		return 0, false
 	}
 	if retainedFrom >= len(stepOf) {
 		// Everything was folded away, so the retained history starts
-		// after the last step that had a message — one past it.
+		// after the last step that had a message. Seqs only grow, so
+		// one past it is earlier than anything written later.
 		return stepOf[len(stepOf)-1] + 1, true
 	}
 	return stepOf[retainedFrom], true

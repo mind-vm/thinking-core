@@ -53,9 +53,8 @@ func seedHistory(t *testing.T, steps *memorySteps, id string) {
 	}
 	for i, step := range prior {
 		step.SessionID = id
-		step.StepIndex = int32(i)
 		step.ToolArgs = json.RawMessage(`{}`)
-		if err := steps.Append(context.Background(), step); err != nil {
+		if _, err := steps.Append(context.Background(), step); err != nil {
 			t.Fatalf("seed step %d: %v", i, err)
 		}
 	}
@@ -262,12 +261,11 @@ func seedTurns(t *testing.T, steps *memorySteps, id string, n int) {
 		}
 		step := agentloop.RunStep{
 			SessionID: id,
-			StepIndex: int32(i),
 			StepType:  kind,
 			Content:   fmt.Sprintf("turn-%d", i),
 			ToolArgs:  json.RawMessage(`{}`),
 		}
-		if err := steps.Append(context.Background(), step); err != nil {
+		if _, err := steps.Append(context.Background(), step); err != nil {
 			t.Fatalf("seed step %d: %v", i, err)
 		}
 	}

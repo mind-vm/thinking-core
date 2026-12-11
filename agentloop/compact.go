@@ -22,18 +22,23 @@ const StepTypeSummary = "summary"
 // CompactionCheckpoint is the ToolArgs payload of a StepTypeSummary
 // step.
 type CompactionCheckpoint struct {
-	// RetainFromStep is the StepIndex the retained history resumes at.
-	// Every earlier step is represented by the summary instead of being
+	// RetainFromSeq is the Seq the retained history resumes at. Every
+	// earlier step is represented by the summary instead of being
 	// replayed, so a session that has been compacted once does not pay
 	// to summarize the same turns again on the next Run.
-	RetainFromStep int32 `json:"retain_from_step"`
+	//
+	// The JSON name changed with the field: a marker written before Seq
+	// existed named a position that repeats in long sessions, and reading
+	// it as a Seq would hide the wrong steps. Such a marker now decodes
+	// as having no Seq and is skipped, which costs one re-summarization.
+	RetainFromSeq int64 `json:"retain_from_seq"`
 }
 
 // decodeCheckpoint reads a checkpoint marker. A marker that will not
-// parse is reported as an error rather than defaulted, because a
-// zero-valued RetainFromStep would silently mean "retain everything" —
-// replaying the full history AND the summary that was meant to replace
-// it.
+// parse, or names no Seq, is reported as an error rather than
+// defaulted, because a zero RetainFromSeq would silently mean "retain
+// everything" — replaying the full history AND the summary that was
+// meant to replace it.
 func decodeCheckpoint(raw json.RawMessage) (CompactionCheckpoint, error) {
 	var cp CompactionCheckpoint
 	if len(raw) == 0 {
@@ -41,6 +46,9 @@ func decodeCheckpoint(raw json.RawMessage) (CompactionCheckpoint, error) {
 	}
 	if err := json.Unmarshal(raw, &cp); err != nil {
 		return cp, fmt.Errorf("agentloop: compaction checkpoint marker: %w", err)
+	}
+	if cp.RetainFromSeq <= 0 {
+		return cp, fmt.Errorf("agentloop: compaction checkpoint names no seq")
 	}
 	return cp, nil
 }
