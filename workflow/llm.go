@@ -21,13 +21,13 @@ func (e *TransientLLMError) Unwrap() error { return e.Err }
 // attempts would only spend more.
 var ErrBudgetExhausted = errors.New("workflow: budget exhausted")
 
-// llmFor is where the client for one phase of one agent is made. Today it
-// only marks the inner client's failures as transient; the budget meter
-// (agent and tenant spend, checked before each call and recorded after it)
-// wraps it here, which is why the loop gets a client per phase and not one
-// per engine.
-func (e *Engine) llmFor(Agent, Definition) llm.Client {
-	return transientClient{e.opts.LLM}
+// llmFor is where the client for one phase of one agent is made: the inner
+// client's failures are marked transient, and the budget meter (spend checked
+// before each call and recorded after it) goes around that, so a refusal is
+// never mistaken for a provider's bad moment. This is why the loop gets a
+// client per phase and not one per engine.
+func (e *Engine) llmFor(ag Agent, def Definition) llm.Client {
+	return e.newMeter(ag, def, transientClient{e.opts.LLM})
 }
 
 // transientClient treats every failure of the inner client as transient

@@ -366,6 +366,9 @@ type Decision struct {
 // Decide answers an approval. In one transaction the approval is settled and
 // the agent goes back to running with the answer stored for its next phase,
 // so a crash cannot decide without waking or wake without deciding.
+//
+// An agent that was paused (for budget, or by hand) is not waiting, so its
+// approval cannot be decided until Resume puts it back in its wait.
 func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Decision) error {
 	status, kind := "denied", agentloop.ResumeDenied
 	if d.Approve {

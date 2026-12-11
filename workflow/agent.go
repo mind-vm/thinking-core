@@ -55,6 +55,9 @@ type Limits struct {
 	MaxResultBytes int `json:"max_result_bytes,omitempty"`
 	// PhaseTimeoutSeconds caps one phase; it can only lower the engine's cap.
 	PhaseTimeoutSeconds int `json:"phase_timeout_seconds,omitempty"`
+	// BudgetMicros is what an agent of this definition may spend when it
+	// was started without a budget of its own. Nil is no limit.
+	BudgetMicros *int64 `json:"budget_micros,omitempty"`
 }
 
 // Definition is the template an agent is started from. Versions are numbered
@@ -102,6 +105,9 @@ type StartSpec struct {
 	Version    int
 	// Message is the first thing the agent is told.
 	Message string
+	// BudgetMicros caps what this agent may spend; nil takes the
+	// definition's Limits.BudgetMicros.
+	BudgetMicros *int64
 	// InitialState is laid over the agent's state when the run starts.
 	InitialState json.RawMessage
 }
