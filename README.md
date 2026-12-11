@@ -339,6 +339,14 @@ is never persisted, so a later run is free to allow what an earlier one
 declined. `agentloop sessions show <id>` lists what a session has
 approved and `agentloop sessions revoke <id>` forgets it.
 
+Underneath, the CLI answers approvals and `ask()` on the loop's suspend
+path (see *Waiting without a goroutine*): the script stops at the call, the
+prompt is put to you, and the script runs again from the top with its
+earlier calls replayed from a cache, so a write you approved happens once.
+`sessions show` lists the `suspend` and `resume` steps; `--json` streams
+them as events. The CLI does not register `sandbox.SleepPack`, so a script
+has no `sleep()`; `serve` keeps its blocking approval broker.
+
 A question is not a permission. The agent can also `ask()` you something
 — a yes/no, a choice, a line of text — and the answer goes back into its
 script. Those arrive at the same terminal but are never remembered: a
@@ -780,6 +788,24 @@ Two places take one:
   this a case that happens to trigger a credential-bearing response
   would send it on to the judge and store it in the run.
 
+## Waiting without a goroutine
+
+A call that must wait for a person or for time — an approval, `ask()` with
+`sandbox.SuspendForInput()`, `sleep()` from `sandbox.SleepPack()` — can
+suspend the script instead of blocking: `sandbox.SuspendingApprovals()`
+turns an approval into a suspension, and the script is stopped at that call
+(uncatchably; its `finally` blocks do not run). The loop writes a `suspend`
+step and returns `OutcomeSuspended`. When the answer is in, `Step` takes a
+`StepRequest.Resume`, writes a `resume` step and runs the stored script
+again from the top; every gated call before the waiting one is answered
+from `Config.CallCache`, keyed by (session, step Seq, call index), so
+nothing happens twice. `Run` does this in-process through `Config.Resolver`
+(`agentloop.ResolveSleep` handles sleeps; with no Resolver an approval ends
+the run `suspended` with `ErrRunSuspended`). A denied approval is a
+catchable error in the script, carrying the reason. Suspend and resume steps
+never reach the prompt. `SleepPack` is opt-in so the core prompt stays
+minimal.
+
 ## Reasoning models and thought signatures
 
 Gemini 3 attaches an opaque `thought_signature` to every reply and needs
@@ -807,9 +833,12 @@ back, 8 times in 8 they came back as scripts.
 This is a synchronous, single-process design, not a durable workflow
 engine:
 
-- **No durable execution.** A `Run` call lives in one goroutine; a
-  process restart mid-run kills it (steps already persisted are fine,
-  but nothing resumes automatically).
+- **Durable execution is the host's job.** `Loop.Step` advances a run one
+  phase at a time and a suspended script waits in the step log, so a host
+  can resume across a restart. `Run` itself lives in one goroutine; a
+  restart mid-`Run` kills it, and nothing resumes automatically. A host
+  that builds a new `Loop` per `Step` must share `Config.CallCache`, or a
+  resumed script repeats the calls it made before it waited.
 - **Everything inside a turn is synchronous**, including I/O — no
   `Promise`/`async`/`.then()` in the sandbox (goja parses them but has
   no event loop, so continuations silently never run; the system prompt
@@ -827,7 +856,7 @@ engine:
   usage is tracked, but there's no per-run or per-tenant token budget.
 
 None of these are architectural dead ends — they're the natural next
-layer (suspend/resume, batched I/O primitives, resource quotas, budget
+layer (batched I/O primitives, resource quotas, budget
 enforcement) to add on top if/when you need them.
 
 ## Design decisions
