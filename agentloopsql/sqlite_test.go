@@ -14,6 +14,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/agentloopsql"
 	"github.com/mind-vm/thinking-core/agentlooptest"
+	"github.com/mind-vm/thinking-core/sandbox"
 )
 
 // fresh returns an empty Store backed by a file in the test's temp
@@ -478,66 +479,75 @@ func TestOpenSetsBusyTimeout(t *testing.T) {
 
 // --- grants ---------------------------------------------------------
 
+// The store is a sandbox.GrantStore, held to the same contract as any other.
+func TestStore_GrantStoreContract(t *testing.T) {
+	agentlooptest.GrantStoreContract(t, agentlooptest.GrantStoreHarness{
+		NewStore: func() sandbox.GrantStore { return fresh(t) },
+	})
+}
+
 func TestGrants(t *testing.T) {
 	ctx := context.Background()
 	s := fresh(t)
+	k := sandbox.GrantKey{Session: "s1", Func: "fetch", Key: "example.com"}
 
-	granted, err := s.IsGranted(ctx, "s1", "Allow example.com?")
-	if err != nil {
-		t.Fatalf("IsGranted: %v", err)
-	}
-	if granted {
-		t.Fatal("nothing has been approved yet")
-	}
-
-	if err := s.Grant(ctx, "s1", "Allow example.com?"); err != nil {
+	if err := s.Grant(ctx, k, "Allow the agent to access example.com?"); err != nil {
 		t.Fatalf("Grant: %v", err)
 	}
-	// The same approval twice is normal — a capability may ask again in
-	// a process that has not memoised it.
-	if err := s.Grant(ctx, "s1", "Allow example.com?"); err != nil {
+	// Asking again after a restart records the same approval again.
+	if err := s.Grant(ctx, k, "Allow the agent to access example.com?"); err != nil {
 		t.Fatalf("Grant again: %v", err)
 	}
-
-	granted, err = s.IsGranted(ctx, "s1", "Allow example.com?")
-	if err != nil {
-		t.Fatalf("IsGranted: %v", err)
-	}
-	if !granted {
-		t.Error("want the approval remembered")
-	}
-
-	// Grants are per session and per question.
-	for _, tc := range []struct{ session, prompt string }{
-		{"s2", "Allow example.com?"},
-		{"s1", "Allow evil.example?"},
-	} {
-		granted, err := s.IsGranted(ctx, tc.session, tc.prompt)
-		if err != nil {
-			t.Fatalf("IsGranted: %v", err)
-		}
-		if granted {
-			t.Errorf("approval leaked to (%s, %s)", tc.session, tc.prompt)
-		}
+	if err := s.Grant(ctx, sandbox.GrantKey{Session: "s1", Func: "workspace.write", Key: "a.go"}, "Allow the agent to modify a.go?"); err != nil {
+		t.Fatalf("Grant: %v", err)
 	}
 
 	list, err := s.Grants(ctx, "s1")
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
-	if len(list) != 1 || list[0] != "Allow example.com?" {
-		t.Errorf("Grants = %v, want one entry", list)
+	if len(list) != 2 || list[0].Label != "Allow the agent to access example.com?" || list[0].Func != "fetch" || list[0].Key != "example.com" || list[0].GrantedAt.IsZero() {
+		t.Errorf("Grants = %+v, want both approvals with their labels, oldest first", list)
+	}
+	if other, _ := s.Grants(ctx, "s2"); len(other) != 0 {
+		t.Errorf("approvals leaked to another session: %v", other)
 	}
 
 	if err := s.Revoke(ctx, "s1"); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	granted, err = s.IsGranted(ctx, "s1", "Allow example.com?")
-	if err != nil {
-		t.Fatalf("IsGranted after revoke: %v", err)
+	if granted, err := s.Granted(ctx, k); err != nil || granted {
+		t.Errorf("Granted after revoke = %v, %v; revoking should put the question back", granted, err)
 	}
-	if granted {
-		t.Error("revoking should put the question back")
+}
+
+// A database written before grants were keyed by function and key still
+// opens: the old table is dropped rather than carried over.
+func TestOpenDropsTheOldGrantsTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE session_grants (session_id TEXT NOT NULL, prompt TEXT NOT NULL, granted_at TEXT NOT NULL, PRIMARY KEY (session_id, prompt));
+		INSERT INTO session_grants VALUES ('s1', 'Allow example.com?', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := agentloopsql.Open(path, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	s.Close()
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'session_grants'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("session_grants still exists (n=%d, err=%v)", n, err)
 	}
 }
 
@@ -552,14 +562,15 @@ func TestDeleteTakesGrantsWithIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
-	if err := s.Grant(ctx, "s1", "Allow example.com?"); err != nil {
+	k := sandbox.GrantKey{Session: "s1", Func: "fetch", Key: "example.com"}
+	if err := s.Grant(ctx, k, "Allow the agent to access example.com?"); err != nil {
 		t.Fatalf("Grant: %v", err)
 	}
 	if err := s.Delete(ctx, "s1"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
-	granted, err := s.IsGranted(ctx, "s1", "Allow example.com?")
+	granted, err := s.Granted(ctx, k)
 	if err != nil {
 		t.Fatalf("IsGranted: %v", err)
 	}

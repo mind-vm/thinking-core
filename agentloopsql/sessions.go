@@ -115,7 +115,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM steps WHERE session_id = ?`, id); err != nil {
 		return fmt.Errorf("agentloopsql: delete steps for %s: %w", id, err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_grants WHERE session_id = ?`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM call_grants WHERE session_id = ?`, id); err != nil {
 		return fmt.Errorf("agentloopsql: delete grants for %s: %w", id, err)
 	}
 	if err := tx.Commit(); err != nil {

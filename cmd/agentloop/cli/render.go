@@ -49,6 +49,9 @@ var sandboxEventNoise = map[string]bool{
 	"script":        true,
 	"script_result": true,
 	"answer":        true,
+	// One per gated call, for --json consumers and audits; a person watching
+	// already sees the call's own effect.
+	"call": true,
 }
 
 func (h *humanRenderer) event(evt agentloop.RunEvent) {

@@ -170,6 +170,17 @@ func (o *options) policy() sandbox.Policy {
 	return sandbox.DefaultPolicy{AllowCommands: o.execNames, AllowTools: o.mcpGrants}
 }
 
+// grantsFor is where approvals are remembered: the session database, so a
+// resumed session does not ask again, or the process's memory for an
+// ephemeral run, which forgets them when it ends. One store serves every
+// session of the process; grants are scoped by the session id in their key.
+func grantsFor(store *agentloopsql.Store) sandbox.GrantStore {
+	if store == nil {
+		return sandbox.NewMemoryGrants()
+	}
+	return store
+}
+
 // gateFor wires the sandbox's gate for this invocation: who answers an
 // approval, and where a yes is remembered.
 //
@@ -372,7 +383,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 		caps = append(caps, projectctx.Capabilities(docs)...)
 	}
 
-	sess.loop = agentloop.New(o.loopConfig(client, caps, sessions, steps, o.gateFor(prompter, sandbox.NewMemoryGrants())))
+	sess.loop = agentloop.New(o.loopConfig(client, caps, sessions, steps, o.gateFor(prompter, grantsFor(store))))
 	return sess, nil
 }
 

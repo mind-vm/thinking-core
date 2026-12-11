@@ -89,7 +89,7 @@ func cmdServe(argv []string) int {
 	}
 	defer closeCaps()
 
-	loopCfg := o.loopConfig(client, caps, store, store, serveGate(broker, approval, sandbox.NewMemoryGrants()))
+	loopCfg := o.loopConfig(client, caps, store, store, serveGate(broker, approval, store))
 	// loopConfig's policy only knows the CLI's --allow-exec; the file carries
 	// the whole of DefaultPolicy.
 	loopCfg.Policy = cfg.Policy.policy()
