@@ -23,7 +23,7 @@ rather than threading it through `BuildContext`.
 
 ## Seams
 
-`PolicyChecker`, `InputRequester`, `SessionStore`, `StepStore`,
+`Policy`, `Approvals`, `GrantStore`, `InputRequester`, `SessionStore`, `StepStore`,
 `SandboxBuilder`, `Compactor`, `Redactor` — small interfaces an application
 replaces. When you add behaviour that an application might reasonably want
 to own, add a seam rather than a config flag.
@@ -34,10 +34,18 @@ contract assertion before the implementation.
 
 ## Deny, then ask
 
-Side-effecting primitives check the policy first. When the policy denies and
-an `InputRequester` is available, the pack asks the user; the answer is
-remembered per session. Both halves live in the pack — see `ext.WorkspacePack`
-for the shape.
+Every function a script can call is bound with `Sandbox.Func` (or listed in
+`Pack.Funcs`), and the gate wrapped around it does the rest, in one order: the
+spec's `Validate`, then the `Policy`, then — when the policy says `Approve` —
+the person, then the handler. A pack never checks the policy or asks the user
+itself, and it must give each function a `Class`; `TestEveryPackFunctionIsGated`
+fails on a Go function bound any other way. What a pack owns is what only it
+knows: its arguments (`Validate`, before anyone is asked, so nobody approves a
+call that was going to fail), where a call is headed (`Targets`), and what one
+yes covers (`GrantName`, `GrantKey`) — see `ext.WorkspacePack` for the shape.
+
+A policy's `Approve` reason is for the model: it is the error the script gets
+when nobody can be asked.
 
 Errors reaching the model say what to do next: `editFile` reports the match
 count and suggests more context, `exec` names the whole command it wants to

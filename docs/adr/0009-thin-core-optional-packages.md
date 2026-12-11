@@ -44,7 +44,7 @@ package the caller opts into by importing it.
 - **`cmd/agentloop`** — the CLI. It is a *consumer* of the packages above, not a
   package they may import; nothing in the library depends on it.
 - **The extension points are uniform**: `Capability`, `SandboxBuilder`,
-  `PolicyChecker`, `Compactor`, `Redactor`, `TracerProvider`. All are interfaces
+  `Policy`, `Compactor`, `Redactor`, `TracerProvider`. All are interfaces
   or funcs the caller supplies, and every one is a no-op when unset.
 - **`eval.Service` takes an `agentloop.Loop` directly** rather than defining its
   own runner interface. `Run(ctx, RunRequest) (RunResult, error)` is already the
