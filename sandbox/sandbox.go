@@ -75,6 +75,11 @@ type Sandbox struct {
 	// not in this set — see resetGlobals(). Stray state on globalThis
 	// from one Execute should not survive into the next.
 	baseKeys map[string]struct{}
+
+	// pendingDet is consumed by the next execution; clockBase is where its
+	// virtual clock starts. See determinism.go.
+	pendingDet *Determinism
+	clockBase  time.Time
 	// stringify is the runtime's own JSON.stringify, taken before any
 	// script runs: a script that reassigns JSON must not change how its
 	// state is saved.
@@ -442,6 +447,7 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 	s.answerText = ""
 	s.calls, s.execCtx = 0, context.Background()
 	s.resetGlobals()
+	defer s.installDeterminism()()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
 
 	defer func() {
@@ -540,6 +546,7 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	s.answerText = ""
 	s.calls, s.execCtx = 0, ctx
 	s.resetGlobals()
+	defer s.installDeterminism()()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
 
 	defer func() {

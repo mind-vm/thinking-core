@@ -44,6 +44,13 @@ type assistantTurnArgs struct {
 	Reply             string      `json:"reply,omitempty"`
 	CallTokens        *CallTokens `json:"call_tokens,omitempty"`
 	Kind              string      `json:"kind,omitempty"`
+	// ClockMs and Seed pin what the script's Date and Math.random read, so
+	// running the stored step again (its result was lost) sees the same
+	// values. They are written on execute_js steps only, and never reach the
+	// prompt: they are not part of the reply. A step from before they
+	// existed has neither; see replayDeterminism.
+	ClockMs int64  `json:"clock_ms,omitempty"`
+	Seed    uint64 `json:"seed,omitempty"`
 }
 
 // resultArgs is the ToolArgs of an execute_js_result step: the two facts
