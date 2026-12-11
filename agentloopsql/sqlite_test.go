@@ -110,6 +110,56 @@ VALUES ('s1', 0, 'user', 'old one', '{}', '2026-01-01T00:00:00Z'),
 	}
 }
 
+// A database written after Seq but before RunID has no steps.run_id.
+// Open has to add it, and what was already there reads back with an empty
+// RunID: history, not a run to resume.
+func TestOpenAddsRunIDToAnOlderDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "seq.db")
+
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	if _, err := old.Exec(`
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY, model TEXT NOT NULL DEFAULT '', system_prompt TEXT NOT NULL DEFAULT '',
+    data BLOB, message_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0, data_bytes_carried INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+    step_type TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', tool_args BLOB,
+    duration_ms INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+INSERT INTO steps (session_id, step_type, content, tool_args, created_at)
+VALUES ('s1', 'user', 'old one', '{}', '2026-01-01T00:00:00Z');`); err != nil {
+		t.Fatalf("seed old schema: %v", err)
+	}
+	old.Close()
+
+	s, err := agentloopsql.Open(path, nil)
+	if err != nil {
+		t.Fatalf("Open old database: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	if _, err := s.Append(ctx, agentloop.RunStep{
+		SessionID: "s1", RunID: "r1", StepType: "user", Content: "new", ToolArgs: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("Append after migration: %v", err)
+	}
+	got, err := s.LastN(ctx, "s1", 10)
+	if err != nil {
+		t.Fatalf("LastN: %v", err)
+	}
+	if len(got) != 2 || got[0].RunID != "" || got[1].RunID != "r1" {
+		t.Errorf("got %+v, want the old step with an empty RunID and the new one with r1", got)
+	}
+}
+
 func TestAppendPreservesEveryField(t *testing.T) {
 	ctx := context.Background()
 	s := fresh(t)

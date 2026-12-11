@@ -17,4 +17,10 @@
 // database created before Seq existed carries a step_index column; Open
 // drops it, because it was NOT NULL with no default and its values were
 // positions that repeated once a session outgrew the history window.
+//
+// # Runs
+//
+// Each step stores the RunID of the activation it belongs to. Open adds the
+// column to an older database; steps from before read back with an empty
+// RunID, which the loop treats as closed history.
 package agentloopsql

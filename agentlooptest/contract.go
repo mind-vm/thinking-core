@@ -154,6 +154,36 @@ func StepStoreContract(t *testing.T, h StepStoreHarness) {
 		}
 	})
 
+	// The loop finds the open run, and every counter of it, by the RunID
+	// its steps share; a store that drops the field makes every run look
+	// closed, which shows up as a resumed run starting over.
+	t.Run("RunID round-trips, empty stays empty", func(t *testing.T) {
+		s := h.NewStore()
+		if h.EnsureSession != nil {
+			h.EnsureSession(sessMain)
+		}
+		for i, runID := range []string{"run-a", "", "run-b"} {
+			if _, err := s.Append(ctx, agentloop.RunStep{
+				SessionID: sessMain, RunID: runID, StepType: "user",
+				Content: fmt.Sprintf("m%d", i), ToolArgs: []byte("{}"), CreatedAt: base,
+			}); err != nil {
+				t.Fatalf("Append #%d: %v", i, err)
+			}
+		}
+		got, err := s.LastN(ctx, sessMain, 10)
+		if err != nil {
+			t.Fatalf("LastN: %v", err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("want 3 rows, got %d", len(got))
+		}
+		for i, want := range []string{"run-a", "", "run-b"} {
+			if got[i].RunID != want {
+				t.Errorf("row %d: RunID %q, want %q", i, got[i].RunID, want)
+			}
+		}
+	})
+
 	t.Run("ToolArgs round-trips, so a compaction checkpoint stays usable", func(t *testing.T) {
 		s := h.NewStore()
 		if h.EnsureSession != nil {
