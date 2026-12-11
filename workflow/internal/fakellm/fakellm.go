@@ -13,6 +13,15 @@ import (
 	"testing"
 )
 
+const (
+	// Fail is a reply that answers with HTTP 500: a provider having a bad
+	// moment, for tests of what the engine does about one.
+	Fail = "\x00fakellm:fail"
+	// Hang is a reply that never arrives: the request is held open until the
+	// caller gives up, for tests that cancel a phase in flight.
+	Hang = "\x00fakellm:hang"
+)
+
 // Server is the scripted endpoint. Point llm.Config.BaseURL at URL.
 type Server struct {
 	URL string
@@ -20,6 +29,7 @@ type Server struct {
 	mu      sync.Mutex
 	replies []string
 	bodies  [][]byte
+	hung    int // requests held by Hang that ended because the caller left
 }
 
 // New starts a server that returns replies in order and fails every request
@@ -46,6 +56,14 @@ func (s *Server) Requests() [][]byte {
 	return append([][]byte(nil), s.bodies...)
 }
 
+// Abandoned counts the Hang requests whose caller gave up, which is how a
+// test sees that a cancelled phase really cut its model call off.
+func (s *Server) Abandoned() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hung
+}
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
@@ -54,6 +72,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if i >= len(s.replies) {
 		http.Error(w, fmt.Sprintf("fakellm: request %d but the script has %d replies", i+1, len(s.replies)), http.StatusInternalServerError)
+		return
+	}
+	switch s.replies[i] {
+	case Fail:
+		http.Error(w, "fakellm: scripted failure", http.StatusInternalServerError)
+		return
+	case Hang:
+		<-r.Context().Done()
+		s.mu.Lock()
+		s.hung++
+		s.mu.Unlock()
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

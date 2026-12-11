@@ -1,0 +1,210 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
+)
+
+// errFenced means the agent was changed by someone else between the moment
+// the phase read it and the moment it wanted to commit. Nothing was written;
+// the worker reloads and plans again.
+var errFenced = errors.New("workflow: agent changed during the phase")
+
+type commitSpec struct {
+	// Agent is the agent as the phase read it: its epoch and version are
+	// the fence.
+	Agent   Agent
+	From    Status
+	Phase   *pgstore.Phase
+	Flush   bool
+	Verdict verdict
+	RunID   string
+	InboxID int64
+	Warning string
+
+	// PendingResume is the answer the next phase must give the loop.
+	PendingResume *pendingResume
+	// KeepWaiting leaves the suspension and pending resume as they were.
+	KeepWaiting bool
+
+	// Job is the River job to complete when Last; nil outside River (tests).
+	Job  *river.Job[PhaseArgs]
+	Last bool
+}
+
+// commitPhase is the one transaction that makes a phase count: the fence, the
+// buffered steps and state, the agent's new status, the feed, and, when the
+// job is done, its completion and the next job. They commit together or not
+// at all, which is what makes a crash cost one phase and nothing else.
+func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+
+	var epoch, version int64
+	err = tx.QueryRow(ctx, `SELECT epoch, version FROM agents WHERE id = $1 FOR UPDATE`, s.Agent.ID).Scan(&epoch, &version)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return errFenced
+	case err != nil:
+		return err
+	case epoch != s.Agent.Epoch || version != s.Agent.Version:
+		return errFenced
+	}
+	v := s.Verdict
+	if !allowed(s.From, v.Status) {
+		return fmt.Errorf("workflow: agent %s cannot go from %s to %s", s.Agent.ID, s.From, v.Status)
+	}
+
+	if s.Flush {
+		if err := s.Phase.Flush(ctx, tx); err != nil {
+			return err
+		}
+	}
+
+	var (
+		reason, failure *string
+		wake            *time.Time
+		susp, resm      *string
+	)
+	if v.Reason != "" {
+		reason = &v.Reason
+	}
+	if v.Failure != "" {
+		failure = &v.Failure
+	}
+	if !v.WakeAt.IsZero() && v.Status == StatusSleeping {
+		w := v.WakeAt.UTC()
+		wake = &w
+	}
+	if s.KeepWaiting {
+		susp = jsonText(s.Agent.Suspension)
+		resm = jsonText(s.Agent.PendingResume)
+	} else {
+		susp = jsonText(v.Suspension)
+		resm = jsonText(s.PendingResume)
+	}
+	runID := s.RunID
+	if runID == "" {
+		runID = s.Agent.RunID
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE agents SET status = $2, version = version + 1, run_id = $3, waiting_reason = $4, wake_at = $5,
+		        suspension = $6::json, pending_resume = $7::json, failure = $8, updated_at = now()
+		 WHERE id = $1`,
+		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure); err != nil {
+		return fmt.Errorf("workflow: update agent: %w", err)
+	}
+	if s.InboxID != 0 {
+		if _, err := tx.Exec(ctx, `UPDATE agent_inbox SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL`, s.InboxID); err != nil {
+			return fmt.Errorf("workflow: consume inbox: %w", err)
+		}
+	}
+
+	// Only now are the phase's steps real: Written is meaningful after Flush.
+	if s.Flush {
+		for _, st := range s.Phase.Written() {
+			seq := st.Seq
+			if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, &seq, st.StepType, map[string]any{
+				"run_id": st.RunID, "content": st.Content, "tool_args": st.ToolArgs,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if s.Warning != "" {
+		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "warning", map[string]any{"content": s.Warning}); err != nil {
+			return err
+		}
+	}
+	if v.Status != s.Agent.Status {
+		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "status", map[string]any{
+			"from": s.Agent.Status, "to": v.Status, "reason": v.Reason, "failure": v.Failure,
+		}); err != nil {
+			return err
+		}
+	}
+	if v.Suspension != nil && s.Flush {
+		if err := e.onSuspended(ctx, tx, s.Agent, v.Suspension); err != nil {
+			return err
+		}
+	}
+
+	if s.Last && s.Job != nil {
+		next := s.Agent
+		next.Status, next.WakeAt = v.Status, wake
+		if err := e.completeAndEnqueue(ctx, tx, s.Job, next); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// onSuspended is where the records a person acts on are made, in the commit
+// that stores the suspension: an approval to decide, an input to answer. They
+// do not exist yet; the agent waits with its suspension stored and nothing
+// else.
+func (e *Engine) onSuspended(context.Context, pgx.Tx, Agent, any) error { return nil }
+
+// completeAndEnqueue completes the running job and, in the same transaction,
+// queues the agent's next one when it has work. Completing first is what lets
+// the insert through: the job is unique per agent while it runs, and the row
+// being completed is the one that would otherwise refuse its own successor.
+func (e *Engine) completeAndEnqueue(ctx context.Context, tx pgx.Tx, job *river.Job[PhaseArgs], ag Agent) error {
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return fmt.Errorf("workflow: complete job: %w", err)
+	}
+	var at time.Time
+	switch ag.Status {
+	case StatusRunning:
+	case StatusSleeping:
+		if ag.WakeAt == nil {
+			return nil
+		}
+		at = *ag.WakeAt
+	default:
+		return nil
+	}
+	res, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: ag.ID}, phaseInsertOpts(at))
+	if err != nil {
+		return fmt.Errorf("workflow: enqueue next phase: %w", err)
+	}
+	if res.UniqueSkippedAsDuplicate {
+		// Another job for this agent is already queued; it will find the
+		// state this commit leaves.
+		e.log.Debug("workflow: next phase already queued", "agent", ag.ID)
+	}
+	return nil
+}
+
+// jsonText is the text of a json column's value, nil for SQL NULL.
+func jsonText(v any) *string {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case json.RawMessage:
+		if len(x) == 0 {
+			return nil
+		}
+		s := string(x)
+		return &s
+	}
+	// A typed nil pointer is as absent as an untyped one.
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return nil
+	}
+	s := string(b)
+	return &s
+}

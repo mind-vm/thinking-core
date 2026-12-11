@@ -1,0 +1,341 @@
+package workflow
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/redact"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
+)
+
+// Options configure an Engine. Zero values take the defaults noted.
+type Options struct {
+	// Pool is the Postgres database the schema of package migrate lives in.
+	Pool *pgxpool.Pool
+
+	// LLM is the model client the agents think with. It is wrapped per
+	// phase (see llmFor); it is required wherever a worker runs.
+	LLM llm.Client
+
+	// Capabilities are the packs a definition may enable by name, laid over
+	// the core's defaults (markdown, http, fetch, ai). Anything that reaches
+	// the host (files, mail, commands) belongs here and nowhere else, so an
+	// engine that was never given one cannot be talked into using it.
+	Capabilities map[string]agentloop.Capability
+
+	// Redactor strips secrets from what the loop stores and emits.
+	Redactor *redact.Redactor
+
+	// MaxPhasesPerJob and PhaseWindow bound how long one job holds a worker:
+	// it runs phases back to back until either is reached, then hands the
+	// agent to a new job. Defaults 4 and 60s.
+	MaxPhasesPerJob int
+	PhaseWindow     time.Duration
+
+	// PhaseTimeout caps one phase (Config.RunTimeout). Default 5m.
+	PhaseTimeout time.Duration
+
+	// JobTimeout is River's cap on one job. It must exceed PhaseWindow plus
+	// PhaseTimeout, or River cancels a job that is within its limits. Default 10m.
+	JobTimeout time.Duration
+
+	// ApprovalTTL is how long an approval waits for a decision. Default 72h.
+	ApprovalTTL time.Duration
+
+	// Workers is how many phase jobs this process runs at once. Zero makes
+	// the engine insert-only: it can start agents and answer queries but
+	// StartWorker is refused, which is what an API-only process wants.
+	Workers int
+
+	// Logger receives the engine's and River's logs. Default slog.Default().
+	Logger *slog.Logger
+
+	// Now is a clock seam for tests. Default time.Now.
+	Now func() time.Time
+}
+
+// Engine runs agents: it owns the lifecycle in Postgres and the River worker
+// that advances them one phase at a time.
+type Engine struct {
+	opts  Options
+	pool  *pgxpool.Pool
+	store *pgstore.Store
+	river *river.Client[pgx.Tx]
+	runs  *runs
+	log   *slog.Logger
+
+	// hooks are test seams, set only by this package's tests.
+	hooks hooks
+
+	mu         sync.Mutex
+	stopListen context.CancelFunc
+	listenDone chan struct{}
+}
+
+// hooks let a test act between two steps of the worker, where a race
+// would otherwise have to be waited for.
+type hooks struct {
+	// beforeCommit runs after a phase was classified and before its commit
+	// transaction begins.
+	beforeCommit func(ctx context.Context, agentID string)
+	// beforeFinish runs when a job has decided it has nothing to do, before
+	// it looks at the agent one last time.
+	beforeFinish func(ctx context.Context, agentID string)
+}
+
+// New builds an Engine. It does not start working: call StartWorker.
+func New(opts Options) (*Engine, error) {
+	if opts.Pool == nil {
+		return nil, errors.New("workflow: Options.Pool is required")
+	}
+	if opts.Workers > 0 && opts.LLM == nil {
+		return nil, errors.New("workflow: Options.LLM is required for an engine that works jobs")
+	}
+	if opts.MaxPhasesPerJob <= 0 {
+		opts.MaxPhasesPerJob = 4
+	}
+	if opts.PhaseWindow <= 0 {
+		opts.PhaseWindow = 60 * time.Second
+	}
+	if opts.PhaseTimeout <= 0 {
+		opts.PhaseTimeout = 5 * time.Minute
+	}
+	if opts.JobTimeout <= 0 {
+		opts.JobTimeout = 10 * time.Minute
+	}
+	if opts.ApprovalTTL <= 0 {
+		opts.ApprovalTTL = 72 * time.Hour
+	}
+	if opts.JobTimeout <= opts.PhaseWindow+opts.PhaseTimeout {
+		return nil, fmt.Errorf("workflow: JobTimeout (%s) must exceed PhaseWindow + PhaseTimeout (%s), or River cancels jobs that are within their limits",
+			opts.JobTimeout, opts.PhaseWindow+opts.PhaseTimeout)
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+
+	e := &Engine{opts: opts, pool: opts.Pool, store: pgstore.New(opts.Pool), runs: newRuns(), log: opts.Logger}
+
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &phaseWorker{e: e})
+	cfg := &river.Config{
+		Workers:    workers,
+		JobTimeout: opts.JobTimeout,
+		Logger:     opts.Logger,
+	}
+	if opts.Workers > 0 {
+		cfg.Queues = map[string]river.QueueConfig{QueueAgents: {MaxWorkers: opts.Workers}}
+	}
+	c, err := river.NewClient(riverpgxv5.New(opts.Pool), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: river client: %w", err)
+	}
+	e.river = c
+	return e, nil
+}
+
+// StartWorker starts working phase jobs. The kill listener is up before the
+// first job can run, so a kill sent after StartWorker returns is heard.
+func (e *Engine) StartWorker(ctx context.Context) error {
+	if e.opts.Workers <= 0 {
+		return errors.New("workflow: Options.Workers is zero: this engine only inserts jobs")
+	}
+	lctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	ready := make(chan struct{})
+	var once sync.Once
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		listenKills(lctx, e.pool, e.runs, e.log, func() { once.Do(func() { close(ready) }) })
+	}()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		cancel()
+		<-done
+		return errors.New("workflow: kill listener did not come up")
+	case <-ctx.Done():
+		cancel()
+		<-done
+		return ctx.Err()
+	}
+	if err := e.river.Start(ctx); err != nil {
+		cancel()
+		<-done
+		return fmt.Errorf("workflow: start river: %w", err)
+	}
+	e.mu.Lock()
+	e.stopListen, e.listenDone = cancel, done
+	e.mu.Unlock()
+	return nil
+}
+
+// Stop stops fetching jobs and waits for the running phases to finish, until
+// ctx ends.
+func (e *Engine) Stop(ctx context.Context) error { return e.stop(ctx, e.river.Stop) }
+
+// StopAndCancel is Stop for a process that is going away: running phases are
+// cancelled, dropped, and their jobs go back to the queue without costing an
+// attempt.
+func (e *Engine) StopAndCancel(ctx context.Context) error { return e.stop(ctx, e.river.StopAndCancel) }
+
+func (e *Engine) stop(ctx context.Context, stop func(context.Context) error) error {
+	err := stop(ctx)
+	e.mu.Lock()
+	cancel, done := e.stopListen, e.listenDone
+	e.stopListen, e.listenDone = nil, nil
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+	return err
+}
+
+// CreateTenant makes a tenant and returns its token. The token is shown here
+// and never again: only its hash is stored.
+func (e *Engine) CreateTenant(ctx context.Context, name string) (Tenant, string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return Tenant{}, "", fmt.Errorf("workflow: token: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+	hash := sha256.Sum256([]byte(token))
+	t := Tenant{Name: name}
+	err := e.pool.QueryRow(ctx,
+		`INSERT INTO tenants (name, token_hash) VALUES ($1, $2) RETURNING id::text, created_at`,
+		name, hash[:]).Scan(&t.ID, &t.CreatedAt)
+	if err != nil {
+		return Tenant{}, "", fmt.Errorf("workflow: create tenant: %w", err)
+	}
+	return t, token, nil
+}
+
+// PutDefinition publishes a new version of a definition and returns it with
+// the version the engine gave it.
+func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definition) (Definition, error) {
+	if d.ID == "" || d.Model == "" {
+		return Definition{}, errors.New("workflow: a definition needs an ID and a Model")
+	}
+	limits, err := json.Marshal(d.Limits)
+	if err != nil {
+		return Definition{}, err
+	}
+	pricing := string(d.Pricing)
+	if pricing == "" {
+		pricing = "{}"
+	}
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return Definition{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	// Two publishes of one definition would both read the same max and
+	// collide on the key; one of them waiting is cheaper than one failing.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+"/"+d.ID); err != nil {
+		return Definition{}, err
+	}
+	err = tx.QueryRow(ctx,
+		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json
+		 FROM definitions WHERE tenant_id = $1 AND id = $2
+		 RETURNING version, created_at`,
+		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing).
+		Scan(&d.Version, &d.CreatedAt)
+	if err != nil {
+		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Definition{}, err
+	}
+	return d, nil
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// Start creates an agent from a definition and queues its first phase, all in
+// one transaction: an agent without a job would sit running forever, a job
+// without an agent would fail.
+func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Agent, error) {
+	if spec.Message == "" {
+		return Agent{}, errors.New("workflow: an agent needs a first message")
+	}
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return Agent{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+
+	def, err := loadDefinition(ctx, tx, tenantID, spec.Definition, spec.Version)
+	if err != nil {
+		return Agent{}, err
+	}
+	var id string
+	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
+		return Agent{}, err
+	}
+	// The session first: the agent row, the steps and the grants all refer to it.
+	if err := e.store.CreateSession(ctx, tx, id, def.Model, def.SystemPrompt); err != nil {
+		return Agent{}, err
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status) VALUES ($1, $2, $3, $4, $5)`,
+		id, tenantID, def.ID, def.Version, StatusRunning); err != nil {
+		return Agent{}, fmt.Errorf("workflow: insert agent: %w", err)
+	}
+	var state any
+	if len(spec.InitialState) > 0 {
+		state = string(spec.InitialState)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
+		id, spec.Message, state); err != nil {
+		return Agent{}, fmt.Errorf("workflow: insert inbox: %w", err)
+	}
+	if err := addEvent(ctx, tx, tenantID, id, nil, "status", map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
+		return Agent{}, err
+	}
+	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: id}, nil); err != nil {
+		return Agent{}, fmt.Errorf("workflow: enqueue first phase: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Agent{}, err
+	}
+	return e.Get(ctx, tenantID, id)
+}
+
+// Get returns an agent of the tenant. An agent of another tenant is
+// ErrNotFound, not a permission error: its existence is not the caller's to know.
+func (e *Engine) Get(ctx context.Context, tenantID, agentID string) (Agent, error) {
+	ag, err := loadAgent(ctx, e.pool, agentID)
+	if err != nil {
+		return Agent{}, err
+	}
+	if ag.TenantID != tenantID {
+		return Agent{}, ErrNotFound
+	}
+	return ag, nil
+}

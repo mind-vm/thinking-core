@@ -2,6 +2,7 @@ package migrate_test
 
 import (
 	"context"
+	"os"
 	"sync"
 	"testing"
 
@@ -21,8 +22,14 @@ func TestUpTwiceIsIdempotent(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM workflow_migrations").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Fatalf("recorded %d migrations, want 1", n)
+	// One record per file: a count written into the test would fail on
+	// every migration added after it.
+	files, err := os.ReadDir("sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(files) {
+		t.Fatalf("recorded %d migrations, want %d (one per file)", n, len(files))
 	}
 	var river bool
 	if err := pool.QueryRow(ctx, "SELECT to_regclass('river_job') IS NOT NULL").Scan(&river); err != nil || !river {
