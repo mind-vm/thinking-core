@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -86,6 +87,95 @@ type DefaultPolicy struct {
 	AllowPrivateNetworks bool
 }
 
+// Decide implements Policy by the call's Class, not by a list of names, so a
+// pack that adds a function is covered the day it is added:
+//
+//   - Read and Compute are allowed. A read confined to what the user pointed
+//     the agent at is not worth a prompt each, which in practice trains people
+//     to approve without reading. The one exception is "secret", a read whose
+//     whole point is material the run was not handed.
+//   - Write needs a grant in AllowTools, else a person's approval.
+//   - External is matched against the URL rules below.
+//   - Irreversible is exec (AllowCommands, then AllowTools), an MCP tool
+//     (AllowTools by name or "mcp.<server>.*"), or anything else AllowTools
+//     names.
+//
+// What is not allowed is Approve, not Deny: whether to ask a person is the
+// host's to decide, and without one the reason reaches the script unchanged.
+func (p DefaultPolicy) Decide(_ context.Context, c Call) Decision {
+	granted := slices.Contains(p.AllowTools, c.Name)
+	command := ""
+	if len(c.Targets) > 0 {
+		command = filepath.Base(c.Targets[0])
+	}
+	switch c.Class {
+	case Read, Compute:
+		if c.Name == "secret" && !granted {
+			return Approve(p.refusalFor(c.Name, command))
+		}
+	case Write:
+		if !granted {
+			return Approve(p.refusalFor(c.Name, command))
+		}
+	case External:
+		return p.decideURLs(c)
+	case Irreversible:
+		switch {
+		case c.Name == "exec" && command != "" && slices.Contains(p.AllowCommands, command):
+		case strings.HasPrefix(c.Name, "mcp."):
+			if !p.mcpGranted(c.Name) {
+				return Approve(c.Name + " is not permitted in this run, so the tool was not called. " +
+					"Use the read-only tools and the other functions, and say plainly what you could not do.")
+			}
+		case !granted:
+			return Approve(p.refusalFor(c.Name, command))
+		}
+	}
+	return Allow()
+}
+
+// mcpGranted reports whether AllowTools names an MCP tool, exactly or by its
+// server.
+//
+// The wildcard is for MCP names only — it is not a general glob, so "*" or
+// "exec.*" in AllowTools still means nothing.
+func (p DefaultPolicy) mcpGranted(toolName string) bool {
+	for _, grant := range p.AllowTools {
+		if grant == toolName {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(grant, "*"); ok && strings.HasPrefix(prefix, "mcp.") && prefix != "mcp." &&
+			strings.HasSuffix(prefix, ".") && strings.HasPrefix(toolName, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// decideURLs applies the URL rules to every target that is a URL. An explicit
+// prefix wins over the private-network rule — listing an internal URL is a
+// conscious decision — and a miss against a non-empty allowlist is not
+// allowed. Both are Approve: with a person to ask, an off-list host is a
+// question rather than a wall, as it was when fetch asked itself.
+func (p DefaultPolicy) decideURLs(c Call) Decision {
+	for _, rawURL := range c.Targets {
+		if !strings.Contains(rawURL, "://") {
+			continue
+		}
+		if slices.ContainsFunc(p.URLAllowPrefixes, func(prefix string) bool { return strings.HasPrefix(rawURL, prefix) }) {
+			continue
+		}
+		if !p.AllowPrivateNetworks && isPrivateHostURL(rawURL) {
+			return Approve(fmt.Sprintf("this run may not reach %q: private and internal addresses are closed to it. Only public URLs can be fetched.", rawURL))
+		}
+		if len(p.URLAllowPrefixes) > 0 {
+			return Approve(fmt.Sprintf("this run may not reach %q. The URLs it may reach start with: %s.",
+				rawURL, strings.Join(p.URLAllowPrefixes, ", ")))
+		}
+	}
+	return Allow()
+}
+
 // Check implements PolicyChecker.
 func (p DefaultPolicy) Check(_ context.Context, toolName string, args map[string]any) (PolicyCheckResult, error) {
 	switch toolName {
@@ -147,12 +237,16 @@ func (p DefaultPolicy) checkMCP(toolName string, args map[string]any) PolicyChec
 // measured a developer-facing refusal costing a turn and teaching
 // nothing, and a model that then claimed to have done what was refused.
 func (p DefaultPolicy) refusal(toolName string, args map[string]any) string {
+	command, _ := args["command"].(string)
+	return p.refusalFor(toolName, command)
+}
+
+func (p DefaultPolicy) refusalFor(toolName, command string) string {
 	switch toolName {
 	case "writeFile", "editFile":
 		return toolName + " is not permitted in this run, so no file was changed. " +
 			"Read and search as much as you need, then report the exact change you would make — the file, and the text before and after — instead of making it."
 	case "exec":
-		command, _ := args["command"].(string)
 		if len(p.AllowCommands) > 0 {
 			return fmt.Sprintf("this run may not run %q. The commands it may run are: %s. "+
 				"Use one of those or the other functions for the rest, and say plainly what you could not do.",
