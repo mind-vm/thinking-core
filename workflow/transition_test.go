@@ -29,6 +29,8 @@ func TestAllowed(t *testing.T) {
 		{StatusWaiting, StatusPaused}:    true,
 		{StatusSleeping, StatusPaused}:   true,
 		{StatusSleeping, StatusFailed}:   true,
+		{StatusPaused, StatusWaiting}:    true,
+		{StatusPaused, StatusSleeping}:   true,
 	}
 	for _, from := range all {
 		for _, to := range all {

@@ -79,6 +79,8 @@ type change struct {
 	// Suspension and Resume are what the agent has afterwards.
 	Suspension *sandbox.Suspension
 	Resume     *pendingResume
+	// WakeAt is when a sleeping agent is due; zero for any other status.
+	WakeAt time.Time
 	// Event carries extra fields of the status event ("by", "message").
 	Event map[string]any
 }
@@ -97,11 +99,16 @@ func (e *Engine) move(ctx context.Context, tx pgx.Tx, ag Agent, c change) error 
 	if c.BumpEpoch {
 		bump = 1
 	}
+	var wake *time.Time
+	if !c.WakeAt.IsZero() {
+		w := c.WakeAt.UTC()
+		wake = &w
+	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE agents SET status = $2, version = version + 1, epoch = epoch + $3, waiting_reason = $4, wake_at = NULL,
+		`UPDATE agents SET status = $2, version = version + 1, epoch = epoch + $3, waiting_reason = $4, wake_at = $7,
 		        suspension = $5::json, pending_resume = $6::json, updated_at = now()
 		 WHERE id = $1`,
-		ag.ID, c.To, bump, reason, jsonText(c.Suspension), jsonText(c.Resume)); err != nil {
+		ag.ID, c.To, bump, reason, jsonText(c.Suspension), jsonText(c.Resume), wake); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)
 	}
 	ev := map[string]any{"from": ag.Status, "to": c.To, "reason": c.Reason}
@@ -198,20 +205,77 @@ func (e *Engine) Resume(ctx context.Context, tenantID, agentID, message string) 
 			return fmt.Errorf("%w: the agent is %s, not paused", ErrState, ag.Status)
 		}
 		if message == "" && ag.WaitingReason == ReasonMaxIterations {
-			message = continueMessage
+			// "Continue" is for an agent with nothing else to go on; a
+			// message already waiting is what it continues with, and a
+			// second one would start a run nobody asked for.
+			var queued bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM agent_inbox WHERE agent_id = $1 AND consumed_at IS NULL)`, ag.ID).Scan(&queued); err != nil {
+				return err
+			}
+			if !queued {
+				message = continueMessage
+			}
 		}
 		if message != "" {
 			if err := addInbox(ctx, tx, ag.ID, message); err != nil {
 				return err
 			}
 		}
+		to, wake := resumeTarget(ag)
 		if err := e.move(ctx, tx, ag, change{
-			To: StatusRunning, BumpEpoch: true, Suspension: ag.Suspension, Resume: resumeOf(ag),
+			To: to, Reason: waitReason(to, ag), WakeAt: wake, BumpEpoch: true, Suspension: ag.Suspension, Resume: resumeOf(ag),
 		}); err != nil {
 			return err
 		}
+		switch to {
+		case StatusWaiting:
+			// Back in the wait it was paused in: its approval or input is
+			// still open, and nothing is left to run.
+			return nil
+		case StatusSleeping:
+			at := wake
+			if at.Before(e.now()) {
+				at = time.Time{}
+			}
+			if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: ag.ID}, phaseInsertOpts(at)); err != nil {
+				return fmt.Errorf("workflow: schedule wake-up: %w", err)
+			}
+			return nil
+		}
 		return e.enqueue(ctx, tx, ag.ID)
 	})
+}
+
+// resumeTarget is where a paused agent goes back to. One that holds a
+// suspension and no answer to it was paused in a wait and returns to it;
+// anything else has a run to continue.
+func resumeTarget(ag Agent) (Status, time.Time) {
+	if ag.Suspension == nil || len(ag.PendingResume) > 0 {
+		return StatusRunning, time.Time{}
+	}
+	switch ag.Suspension.Reason {
+	case sandbox.SuspendApproval, sandbox.SuspendInput:
+		return StatusWaiting, time.Time{}
+	case sandbox.SuspendSleep:
+		var p sandbox.SleepPayload
+		if err := json.Unmarshal(ag.Suspension.Payload, &p); err == nil && !p.Until.IsZero() {
+			return StatusSleeping, p.Until
+		}
+	}
+	// A suspension that cannot be interpreted is left for the phase's
+	// repair, which fails the agent with a reason.
+	return StatusRunning, time.Time{}
+}
+
+func waitReason(to Status, ag Agent) string {
+	if to != StatusWaiting {
+		return ""
+	}
+	if ag.Suspension.Reason == sandbox.SuspendInput {
+		return ReasonInput
+	}
+	return ReasonApproval
 }
 
 // Kill ends an agent for good. A soft kill lets the running phase finish and
@@ -343,11 +407,11 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now() WHERE id = $1`,
-			approvalID, status, nullIfEmpty(by), nullIfEmpty(reason)); err != nil {
+			approvalID, status, nullIfEmpty(by), nullIfEmpty(e.opts.Redactor.Apply(reason))); err != nil {
 			return fmt.Errorf("workflow: settle approval: %w", err)
 		}
 		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
-			"approval_id": approvalID, "status": status, "by": by, "reason": reason,
+			"approval_id": approvalID, "status": status, "by": by, "reason": e.opts.Redactor.Apply(reason),
 		}); err != nil {
 			return err
 		}
@@ -391,7 +455,7 @@ func (e *Engine) Answer(ctx context.Context, tenantID, inputID string, value jso
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE inputs SET status = 'answered', answer = $2::json, answered_by = $3, answered_at = now() WHERE id = $1`,
-			inputID, string(value), nullIfEmpty(by)); err != nil {
+			inputID, string(e.redactJSON(value)), nullIfEmpty(by)); err != nil {
 			return fmt.Errorf("workflow: settle input: %w", err)
 		}
 		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}, by)
@@ -421,7 +485,15 @@ func waitingAt(ag Agent, reason string, seq int64, idx int) error {
 }
 
 // wake hands a waiting agent the answer to its wait and queues its phase.
+//
+// The answer is stored redacted, as the core stores its resume step: the row
+// is read by Get and by operators. The script therefore sees a placeholder
+// where an answer or a reason contained a registered secret.
 func (e *Engine) wake(ctx context.Context, tx pgx.Tx, ag Agent, p pendingResume, by string) error {
+	if len(p.Value) > 0 {
+		p.Value = e.redactJSON(p.Value)
+	}
+	p.Reason = e.opts.Redactor.Apply(p.Reason)
 	if err := e.move(ctx, tx, ag, change{To: StatusRunning, Resume: &p, Event: map[string]any{"by": by}}); err != nil {
 		return err
 	}
