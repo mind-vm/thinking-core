@@ -80,6 +80,16 @@ type Sandbox struct {
 	// virtual clock starts. See determinism.go.
 	pendingDet *Determinism
 	clockBase  time.Time
+	detActive  bool  // a Determinism is installed for the running execution
+	detTicks   int64 // clock reads so far in it; see advanceClock
+	// Suspending: pendingRes becomes resolutions for one execution;
+	// suspension and fatal are why the running script was halted. See
+	// suspend.go.
+	pendingRes  map[int]Resolution
+	resolutions map[int]Resolution
+	suspension  *Suspension
+	fatal       error
+	replay      CallObserver // set by SetReplayCache; consulted before gate.Observer
 	// stringify is the runtime's own JSON.stringify, taken before any
 	// script runs: a script that reassigns JSON must not change how its
 	// state is saved.
@@ -446,6 +456,8 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 	s.answered = false
 	s.answerText = ""
 	s.calls, s.execCtx = 0, context.Background()
+	s.beginRun()
+	defer s.endRun()
 	s.resetGlobals()
 	defer s.installDeterminism()()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
@@ -468,6 +480,12 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 
 	wrapped := wrapIIFE(code)
 	val, err := s.runtime.RunString(wrapped)
+	if herr := s.settleHalt(); herr != nil {
+		if s.fatal != nil {
+			s.Emit(Event{Kind: EventError, Summary: "script error", Detail: herr.Error()})
+		}
+		return "", herr
+	}
 	if err != nil {
 		s.runtime.ClearInterrupt()
 		s.Emit(Event{Kind: EventError, Summary: "script error", Detail: err.Error()})
@@ -545,6 +563,8 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	s.doneCalled, s.doneMessage = false, ""
 	s.answerText = ""
 	s.calls, s.execCtx = 0, ctx
+	s.beginRun()
+	defer s.endRun()
 	s.resetGlobals()
 	defer s.installDeterminism()()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
@@ -618,6 +638,16 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	// declared again next turn. state itself cannot be replaced (its setter
 	// throws), so what the script changed inside it is what carries.
 	_, runErr := s.runtime.RunString("(function(){\n" + code + "\n})()")
+	// A halt is decided by what the sandbox recorded, never by the interrupt
+	// value: the exec timeout or the context may have interrupted after it,
+	// and the context wins (the stored script simply re-runs later).
+	if s.halted() && !ctxInterrupted.Load() {
+		herr := s.settleHalt()
+		if s.fatal != nil {
+			s.Emit(Event{Kind: EventError, Summary: "script error", Detail: herr.Error()})
+		}
+		return s.joinedLogs(), nil, herr
+	}
 	if runErr != nil {
 		s.runtime.ClearInterrupt()
 		if ctxInterrupted.Load() {

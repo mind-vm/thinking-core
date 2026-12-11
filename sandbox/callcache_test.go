@@ -1,0 +1,198 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+type countedHandlers struct{ n map[string]int }
+
+func replaySandbox(t *testing.T, cache CallCache, seq int64) (*Sandbox, *countedHandlers) {
+	t.Helper()
+	h := &countedHandlers{n: map[string]int{}}
+	s := New(SleepPack())
+	s.SetSession(Session{ID: "sess", Seq: seq})
+	s.SetReplayCache(cache)
+	for name, class := range map[string]Class{"f": Read, "g": Compute, "w": Write, "x": Irreversible, "v": Write} {
+		name := name
+		s.Func(FuncSpec{Name: name, Class: class, Sensitive: name == "v", Handler: func(c Call) (any, error) {
+			h.n[name]++
+			if len(c.Args) > 0 && c.Args[0] == "boom" {
+				return nil, errors.New("handler failed")
+			}
+			return map[string]any{"n": h.n[name], "name": name}, nil
+		}})
+	}
+	return s, h
+}
+
+func TestReplayRunsEachCallOnceAcrossReRuns(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	script := `f(); g(); w(); x(); sleep(5000)`
+	for i := 0; i < 2; i++ {
+		_, _, err := exec(s, script)
+		if !errors.As(err, new(*Suspension)) {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	for name, n := range h.n {
+		if n != 1 {
+			t.Errorf("handler %s ran %d times over two runs, want 1", name, n)
+		}
+	}
+}
+
+func TestReplayReturnsTheRecordedResultAndEmitsCached(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, _ := replaySandbox(t, cache, 1)
+	var events []Event
+	s.SetOnEvent(func(e Event) { events = append(events, e) })
+	script := `log(JSON.stringify(f())); sleep(5000)`
+	exec(s, script)
+	events = nil
+	exec(s, script) // suspends again; only its call events matter
+	var cached bool
+	for _, e := range events {
+		if e.Kind == EventCall && e.Payload["name"] == "f" {
+			cached, _ = e.Payload["cached"].(bool)
+		}
+	}
+	if !cached {
+		t.Error("the replayed call's event did not say cached")
+	}
+	// Result values survive the round trip as JSON.
+	s.SetResolutions(map[int]Resolution{1: {Kind: "woke"}})
+	logs, _, err := exec(s, script)
+	if err != nil || logs != `{"n":1,"name":"f"}` {
+		t.Errorf("logs %q err %v", logs, err)
+	}
+}
+
+func TestReplayReplaysAHandlerError(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	script := `try { f("boom") } catch (e) { log(e.message) }; sleep(5000)`
+	exec(s, script)
+	s.SetResolutions(map[int]Resolution{1: {Kind: "woke"}})
+	logs, _, err := exec(s, script)
+	if err != nil || logs != "handler failed" || h.n["f"] != 1 {
+		t.Errorf("logs %q err %v ran %d", logs, err, h.n["f"])
+	}
+}
+
+func TestReplayDivergentIrreversibleCallErrors(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	if _, _, err := exec(s, `x(); sleep(5000)`); !errors.As(err, new(*Suspension)) {
+		t.Fatal(err)
+	}
+	// The re-run takes another path: call 0 is now w, a Write.
+	logs, _, err := exec(s, `try { w() } catch (e) { log(e.message) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"script took a different path on re-run", "call #0 was x, now w", "stopped so x does not run twice"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("message %q lacks %q", logs, want)
+		}
+	}
+	if h.n["w"] != 0 {
+		t.Error("the divergent write ran")
+	}
+}
+
+func TestReplayWriteWithOtherArgumentsErrors(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	exec(s, `w("a"); sleep(5000)`)
+	logs, _, err := exec(s, `try { w("b") } catch (e) { log(e.message) }`)
+	if err != nil || !strings.Contains(logs, "call #0 was w with other arguments, now w") || h.n["w"] != 1 {
+		t.Errorf("logs %q err %v ran %d", logs, err, h.n["w"])
+	}
+}
+
+func TestReplayDivergentReadIsJustAMiss(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, _ := replaySandbox(t, cache, 1)
+	exec(s, `f("a"); sleep(5000)`)
+	if logs, _, err := exec(s, `log(JSON.stringify(f("b")))`); err != nil || logs != `{"n":2,"name":"f"}` {
+		t.Errorf("logs %q err %v", logs, err)
+	}
+}
+
+type brokenCache struct {
+	CallCache
+	getErr, putErr error
+}
+
+func (b brokenCache) Get(ctx context.Context, k CallKey) (CallRecord, bool, error) {
+	if b.getErr != nil {
+		return CallRecord{}, false, b.getErr
+	}
+	return b.CallCache.Get(ctx, k)
+}
+func (b brokenCache) Put(ctx context.Context, k CallKey, r CallRecord) error {
+	if b.putErr != nil {
+		return b.putErr
+	}
+	return b.CallCache.Put(ctx, k, r)
+}
+
+func TestReplayIrreversiblePutFailureIsFatal(t *testing.T) {
+	cache := brokenCache{CallCache: NewMemoryCallCache(), putErr: errors.New("db down")}
+	s, h := replaySandbox(t, cache, 1)
+	_, ret, err := exec(s, `try { x(); state.after = 1 } catch (e) { state.caught = 1 } finally { state.f = 1 }`)
+	if err == nil || ret != nil || !strings.Contains(err.Error(), "x ran, but its result could not be recorded") {
+		t.Fatalf("err %v ret %s", err, ret)
+	}
+	if h.n["x"] != 1 {
+		t.Errorf("x ran %d times", h.n["x"])
+	}
+}
+
+func TestReplayGetFailureFailsClosedOnlyForWrites(t *testing.T) {
+	cache := brokenCache{CallCache: NewMemoryCallCache(), getErr: errors.New("db down")}
+	s, h := replaySandbox(t, cache, 1)
+	logs, _, err := exec(s, `try { w() } catch (e) { log(e.message) }`)
+	if err != nil || !strings.Contains(logs, "db down") || h.n["w"] != 0 {
+		t.Errorf("write: logs %q err %v ran %d", logs, err, h.n["w"])
+	}
+	if logs, _, err := exec(s, `log(JSON.stringify(f()))`); err != nil || h.n["f"] != 1 || logs == "" {
+		t.Errorf("read: logs %q err %v ran %d", logs, err, h.n["f"])
+	}
+}
+
+func TestReplayNeverStoresSensitiveCalls(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, _ := replaySandbox(t, cache, 1)
+	exec(s, `v()`)
+	if _, ok, _ := cache.Get(context.Background(), CallKey{Session: "sess", Seq: 1, Index: 0}); ok {
+		t.Error("a Sensitive call was stored")
+	}
+}
+
+func TestReplaySeqZeroMeansNoCaching(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 0)
+	exec(s, `f(); sleep(5000)`)
+	exec(s, `f(); sleep(5000)`)
+	if h.n["f"] != 2 {
+		t.Errorf("f ran %d times, want 2 (no identity, no cache)", h.n["f"])
+	}
+}
+
+func TestReplayForgetDropsARun(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 3)
+	exec(s, `f(); sleep(5000)`)
+	if err := cache.Forget(context.Background(), "sess", 3); err != nil {
+		t.Fatal(err)
+	}
+	exec(s, `f(); sleep(5000)`)
+	if h.n["f"] != 2 {
+		t.Errorf("f ran %d times after Forget, want 2", h.n["f"])
+	}
+}

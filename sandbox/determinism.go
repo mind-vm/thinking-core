@@ -40,11 +40,12 @@ func (s *Sandbox) installDeterminism() (restore func()) {
 	if d == nil {
 		return func() {}
 	}
-	ticks := int64(0)
-	base := s.clockBase
+	// The base and tick count live on the sandbox, not in this closure, so a
+	// resolved wait can move the clock forward mid-script (advanceClock).
+	s.detActive, s.detTicks = true, 0
 	s.runtime.SetTimeSource(func() time.Time {
-		t := base.Add(time.Duration(ticks) * time.Millisecond)
-		ticks++
+		t := s.clockBase.Add(time.Duration(s.detTicks) * time.Millisecond)
+		s.detTicks++
 		return t
 	})
 	r := rand.New(rand.NewPCG(d.Seed, d.Seed^0x9e3779b97f4a7c15))
@@ -53,6 +54,6 @@ func (s *Sandbox) installDeterminism() (restore func()) {
 		s.runtime.SetTimeSource(time.Now)
 		// goja's own defaults; a nil source would panic on the next Math.random.
 		s.runtime.SetRandSource(mathrand.Float64)
-		s.clockBase = time.Time{}
+		s.clockBase, s.detActive, s.detTicks = time.Time{}, false, 0
 	}
 }
