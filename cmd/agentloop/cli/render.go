@@ -40,6 +40,38 @@ type humanRenderer struct {
 	// wroteChunk tracks whether a partial answer is sitting unterminated
 	// on stderr, so the next framed line starts on its own row.
 	wroteChunk bool
+
+	// A script that waited is run again from the top, so the sandbox
+	// reports its logs and its approval lines a second time. Showing them
+	// would read as the work happening twice. logsShown counts the log
+	// events of the current script already printed, logsSeen those of the
+	// pass in progress, and shown holds the approval lines already printed.
+	// All three reset when the next script starts.
+	logsShown, logsSeen int
+	shown               map[string]bool
+}
+
+// replayed reports whether a sandbox event is one the person already saw in
+// an earlier pass of the same script.
+func (h *humanRenderer) replayed(kind, content string) bool {
+	switch kind {
+	case "log":
+		h.logsSeen++
+		if h.logsSeen <= h.logsShown {
+			return true
+		}
+		h.logsShown = h.logsSeen
+	case "ask", "ask_result":
+		key := kind + content
+		if h.shown[key] {
+			return true
+		}
+		if h.shown == nil {
+			h.shown = map[string]bool{}
+		}
+		h.shown[key] = true
+	}
+	return false
 }
 
 // sandboxEventNoise are sandbox event kinds the loop already reports
@@ -50,7 +82,9 @@ var sandboxEventNoise = map[string]bool{
 	"script_result": true,
 	"answer":        true,
 	// One per gated call, for --json consumers and audits; a person watching
-	// already sees the call's own effect.
+	// already sees the call's own effect. This also hides the cached:true
+	// copies a re-run after a suspension emits, which would otherwise look
+	// like the work happening twice.
 	"call": true,
 }
 
@@ -60,6 +94,7 @@ func (h *humanRenderer) event(evt agentloop.RunEvent) {
 	}
 	switch evt.Type {
 	case "execute_js":
+		h.logsShown, h.logsSeen, h.shown = 0, 0, nil
 		h.frame("script", evt.Content)
 	case "execute_js_result":
 		h.frame("result", evt.Content)
@@ -75,6 +110,9 @@ func (h *humanRenderer) event(evt agentloop.RunEvent) {
 	case "sandbox_event":
 		kind, _ := evt.Args["kind"].(string)
 		if sandboxEventNoise[kind] || strings.TrimSpace(evt.Content) == "" {
+			return
+		}
+		if h.replayed(kind, evt.Content) {
 			return
 		}
 		// A file the agent changed is the line a person scanning the run
@@ -95,6 +133,14 @@ func (h *humanRenderer) event(evt agentloop.RunEvent) {
 		}
 		fmt.Fprint(h.errOut, evt.Content)
 		h.wroteChunk = true
+	case "suspend":
+		// The CLI answers a suspension in the same breath it is raised, so
+		// showing it would only narrate the prompt the person just saw.
+		// --json keeps both: they are how a log reader tells a re-run from
+		// a repeat.
+	case "resume":
+		// The next pass counts its logs afresh and skips those already shown.
+		h.logsSeen = 0
 	case "warning", "error":
 		h.line("[%s] %s", evt.Type, evt.Content)
 	}

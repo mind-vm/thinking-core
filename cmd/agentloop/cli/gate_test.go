@@ -66,9 +66,9 @@ func TestDenyModeReachesTheModelWithThePoliciesRefusal(t *testing.T) {
 func TestAutoModeApprovesAndRecordsTheGrant(t *testing.T) {
 	grants := sandbox.NewMemoryGrants()
 	sb, dir := gatedSandbox(t, &options{approval: approvalAuto, noNetwork: true}, grants)
-	if _, _, err := sb.ExecuteTurn(writeThenList, nil); err != nil {
-		t.Fatal(err)
-	}
+	// Approvals suspend, and the resolver the CLI installs answers them.
+	p, _ := prompterFor(t, approvalAuto, "")
+	execResolving(t, sb, cliResolver(p), writeThenList)
 	if _, err := os.Stat(filepath.Join(dir, "x.txt")); err != nil {
 		t.Errorf("an approved write did not happen: %v", err)
 	}
@@ -95,5 +95,19 @@ func TestAllowExecRunsWithoutAskingWhileWritesAreRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "x.txt")); err == nil {
 		t.Error("a denied write happened")
+	}
+}
+
+// A person's "no" at the prompt is a catchable refusal in the script, and the
+// write does not happen; the script's earlier calls are not repeated.
+func TestPromptDenialIsCaughtByTheScript(t *testing.T) {
+	sb, dir := gatedSandbox(t, &options{approval: approvalPrompt, noNetwork: true}, sandbox.NewMemoryGrants())
+	p, _ := prompterFor(t, approvalPrompt, "n\n")
+	logs := execResolving(t, sb, cliResolver(p), `try { writeFile("x.txt", "y") } catch (e) { log("caught: " + e.message) }`)
+	if !strings.Contains(logs, "caught:") {
+		t.Errorf("the script never saw the refusal: %q", logs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.txt")); err == nil {
+		t.Error("a refused write happened")
 	}
 }

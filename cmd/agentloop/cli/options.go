@@ -188,10 +188,15 @@ func grantsFor(store *agentloopsql.Store) sandbox.GrantStore {
 // the script — the text written for the model — instead of a decline it did
 // not earn. Under auto the prompter says yes, and the grant is recorded like
 // any other.
+//
+// Otherwise approvals suspend the script and cliResolver (see resolve.go)
+// asks the prompter. The gate records a granted approval in grants as it
+// always did; what changed is only that the script is re-run from the cache
+// instead of blocked inside the call.
 func (o *options) gateFor(p *terminalPrompter, grants sandbox.GrantStore) func(agentloop.BuildContext) (sandbox.GateConfig, error) {
 	cfg := sandbox.GateConfig{Grants: grants}
 	if o.approval != approvalDeny {
-		cfg.Approvals = sandbox.AskForApproval(p)
+		cfg.Approvals = sandbox.SuspendingApprovals()
 	}
 	return func(agentloop.BuildContext) (sandbox.GateConfig, error) { return cfg, nil }
 }
@@ -365,7 +370,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	// new session id, so an approval cannot carry across it into a session
 	// the user meant to start clean.
 	prompter := newTerminalPrompter(in, os.Stderr, o.approval)
-	caps := buildCapabilities(o, client, prompter.questions(), root, warn)
+	caps := buildCapabilities(o, client, prompter.asker(), root, warn)
 	mcpCaps, closers, err := mcpCapabilities(context.Background(), o)
 	if err != nil {
 		root.Close()
@@ -383,7 +388,11 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 		caps = append(caps, projectctx.Capabilities(docs)...)
 	}
 
-	sess.loop = agentloop.New(o.loopConfig(client, caps, sessions, steps, o.gateFor(prompter, grantsFor(store))))
+	cfg := o.loopConfig(client, caps, sessions, steps, o.gateFor(prompter, grantsFor(store)))
+	// Only the terminal path resolves in-call; serve keeps its blocking
+	// broker and leaves Resolver nil.
+	cfg.Resolver = cliResolver(prompter)
+	sess.loop = agentloop.New(cfg)
 	return sess, nil
 }
 
