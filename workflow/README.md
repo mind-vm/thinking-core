@@ -5,7 +5,9 @@ A durable workflow engine for agent runs, built on
 (`github.com/mind-vm/thinking-core/workflow`, Go 1.26) so the core and
 `ext` never depend on either.
 
-Status: skeleton. `migrate` applies River's schema and this module's;
+Status: early. `pgstore` is the Postgres implementation of the core's store
+seams (step log, sessions, grants, call cache), with a buffered `Phase` the
+engine will flush in its own commit transaction. `migrate` applies River's schema and this module's;
 `internal/pgtest` gives each test its own migrated database;
 `internal/fakellm` is a scripted OpenAI-wire endpoint for driving the loop
 without an API key.
