@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
@@ -106,7 +107,7 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 		susp = jsonText(s.Agent.Suspension)
 		resm = jsonText(s.Agent.PendingResume)
 	} else {
-		susp = jsonText(v.Suspension)
+		susp = jsonText(e.redactedSuspension(v.Suspension))
 		resm = jsonText(s.PendingResume)
 	}
 	runID := s.RunID
@@ -217,4 +218,17 @@ func jsonText(v any) *string {
 	}
 	s := string(b)
 	return &s
+}
+
+// redactedSuspension is the suspension as it is stored on the agent, which is
+// shown to callers of Get. Only the call and, for a sleep, the wake-up time
+// are read back, so the payload (an approval's arguments, an ask() prompt)
+// can be redacted without the engine noticing.
+func (e *Engine) redactedSuspension(s *sandbox.Suspension) *sandbox.Suspension {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	c.Payload = e.redactJSON(s.Payload)
+	return &c
 }

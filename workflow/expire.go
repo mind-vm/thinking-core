@@ -54,10 +54,46 @@ func (w *ApprovalExpireWorker) Work(ctx context.Context, job *river.Job[Approval
 		// attempt.
 		return river.JobSnooze(time.Minute)
 	case errors.Is(err, ErrState):
-		// Decided, abandoned or moved on: the timer has nothing to do.
-		return nil
+		return w.stateRefused(ctx, job.Args.ApprovalID)
 	}
 	return err
+}
+
+// stateRefused decides what a refused expiry means. The timer is done only
+// when nothing is left to expire: the approval is settled, or the agent can
+// no longer be woken. While the approval is open and the agent still points
+// at it, the refusal is a moment between states (a resume that has not yet
+// put the agent back in its wait) and the timer must survive it: nothing
+// else would ever recreate it, and the agent would wait forever.
+func (w *ApprovalExpireWorker) stateRefused(ctx context.Context, approvalID string) error {
+	var (
+		status, agentID string
+		seq             int64
+		idx             int
+	)
+	if err := w.e.pool.QueryRow(ctx, `SELECT status, agent_id::text, script_seq, call_index FROM approvals WHERE id = $1`,
+		approvalID).Scan(&status, &agentID, &seq, &idx); err != nil {
+		return err
+	}
+	if status != "pending" {
+		return nil
+	}
+	ag, err := loadAgent(ctx, w.e.pool, agentID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch ag.Status {
+	case StatusKilled, StatusFailed, StatusCompleted:
+		return nil
+	}
+	if ag.Suspension == nil || ag.Suspension.Call.Seq != seq || ag.Suspension.Call.Index != idx {
+		// The agent has moved past this call; nothing waits for the answer.
+		return nil
+	}
+	return river.JobSnooze(time.Minute)
 }
 
 // SweepArgs is the periodic safety net: it finds agents that should have a

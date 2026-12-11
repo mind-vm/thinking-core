@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/redact"
@@ -313,15 +315,10 @@ func TestPauseKeepsTheWaitAndRefusesDecide(t *testing.T) {
 	if err := r.eng.Resume(ctx, r.tenant.ID, ag.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.agent(ag.ID); got.Status != StatusRunning || got.Epoch != ag.Epoch+2 {
-		t.Fatalf("resumed agent = %s e%d", got.Status, got.Epoch)
-	}
-	// The phase finds the run still waiting and puts the agent back where it was.
-	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
-		t.Fatalf("repair phase = %v, %v", out, err)
-	}
-	if got := r.agent(ag.ID); got.Status != StatusWaiting || got.WaitingReason != ReasonApproval {
-		t.Fatalf("agent = %s/%s, want waiting for approval again", got.Status, got.WaitingReason)
+	// The wait is restored by Resume itself, not by a later phase: there is
+	// no moment at which the agent is running with nothing to run.
+	if got := r.agent(ag.ID); got.Status != StatusWaiting || got.WaitingReason != ReasonApproval || got.Epoch != ag.Epoch+2 {
+		t.Fatalf("resumed agent = %s/%s e%d, want waiting for approval", got.Status, got.WaitingReason, got.Epoch)
 	}
 	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true}); err != nil {
 		t.Fatalf("Decide after resume: %v", err)
@@ -602,4 +599,177 @@ func TestPolicyDecisions(t *testing.T) {
 func newSecretRedactor(t *testing.T, secret string) *redact.Redactor {
 	t.Helper()
 	return redact.New([]string{secret}, []string{"[REDACTED]"})
+}
+
+// The window the first review found: the expiry job meets an agent that is
+// not (yet) waiting. It must not end as done while the approval is open.
+func TestExpiryJobDoesNotLoseItsTimerWhileTheAgentIsBetweenStates(t *testing.T) {
+	r, _ := hitlRig(t, func(o *Options) { o.Workers = 0 }, fakellm.Script(writeThenSend))
+	ag, ap := r.waitingAtApproval()
+	ctx := context.Background()
+	w := &ApprovalExpireWorker{e: r.eng}
+	job := &river.Job[ApprovalExpireArgs]{Args: ApprovalExpireArgs{ApprovalID: ap.ID}}
+	snoozed := func(err error) bool {
+		var se *river.JobSnoozeError
+		return errors.As(err, &se)
+	}
+
+	// Running with the suspension still on the row: what a resume that
+	// waited for the next phase to repair the status used to leave.
+	if _, err := r.pool.Exec(ctx, `UPDATE agents SET status = 'running' WHERE id = $1`, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Work(ctx, job); !snoozed(err) {
+		t.Fatalf("expiry while the agent is running = %v, want a snooze: the approval is still open", err)
+	}
+	if got := r.onlyApproval("pending"); got.ID != ap.ID {
+		t.Fatal("the approval changed")
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE agents SET status = 'waiting' WHERE id = $1`, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Work(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.onlyApproval("expired"); got.ID != ap.ID {
+		t.Fatal("the approval did not expire")
+	}
+	// Done for good once the approval is settled.
+	if err := w.Work(ctx, job); err != nil {
+		t.Fatalf("expiry of a settled approval = %v, want done", err)
+	}
+}
+
+func TestResumeRestoresASleep(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.Workers = 0 }, fakellm.Script(`sleep(3600000); answer("up")`))
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "nap")
+	ctx := context.Background()
+	if _, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("act = %v, %v", out, err)
+	}
+	sl := r.agent(ag.ID)
+	if sl.Status != StatusSleeping {
+		t.Fatalf("status = %s, want sleeping", sl.Status)
+	}
+	if err := r.eng.Pause(ctx, r.tenant.ID, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM river_job`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Resume(ctx, r.tenant.ID, ag.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := r.agent(ag.ID)
+	if got.Status != StatusSleeping || got.WakeAt == nil || got.WakeAt.Sub(*sl.WakeAt).Abs() > time.Millisecond {
+		t.Fatalf("resumed agent = %s wake %v, want sleeping until %v", got.Status, got.WakeAt, sl.WakeAt)
+	}
+	var at time.Time
+	if err := r.pool.QueryRow(ctx, `SELECT scheduled_at FROM river_job WHERE kind = 'agent_phase' AND args->>'agent_id' = $1 AND state = 'scheduled'`, ag.ID).Scan(&at); err != nil {
+		t.Fatalf("the wake-up job was not scheduled: %v", err)
+	}
+	if at.Sub(*sl.WakeAt).Abs() > time.Millisecond {
+		t.Fatalf("job at %s, wake-up at %s", at, sl.WakeAt)
+	}
+}
+
+// A secret in a call's arguments must reach no column or feed a person or a
+// client reads, not only the approval's own payload.
+func TestSecretsReachNoStoredCopy(t *testing.T) {
+	const secret = "hunter2-secret"
+	r, _ := hitlRig(t, func(o *Options) {
+		o.Workers = 0
+		o.Redactor = newSecretRedactor(t, secret)
+	}, fakellm.Script(`countSend("`+secret+`")`))
+	ctx := context.Background()
+	ag, ap := r.waitingAtApproval()
+	r.assertNoSecret(secret)
+	got, err := r.eng.Get(ctx, r.tenant.ID, ag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v %s", got, got.Suspension.Payload), secret) {
+		t.Fatalf("Engine.Get exposes the secret: %+v", got)
+	}
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Reason: "no, " + secret, By: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(`SELECT count(*) FROM agents WHERE pending_resume::text LIKE '%' || $1 || '%'`, secret); n != 0 {
+		t.Fatal("the secret is in agents.pending_resume")
+	}
+	r.assertNoSecret(secret)
+}
+
+func (r *rig) assertNoSecret(secret string) {
+	r.t.Helper()
+	for _, q := range []string{
+		`SELECT count(*) FROM agents WHERE suspension::text LIKE '%' || $1 || '%' OR pending_resume::text LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM approvals WHERE payload::text LIKE '%' || $1 || '%' OR script LIKE '%' || $1 || '%' OR decision_reason LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM inputs WHERE request::text LIKE '%' || $1 || '%' OR answer::text LIKE '%' || $1 || '%'`,
+		`SELECT count(*) FROM events WHERE payload::text LIKE '%' || $1 || '%'`,
+	} {
+		if n := r.count(q, secret); n != 0 {
+			var types string
+			_ = r.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(type || ': ' || payload::text, E'\n'), '') FROM events WHERE payload::text LIKE '%' || $1 || '%'`, secret).Scan(&types)
+			r.t.Fatalf("the secret is stored by %s\n%s", q, types)
+		}
+	}
+}
+
+func TestAnswerIsStoredRedacted(t *testing.T) {
+	const secret = "hunter2-secret"
+	r := newRig(t, func(o *Options) {
+		o.Workers = 0
+		o.Redactor = newSecretRedactor(t, secret)
+	}, fakellm.Script(`const v = ask({type: "text", message: "token?"}); answer("ok")`))
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "ask")
+	ctx := context.Background()
+	for _, more := range []bool{true, false} {
+		if _, err := r.eng.runPhase(ctx, nil, ag.ID, more); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins, err := r.eng.Inputs(ctx, r.tenant.ID, "pending")
+	if err != nil || len(ins) != 1 {
+		t.Fatalf("inputs = %v, %v", ins, err)
+	}
+	if err := r.eng.Answer(ctx, r.tenant.ID, ins[0].ID, json.RawMessage(`"`+secret+`"`), "u"); err != nil {
+		t.Fatal(err)
+	}
+	r.assertNoSecret(secret)
+}
+
+// A message that is already waiting is what the resume continues with; adding
+// "continue" beside it would start a run nobody asked for.
+func TestResumeDoesNotAddContinueBesideAWaitingMessage(t *testing.T) {
+	r := newRig(t, nil, fakellm.Script(`log("tick")`), fakellm.Script(`log("tock")`), answerNow)
+	r.define("a", nil, Limits{MaxIterations: 2})
+	ag := r.start("a", "loop")
+	r.run()
+	r.waitStatus(ag.ID, StatusPaused, wait)
+	ctx := context.Background()
+	if err := r.eng.Message(ctx, r.tenant.ID, ag.ID, "do this instead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.Resume(ctx, r.tenant.ID, ag.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	var users []string
+	for _, s := range r.steps(ag.ID) {
+		if s.StepType == "user" {
+			users = append(users, s.Content)
+		}
+	}
+	if len(users) != 2 || users[1] != "do this instead" {
+		t.Fatalf("user steps = %q, want the original and the waiting message only", users)
+	}
+	if n := r.count(`SELECT count(*) FROM agent_inbox WHERE consumed_at IS NULL`); n != 0 {
+		t.Fatalf("%d messages left unconsumed", n)
+	}
 }
