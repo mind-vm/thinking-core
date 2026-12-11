@@ -42,16 +42,16 @@ type PolicyCheckResult struct {
 // SetPolicy installs a PolicyChecker on the sandbox. Nil clears it
 // (fails open).
 func (s *Sandbox) SetPolicy(p PolicyChecker) {
-	s.policy = p
+	s.legacyPolicy = p
 }
 
 // CheckPolicy runs the installed checker and returns its result.
 // A nil checker fails open with Allowed=true and no config.
 func (s *Sandbox) CheckPolicy(ctx context.Context, toolName string, args map[string]any) (PolicyCheckResult, error) {
-	if s.policy == nil {
+	if s.legacyPolicy == nil {
 		return PolicyCheckResult{Allowed: true}, nil
 	}
-	return s.policy.Check(ctx, toolName, args)
+	return s.legacyPolicy.Check(ctx, toolName, args)
 }
 
 // CheckPolicyOrPanic runs CheckPolicy and panics with a Goja runtime
