@@ -390,3 +390,52 @@ func TestGateCaps_FiftyOneThrowsAndLimitsLower(t *testing.T) {
 		}
 	}
 }
+
+func TestPutDefinition_RejectsMalformedPricingAndBudget(t *testing.T) {
+	r := newPricedRig(t, nil, func(o *Options) { o.Workers = 0 })
+	for name, d := range map[string]Definition{
+		"not json":      {Pricing: []byte(`nope`)},
+		"not an object": {Pricing: []byte(`[1,2]`)},
+		"string price":  {Pricing: []byte(`{"input_micros_per_mtok": "3"}`)},
+		"typo'd field":  {Pricing: []byte(`{"input_micros_per_mtok": 3, "output_micro_per_mtok": 3}`)},
+		"negative":      {Pricing: []byte(`{"input_micros_per_mtok": -3}`)},
+		"neg budget":    {Limits: Limits{BudgetMicros: i64(-1)}},
+	} {
+		d.ID, d.Model = "bad", "m"
+		if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, d); err == nil {
+			t.Errorf("%s: stored", name)
+		}
+	}
+	if n := r.count(`SELECT count(*) FROM definitions WHERE id = 'bad'`); n != 0 {
+		t.Fatalf("%d bad definitions stored", n)
+	}
+	for _, ok := range [][]byte{nil, []byte(`{}`), pricedJSON} {
+		if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{ID: "ok", Model: "m", Pricing: ok}); err != nil {
+			t.Errorf("pricing %q refused: %v", ok, err)
+		}
+	}
+}
+
+// A stored value that cannot be read (written before validation, or by hand)
+// refuses the call and pauses the agent, saying why; it does not spend freely.
+func TestBudget_UnreadablePricingFailsClosed(t *testing.T) {
+	r := newPricedRig(t, nil, func(o *Options) { o.Workers = 0 })
+	d := r.definePriced("a", nil, Limits{})
+	if _, err := r.pool.Exec(context.Background(),
+		`UPDATE definitions SET pricing = '{"input_micros_per_mtok": "x"}' WHERE id = 'a' AND version = $1`, d.Version); err != nil {
+		t.Fatal(err)
+	}
+	ag := r.start("a", "hello")
+	if out, err := r.eng.runPhase(context.Background(), nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("phase = %v, %v", out, err)
+	}
+	if st := r.agent(ag.ID); st.Status != StatusPaused || st.WaitingReason != ReasonPricing {
+		t.Fatalf("agent = %s/%q, want paused for %q", st.Status, st.WaitingReason, ReasonPricing)
+	}
+	if n := len(r.llm.Requests()); n != 0 {
+		t.Fatalf("%d requests reached the model", n)
+	}
+	if got := r.stepTypes(ag.ID); len(got) != 0 {
+		t.Fatalf("steps = %v", got)
+	}
+}

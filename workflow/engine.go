@@ -257,6 +257,14 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	if pricing == "" {
 		pricing = "{}"
 	}
+	// Refused here so that a bad value cannot be stored: the meter can only
+	// fail closed on it, which pauses every agent of the definition.
+	if _, err := parsePricing(d.Pricing); err != nil {
+		return Definition{}, fmt.Errorf("workflow: definition %s: %w", d.ID, err)
+	}
+	if d.Limits.BudgetMicros != nil && *d.Limits.BudgetMicros < 0 {
+		return Definition{}, fmt.Errorf("workflow: definition %s: limits.budget_micros must not be negative", d.ID)
+	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return Definition{}, err

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,32 @@ type Pricing struct {
 
 // cost rounds up: a call that used a token must never be free, or a cheap
 // model called in a loop would never meet its budget.
+// parsePricing reads a definition's pricing. Empty (or {}) is a deliberate
+// "free" definition, such as a local model, and costs nothing; anything that
+// is not an object of known, non-negative fields is an error, because a
+// typo'd price silently read as zero would let an agent spend without limit.
+func parsePricing(raw []byte) (Pricing, error) {
+	var p Pricing
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return p, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return Pricing{}, fmt.Errorf("pricing must be an object with input_micros_per_mtok and output_micros_per_mtok: %w", err)
+	}
+	if p.InputMicrosPerMTok < 0 || p.OutputMicrosPerMTok < 0 {
+		return Pricing{}, errors.New("pricing must not be negative")
+	}
+	return p, nil
+}
+
+// ErrPricingUnreadable is what a call is refused with when a definition's
+// stored pricing cannot be read (a row from before validation, or edited by
+// hand). It is a budget refusal that says why: failing open would let a
+// broken definition spend without limit.
+var ErrPricingUnreadable = fmt.Errorf("%w: the definition's pricing is unreadable", ErrBudgetExhausted)
+
 func (p Pricing) cost(in, out int) int64 {
 	n := int64(in)*p.InputMicrosPerMTok + int64(out)*p.OutputMicrosPerMTok
 	return (n + 999_999) / 1_000_000
@@ -45,8 +72,9 @@ type meter struct {
 	agentID string
 	tenant  string
 	// limit is the definition's default for an agent that has no budget of its own.
-	limit   *int64
-	pricing Pricing
+	limit      *int64
+	pricing    Pricing
+	pricingErr error
 }
 
 func (e *Engine) newMeter(ag Agent, def Definition, inner llm.Client) *meter {
@@ -54,14 +82,9 @@ func (e *Engine) newMeter(ag Agent, def Definition, inner llm.Client) *meter {
 		Client: inner, pool: e.pool, log: e.log, now: e.now,
 		agentID: ag.ID, tenant: ag.TenantID, limit: def.Limits.BudgetMicros,
 	}
-	if len(def.Pricing) > 0 {
-		// Unreadable prices are the publisher's mistake, and refusing every
-		// call for it would stop the agent; no prices means no cost recorded,
-		// which the publisher sees in the usage.
-		if err := json.Unmarshal(def.Pricing, &m.pricing); err != nil {
-			e.log.Warn("workflow: definition pricing unreadable, calls are not metered", "definition", def.ID, "error", err)
-		}
-	}
+	// No pricing at all is a free definition and stays unmetered for cost;
+	// pricing that is present but unreadable refuses the call (see check).
+	m.pricing, m.pricingErr = parsePricing(def.Pricing)
 	return m
 }
 
@@ -73,6 +96,9 @@ func periodStart(t time.Time) time.Time {
 // check returns ErrBudgetExhausted, with which budget it was, when no call
 // may be made.
 func (m *meter) check(ctx context.Context) error {
+	if m.pricingErr != nil {
+		return fmt.Errorf("%w: %v", ErrPricingUnreadable, m.pricingErr)
+	}
 	var (
 		used, tenantUsed int64
 		budget, monthly  *int64
