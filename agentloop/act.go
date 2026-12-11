@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -42,7 +43,19 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// configured it.
 	env.sb.SetMaxStateBytes(l.cfg.MaxStateBytes)
 	stateIn := env.state
-	logs, ret, execErr := env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+	var logs string
+	var ret json.RawMessage
+	var execErr error
+	if l.cfg.ScriptCheck != nil {
+		if err := l.cfg.ScriptCheck(jsCode); err != nil {
+			// Reported like a throw so the retry hint, same-error notice and
+			// "state is unchanged" all apply, but nothing has run.
+			execErr = fmt.Errorf("script check: %w", err)
+		}
+	}
+	if execErr == nil {
+		logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+	}
 	if execErr != nil && ctx.Err() != nil && errors.Is(execErr, ctx.Err()) {
 		// Cancelled mid-script. That is not a script bug to feed back to the
 		// model, and nothing is written: the stored script stays the next

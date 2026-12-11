@@ -122,6 +122,7 @@ func New(packs ...Pack) *Sandbox {
 	s.parseJSON, _ = goja.AssertFunction(rt.Get("JSON").ToObject(rt).Get("parse"))
 	s.objectProto = rt.Get("Object").ToObject(rt).Get("prototype").ToObject(rt)
 	s.defineState()
+	s.harden()
 
 	// Register packs.
 	for _, p := range packs {

@@ -75,6 +75,15 @@ type Config struct {
 	// person's approval, and without one are refused).
 	Policy sandbox.Policy
 
+	// ScriptCheck vets each script before it runs. A non-nil error means the
+	// script is not executed: the model reads "script check: <err>" as the
+	// result and rewrites it, exactly as after a throw, with state untouched.
+	// It exists so an application can enforce a rule on the source (a banned
+	// construct, a size limit) that the sandbox itself cannot express. It
+	// runs on every attempt, including a stored script re-acted by another
+	// worker, so it must be a pure function of the code. Nil checks nothing.
+	ScriptCheck func(code string) error
+
 	// Model is the default chat model when the session has none pinned.
 	// Optional; falls back to the LLM client's own default when empty.
 	Model string
