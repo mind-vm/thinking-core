@@ -1,0 +1,549 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
+)
+
+// ErrState is returned when an agent, an approval or an input is not in a
+// state that allows what was asked: pausing a finished agent, deciding an
+// approval twice. It is not ErrNotFound: the thing exists and is the
+// caller's, it has just moved on.
+var ErrState = errors.New("workflow: not possible in the current state")
+
+// errParked says the agent is paused: its approval can neither be decided
+// nor expire until it is resumed. The expiry job waits for that; a caller of
+// Decide sees ErrState.
+var errParked = fmt.Errorf("%w: the agent is paused", ErrState)
+
+// continueMessage is what resumes an agent that stopped at its iteration
+// limit: its run is over, so only a message starts another.
+const continueMessage = "Continue the task."
+
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// notFoundIfNotUUID keeps a malformed id from reaching a uuid column, where
+// it would be a database error instead of the not found it is.
+func notFoundIfNotUUID(ids ...string) error {
+	for _, id := range ids {
+		if !uuidRe.MatchString(id) {
+			return ErrNotFound
+		}
+	}
+	return nil
+}
+
+// withTx runs f in one transaction, which commits if f returns nil.
+func (e *Engine) withTx(ctx context.Context, f func(tx pgx.Tx) error) error {
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// lockAgent reads the tenant's agent under its row lock. Every writer of an
+// agent takes this lock first, which is what makes the order of two
+// concurrent changes a matter of who locked first and nothing else; locks on
+// approvals and inputs are only ever taken after it, so two writers cannot
+// wait for each other.
+func lockAgent(ctx context.Context, tx pgx.Tx, tenantID, agentID string) (Agent, error) {
+	if err := notFoundIfNotUUID(tenantID, agentID); err != nil {
+		return Agent{}, err
+	}
+	return scanAgent(tx.QueryRow(ctx,
+		`SELECT `+agentCols+` FROM agents WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, agentID, tenantID))
+}
+
+// change is one move of an agent's status, with what goes with it.
+type change struct {
+	To     Status
+	Reason string
+	// BumpEpoch fences the phase that may be running: its commit finds the
+	// epoch moved and drops what it did. Status changes that only answer a
+	// wait (Decide, Answer) leave it, because no phase is running then.
+	BumpEpoch bool
+	// Suspension and Resume are what the agent has afterwards.
+	Suspension *sandbox.Suspension
+	Resume     *pendingResume
+	// Event carries extra fields of the status event ("by", "message").
+	Event map[string]any
+}
+
+// move applies a change to a locked agent. The version moves with every
+// status change: it is the other half of the commit fence.
+func (e *Engine) move(ctx context.Context, tx pgx.Tx, ag Agent, c change) error {
+	if !allowed(ag.Status, c.To) {
+		return fmt.Errorf("%w: an agent that is %s cannot become %s", ErrState, ag.Status, c.To)
+	}
+	var reason *string
+	if c.Reason != "" {
+		reason = &c.Reason
+	}
+	bump := 0
+	if c.BumpEpoch {
+		bump = 1
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE agents SET status = $2, version = version + 1, epoch = epoch + $3, waiting_reason = $4, wake_at = NULL,
+		        suspension = $5::json, pending_resume = $6::json, updated_at = now()
+		 WHERE id = $1`,
+		ag.ID, c.To, bump, reason, jsonText(c.Suspension), jsonText(c.Resume)); err != nil {
+		return fmt.Errorf("workflow: update agent: %w", err)
+	}
+	ev := map[string]any{"from": ag.Status, "to": c.To, "reason": c.Reason}
+	for k, v := range c.Event {
+		ev[k] = v
+	}
+	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "status", ev)
+}
+
+// enqueue queues a phase job. A job that is already waiting or running for
+// the agent makes this a no-op: the running one is covered by finishJob, the
+// waiting one will find the state this transaction leaves.
+func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, agentID string) error {
+	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: agentID}, nil); err != nil {
+		return fmt.Errorf("workflow: enqueue phase: %w", err)
+	}
+	return nil
+}
+
+func addInbox(ctx context.Context, tx pgx.Tx, agentID, body string) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_inbox (agent_id, body) VALUES ($1, $2)`, agentID, body); err != nil {
+		return fmt.Errorf("workflow: insert inbox: %w", err)
+	}
+	return nil
+}
+
+// Message tells an agent something. A finished agent starts another run; one
+// that is working takes it when its current run ends, because a message in
+// the middle of a run would abandon the run's suspension.
+func (e *Engine) Message(ctx context.Context, tenantID, agentID, text string) error {
+	if text == "" {
+		return errors.New("workflow: a message needs text")
+	}
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		if ag.Status == StatusFailed || ag.Status == StatusKilled {
+			return fmt.Errorf("%w: the agent is %s", ErrState, ag.Status)
+		}
+		if err := addInbox(ctx, tx, ag.ID, text); err != nil {
+			return err
+		}
+		if ag.Status != StatusCompleted {
+			return nil
+		}
+		if err := e.move(ctx, tx, ag, change{To: StatusRunning, Event: map[string]any{"message": true}}); err != nil {
+			return err
+		}
+		return e.enqueue(ctx, tx, ag.ID)
+	})
+}
+
+// Pause stops an agent where it is. The phase that may be running is dropped
+// (one model call at most), and a wait is kept: resuming goes back to it.
+func (e *Engine) Pause(ctx context.Context, tenantID, agentID string) error {
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		// The wait it was in stays on the row, and the run in the log still
+		// says so; the repair path of the worker derives it again.
+		return e.move(ctx, tx, ag, change{
+			To: StatusPaused, Reason: ReasonManual, BumpEpoch: true,
+			Suspension: ag.Suspension, Resume: resumeOf(ag),
+		})
+	})
+}
+
+func resumeOf(ag Agent) *pendingResume {
+	if len(ag.PendingResume) == 0 {
+		return nil
+	}
+	var p pendingResume
+	if json.Unmarshal(ag.PendingResume, &p) != nil {
+		return nil
+	}
+	return &p
+}
+
+// Resume continues a paused agent. An agent that stopped at its iteration
+// limit has no open run and needs a message: message, or a plain "continue"
+// if none is given. A pause for budget or by hand keeps its run (and a
+// resume that was pending), which simply goes on.
+func (e *Engine) Resume(ctx context.Context, tenantID, agentID, message string) error {
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		if ag.Status != StatusPaused {
+			return fmt.Errorf("%w: the agent is %s, not paused", ErrState, ag.Status)
+		}
+		if message == "" && ag.WaitingReason == ReasonMaxIterations {
+			message = continueMessage
+		}
+		if message != "" {
+			if err := addInbox(ctx, tx, ag.ID, message); err != nil {
+				return err
+			}
+		}
+		if err := e.move(ctx, tx, ag, change{
+			To: StatusRunning, BumpEpoch: true, Suspension: ag.Suspension, Resume: resumeOf(ag),
+		}); err != nil {
+			return err
+		}
+		return e.enqueue(ctx, tx, ag.ID)
+	})
+}
+
+// Kill ends an agent for good. A soft kill lets the running phase finish and
+// drops it at its commit; a hard kill also cancels it, in every process, so
+// a model call or a script that would run for minutes stops now.
+func (e *Engine) Kill(ctx context.Context, tenantID, agentID string, hard bool) error {
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		return e.killTx(ctx, tx, ag, hard)
+	})
+}
+
+func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) error {
+	if ag.Status == StatusKilled {
+		return nil
+	}
+	if err := e.move(ctx, tx, ag, change{To: StatusKilled, BumpEpoch: true, Suspension: ag.Suspension}); err != nil {
+		return err
+	}
+	// Nobody can answer what was waiting for the agent any more; a record
+	// left pending would be offered to an approver for nothing.
+	if _, err := tx.Exec(ctx,
+		`UPDATE approvals SET status = 'abandoned', decided_at = now() WHERE agent_id = $1 AND status = 'pending'`, ag.ID); err != nil {
+		return fmt.Errorf("workflow: abandon approvals: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE inputs SET status = 'abandoned', answered_at = now() WHERE agent_id = $1 AND status = 'pending'`, ag.ID); err != nil {
+		return fmt.Errorf("workflow: abandon inputs: %w", err)
+	}
+	if hard {
+		// In the same transaction as the status: delivered only if it commits.
+		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, killChannel, ag.ID); err != nil {
+			return fmt.Errorf("workflow: notify kill: %w", err)
+		}
+	}
+	return nil
+}
+
+// KillTenant kills every agent of the tenant that has not ended and reports
+// how many it was. It is one transaction: a tenant is either stopped or not.
+func (e *Engine) KillTenant(ctx context.Context, tenantID string, hard bool) (int, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return 0, err
+	}
+	n := 0
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		n = 0
+		rows, err := tx.Query(ctx,
+			`SELECT id::text FROM agents WHERE tenant_id = $1 AND status NOT IN ('completed', 'failed', 'killed') ORDER BY id`, tenantID)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			ag, err := lockAgent(ctx, tx, tenantID, id)
+			if err != nil {
+				return err
+			}
+			if err := e.killTx(ctx, tx, ag, hard); err != nil {
+				// Another writer finished it between the list and the lock.
+				if errors.Is(err, ErrState) {
+					continue
+				}
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// Decision is a person's answer to an approval.
+type Decision struct {
+	Approve bool
+	// Reason reaches the script on a denial, as the error it catches.
+	Reason string
+	// By names who decided, for the record.
+	By string
+}
+
+// Decide answers an approval. In one transaction the approval is settled and
+// the agent goes back to running with the answer stored for its next phase,
+// so a crash cannot decide without waking or wake without deciding.
+func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Decision) error {
+	status, kind := "denied", agentloop.ResumeDenied
+	if d.Approve {
+		status, kind = "approved", agentloop.ResumeGranted
+	}
+	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.By)
+}
+
+func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason, by string) error {
+	if err := notFoundIfNotUUID(tenantID, approvalID); err != nil {
+		return err
+	}
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		// The agent before the approval: Kill locks in that order, and the
+		// reverse would let the two wait for each other.
+		var agentID string
+		err := tx.QueryRow(ctx, `SELECT agent_id::text FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		var cur string
+		var seq int64
+		var idx int
+		if err := tx.QueryRow(ctx, `SELECT status, script_seq, call_index FROM approvals WHERE id = $1 FOR UPDATE`, approvalID).Scan(&cur, &seq, &idx); err != nil {
+			return err
+		}
+		if cur != "pending" {
+			return fmt.Errorf("%w: the approval is already %s", ErrState, cur)
+		}
+		if err := waitingAt(ag, ReasonApproval, seq, idx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now() WHERE id = $1`,
+			approvalID, status, nullIfEmpty(by), nullIfEmpty(reason)); err != nil {
+			return fmt.Errorf("workflow: settle approval: %w", err)
+		}
+		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
+			"approval_id": approvalID, "status": status, "by": by, "reason": reason,
+		}); err != nil {
+			return err
+		}
+		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}, by)
+	})
+}
+
+// Answer answers an ask(). Like Decide it settles the input and wakes the
+// agent in one transaction.
+func (e *Engine) Answer(ctx context.Context, tenantID, inputID string, value json.RawMessage, by string) error {
+	if !json.Valid(value) {
+		return errors.New("workflow: an answer must be valid JSON")
+	}
+	if err := notFoundIfNotUUID(tenantID, inputID); err != nil {
+		return err
+	}
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		var agentID string
+		err := tx.QueryRow(ctx, `SELECT agent_id::text FROM inputs WHERE id = $1 AND tenant_id = $2`, inputID, tenantID).Scan(&agentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		ag, err := lockAgent(ctx, tx, tenantID, agentID)
+		if err != nil {
+			return err
+		}
+		var cur string
+		var seq int64
+		var idx int
+		if err := tx.QueryRow(ctx, `SELECT status, script_seq, call_index FROM inputs WHERE id = $1 FOR UPDATE`, inputID).Scan(&cur, &seq, &idx); err != nil {
+			return err
+		}
+		if cur != "pending" {
+			return fmt.Errorf("%w: the input is already %s", ErrState, cur)
+		}
+		if err := waitingAt(ag, ReasonInput, seq, idx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE inputs SET status = 'answered', answer = $2::json, answered_by = $3, answered_at = now() WHERE id = $1`,
+			inputID, string(value), nullIfEmpty(by)); err != nil {
+			return fmt.Errorf("workflow: settle input: %w", err)
+		}
+		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}, by)
+	})
+}
+
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// waitingAt checks that the agent waits exactly where a record says. A
+// record that no longer matches (the run moved on, the agent was paused or
+// killed) must not wake an agent that is waiting for something else.
+func waitingAt(ag Agent, reason string, seq int64, idx int) error {
+	switch {
+	case ag.Status == StatusPaused:
+		return errParked
+	case ag.Status != StatusWaiting || ag.WaitingReason != reason || ag.Suspension == nil:
+		return fmt.Errorf("%w: the agent is %s, not waiting for this", ErrState, ag.Status)
+	case ag.Suspension.Call.Seq != seq || ag.Suspension.Call.Index != idx:
+		return fmt.Errorf("%w: the agent waits at another call", ErrState)
+	}
+	return nil
+}
+
+// wake hands a waiting agent the answer to its wait and queues its phase.
+func (e *Engine) wake(ctx context.Context, tx pgx.Tx, ag Agent, p pendingResume, by string) error {
+	if err := e.move(ctx, tx, ag, change{To: StatusRunning, Resume: &p, Event: map[string]any{"by": by}}); err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, ag.ID)
+}
+
+const (
+	defaultPage = 200
+	maxPage     = 1000
+)
+
+func pageSize(limit int) int {
+	if limit <= 0 {
+		return defaultPage
+	}
+	return min(limit, maxPage)
+}
+
+// Approvals lists the tenant's approvals, oldest first; status "" lists all.
+func (e *Engine) Approvals(ctx context.Context, tenantID, status string) ([]Approval, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, question, reason, targets, payload::text, script,
+		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at
+		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) ORDER BY created_at, id`, tenantID, status)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list approvals: %w", err)
+	}
+	defer rows.Close()
+	out := []Approval{}
+	for rows.Next() {
+		var a Approval
+		var payload string
+		if err := rows.Scan(&a.ID, &a.AgentID, &a.ScriptSeq, &a.CallIndex, &a.Func, &a.Class, &a.Question, &a.Reason, &a.Targets,
+			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt); err != nil {
+			return nil, err
+		}
+		a.Payload = json.RawMessage(payload)
+		if a.Targets == nil {
+			a.Targets = []string{}
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Inputs lists the tenant's asks, oldest first; status "" lists all.
+func (e *Engine) Inputs(ctx context.Context, tenantID, status string) ([]Input, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT id::text, agent_id::text, script_seq, call_index, request::text, status, answer::text, coalesce(answered_by, ''),
+		        created_at, answered_at
+		 FROM inputs WHERE tenant_id = $1 AND ($2 = '' OR status = $2) ORDER BY created_at, id`, tenantID, status)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list inputs: %w", err)
+	}
+	defer rows.Close()
+	out := []Input{}
+	for rows.Next() {
+		var in Input
+		var req string
+		var ans *string
+		if err := rows.Scan(&in.ID, &in.AgentID, &in.ScriptSeq, &in.CallIndex, &req, &in.Status, &ans, &in.AnsweredBy, &in.CreatedAt, &in.AnsweredAt); err != nil {
+			return nil, err
+		}
+		in.Request = json.RawMessage(req)
+		if ans != nil {
+			in.Answer = json.RawMessage(*ans)
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+// Steps returns an agent's committed steps after a sequence number, oldest
+// first. An agent of another tenant is ErrNotFound.
+func (e *Engine) Steps(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]agentloop.RunStep, error) {
+	if _, err := e.Get(ctx, tenantID, agentID); err != nil {
+		return nil, err
+	}
+	return e.store.StepsAfter(ctx, agentID, after, pageSize(limit))
+}
+
+// Event is one entry of an agent's feed: a committed step or a change of
+// status. ID is the cursor to continue from.
+type Event struct {
+	ID        int64
+	Seq       *int64
+	Type      string
+	Payload   json.RawMessage
+	CreatedAt time.Time
+}
+
+// Events returns an agent's feed after a cursor, oldest first. The tenant is
+// part of the query, not only of a check before it.
+func (e *Engine) Events(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]Event, error) {
+	if err := notFoundIfNotUUID(tenantID, agentID); err != nil {
+		return nil, err
+	}
+	if _, err := e.Get(ctx, tenantID, agentID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT id, seq, type, payload::text, created_at FROM events
+		 WHERE tenant_id = $1 AND agent_id = $2 AND id > $3 ORDER BY id LIMIT $4`, tenantID, agentID, after, pageSize(limit))
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list events: %w", err)
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		var ev Event
+		var p string
+		if err := rows.Scan(&ev.ID, &ev.Seq, &ev.Type, &p, &ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		ev.Payload = json.RawMessage(p)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}

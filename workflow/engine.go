@@ -139,6 +139,8 @@ func New(opts Options) (*Engine, error) {
 
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &phaseWorker{e: e})
+	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
+	river.AddWorker(workers, &sweepWorker{e: e})
 	cfg := &river.Config{
 		Workers:    workers,
 		JobTimeout: opts.JobTimeout,
@@ -146,6 +148,13 @@ func New(opts Options) (*Engine, error) {
 	}
 	if opts.Workers > 0 {
 		cfg.Queues = map[string]river.QueueConfig{QueueAgents: {MaxWorkers: opts.Workers}}
+		// Only a client that works jobs has a leader to run the timer, and
+		// running on start makes a restarted fleet look at once.
+		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(
+			river.PeriodicInterval(sweepInterval),
+			func() (river.JobArgs, *river.InsertOpts) { return SweepArgs{}, nil },
+			&river.PeriodicJobOpts{RunOnStart: true},
+		)}
 	}
 	c, err := river.NewClient(riverpgxv5.New(opts.Pool), cfg)
 	if err != nil {

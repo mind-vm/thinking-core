@@ -167,12 +167,6 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 	return tx.Commit(ctx)
 }
 
-// onSuspended is where the records a person acts on are made, in the commit
-// that stores the suspension: an approval to decide, an input to answer. They
-// do not exist yet; the agent waits with its suspension stored and nothing
-// else.
-func (e *Engine) onSuspended(context.Context, pgx.Tx, Agent, any) error { return nil }
-
 // completeAndEnqueue completes the running job and, in the same transaction,
 // queues the agent's next one when it has work. Completing first is what lets
 // the insert through: the job is unique per agent while it runs, and the row

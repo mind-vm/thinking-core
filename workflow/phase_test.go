@@ -305,18 +305,7 @@ func TestHardKillCancelsTheInFlightStep(t *testing.T) {
 	r.run()
 
 	eventually(t, "the model request to arrive", wait, func() bool { return len(r.llm.Requests()) == 1 })
-	// What Kill(hard) does: the status change and the notification together.
-	tx, err := r.pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(context.Background(), `UPDATE agents SET status = 'killed', epoch = epoch + 1, version = version + 1 WHERE id = $1`, ag.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(context.Background(), `SELECT pg_notify('workflow_kill', $1)`, ag.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(context.Background()); err != nil {
+	if err := r.eng.Kill(context.Background(), r.tenant.ID, ag.ID, true); err != nil {
 		t.Fatal(err)
 	}
 

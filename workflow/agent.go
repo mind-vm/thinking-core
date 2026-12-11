@@ -29,6 +29,8 @@ const (
 	ReasonInput         = "input"
 	ReasonMaxIterations = "max_iterations"
 	ReasonBudget        = "budget"
+	// ReasonManual is a pause somebody asked for.
+	ReasonManual = "manual"
 )
 
 // ErrNotFound is returned for an agent, definition or tenant that does not

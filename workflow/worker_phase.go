@@ -117,7 +117,7 @@ func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID 
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return cause
 	}
-	if err == nil && (ag.Status == StatusRunning || ag.Status == StatusSleeping) {
+	if err == nil && allowed(ag.Status, StatusFailed) {
 		if _, err := tx.Exec(ctx,
 			`UPDATE agents SET status = 'failed', version = version + 1, failure = $2, updated_at = now() WHERE id = $1`,
 			agentID, cause.Error()); err != nil {
