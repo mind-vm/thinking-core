@@ -2,6 +2,8 @@ package agentloop
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,7 +51,23 @@ func (l *loop) prompt(env *runEnv) []llm.Message {
 // redacted here, before it is stored, because it is replayed to the model
 // and the stored script is what runs.
 func (l *loop) turnArgs(kind, reply string, sigs []string, tokens CallTokens) json.RawMessage {
-	a := assistantTurnArgs{Kind: kind, Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens}
+	return l.marshalTurnArgs(assistantTurnArgs{Kind: kind, Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens})
+}
+
+// scriptArgs is turnArgs for a script step, which also carries the clock and
+// seed its run will see. They are drawn here, when the script is stored,
+// because the step is the only thing a later re-run can read them from.
+func (l *loop) scriptArgs(reply string, sigs []string, tokens CallTokens) json.RawMessage {
+	a := assistantTurnArgs{Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens}
+	a.ClockMs = l.cfg.Now().UnixMilli()
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		a.Seed = binary.LittleEndian.Uint64(b[:])
+	}
+	return l.marshalTurnArgs(a)
+}
+
+func (l *loop) marshalTurnArgs(a assistantTurnArgs) json.RawMessage {
 	b, err := json.Marshal(a)
 	if err != nil {
 		return json.RawMessage(`{}`)
@@ -212,7 +230,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	// blocks around the fence, and the prompt replays the prose.
 	if err := l.write(ctx, env, RunStep{
 		StepType: "execute_js", Content: jsCode,
-		ToolArgs: l.turnArgs("", replyText, sigs, spent),
+		ToolArgs: l.scriptArgs(replyText, sigs, spent),
 	}); err != nil {
 		return StepResult{Outcome: OutcomeContinue}, err
 	}

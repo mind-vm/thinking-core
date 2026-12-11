@@ -143,8 +143,9 @@ func Chain(ps ...Policy) Policy {
 // an approval given in one session does not carry into another.
 type Session struct {
 	ID string
-	// Seq is reserved for the step that makes the call, as the key of a
-	// future idempotency cache. It stays zero until the loop supplies it.
+	// Seq is the log position of the step whose script makes the call, the
+	// identity a replayed call is recognised by. Zero means "no identity":
+	// the step could not be persisted, or the host is not a loop.
 	Seq int64
 }
 
@@ -806,6 +807,7 @@ func (s *Sandbox) emitCall(spec *FuncSpec, c Call, out *callOutcome, start time.
 			"name":    spec.Name,
 			"class":   spec.Class.String(),
 			"index":   c.Index,
+			"seq":     c.Session.Seq,
 			"targets": c.Targets,
 			"verdict": out.verdict,
 			"ms":      time.Since(start).Milliseconds(),

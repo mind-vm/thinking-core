@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
+
+	"github.com/mind-vm/thinking-core/sandbox"
 )
 
 // act runs the script the last step stored and writes what came of it: the
@@ -39,6 +42,11 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	start := time.Now()
 	_, jsSpan := l.tracer.Start(env.turnCtx, spanExecuteJS)
 	env.sb.SetBlocks(ExtractDataBlocks(reply))
+	// The step's own identity, so a call made by this script can be told
+	// apart from the same call in another script; Seq 0 (a step the store
+	// would not take) means none.
+	env.sb.SetSession(sandbox.Session{ID: env.sess.ID, Seq: pending.Seq})
+	env.sb.SetDeterminism(replayDeterminism(*pending, args, env.sess.ID))
 	// Set per Run, not per sandbox: a pooled sandbox outlives the Loop that
 	// configured it.
 	env.sb.SetMaxStateBytes(l.cfg.MaxStateBytes)
@@ -213,4 +221,22 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		return r, err
 	}
 	return out, nil
+}
+
+// replayDeterminism is what the stored script's clock and randomness are
+// pinned to. A step written before think recorded them falls back to values
+// derived from what it does carry (its creation time, and a hash of its
+// identity), so even an old log replays the same way twice, though not the
+// way its first run happened to see.
+func replayDeterminism(step RunStep, args assistantTurnArgs, sessionID string) *sandbox.Determinism {
+	clock, seed := args.ClockMs, args.Seed
+	if clock == 0 {
+		clock = step.CreatedAt.UnixMilli()
+	}
+	if seed == 0 {
+		h := fnv.New64a()
+		fmt.Fprintf(h, "%s\x00%d", sessionID, step.Seq)
+		seed = h.Sum64()
+	}
+	return &sandbox.Determinism{Start: time.UnixMilli(clock), Seed: seed}
 }
