@@ -115,6 +115,7 @@ git:
   ignore_tags:
     - "browser/chrome/*"
     - "ext/mcp/*"
+    - "workflow/*"
 
 release:
   # The changelog above is a list of commit subjects. It says what moved; it

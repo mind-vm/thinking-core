@@ -36,6 +36,14 @@ jobs:
       - name: Build examples/blocks-tabler
         working-directory: examples/blocks-tabler
         run: go build ./...
+      # workflow is a module of its own too (and needs Go 1.26, which River
+      # requires). Build and vet only: its tests need Postgres, and CI does
+      # not run tests.
+      - name: Build workflow
+        working-directory: workflow
+        run: |
+          go build ./...
+          go vet ./...
       # The Dockerfile is the only thing that builds ext/mcp from the repo
       # root. No push and no registry login: this proves the images build.
       - uses: docker/setup-buildx-action@v3
