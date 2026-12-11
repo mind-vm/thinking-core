@@ -109,8 +109,3 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		Redactor:      e.opts.Redactor,
 	})
 }
-
-// policyFor is where the tenant's and the definition's rules decide a call.
-// Until approvals exist the core's conservative default stands: a call with a
-// side effect suspends the run for a person and nothing else is refused.
-func (e *Engine) policyFor(Agent, Definition) sandbox.Policy { return sandbox.DefaultPolicy{} }

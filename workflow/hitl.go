@@ -1,0 +1,146 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+
+	"github.com/mind-vm/thinking-core/sandbox"
+)
+
+// Approval is a question to a person: may this call run. It is made in the
+// commit that stores the suspension it answers.
+type Approval struct {
+	ID        string
+	AgentID   string
+	ScriptSeq int64
+	CallIndex int
+	Func      string
+	Class     string
+	Question  string
+	Reason    string
+	Targets   []string
+	// Payload is the suspension's payload after redaction, arguments
+	// included: what the approver sees of the call.
+	Payload json.RawMessage
+	// Script is the script the call belongs to, as the model wrote it.
+	Script         string
+	Status         string
+	DecidedBy      string
+	DecisionReason string
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	DecidedAt      *time.Time
+}
+
+// Input is an ask() waiting for a person's answer.
+type Input struct {
+	ID         string
+	AgentID    string
+	ScriptSeq  int64
+	CallIndex  int
+	Request    json.RawMessage
+	Status     string
+	Answer     json.RawMessage
+	AnsweredBy string
+	CreatedAt  time.Time
+	AnsweredAt *time.Time
+}
+
+// redactJSON runs the engine's redactor over stored JSON. The suspension in
+// StepResult is not redacted by the loop (only the step it writes is), and
+// what lands in these tables is shown to people and read by other systems.
+// Redaction works on bytes, so a result that no longer parses is replaced
+// whole: a broken document must not be kept in a json column, and the raw
+// value must not be kept instead.
+func (e *Engine) redactJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`null`)
+	}
+	out := e.opts.Redactor.ApplyBytes(append([]byte(nil), raw...))
+	if !json.Valid(out) {
+		return json.RawMessage(`"[redacted]"`)
+	}
+	return out
+}
+
+// onSuspended is where the records a person acts on are made, in the commit
+// that stores the suspension: an approval to decide, an input to answer.
+// Making them in the same transaction is what guarantees that an agent that
+// waits has something to wait for, and that a crash between the two cannot
+// leave it waiting for nothing.
+func (e *Engine) onSuspended(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {
+	switch s.Reason {
+	case sandbox.SuspendApproval:
+		return e.openApproval(ctx, tx, ag, s)
+	case sandbox.SuspendInput:
+		return e.openInput(ctx, tx, ag, s)
+	}
+	return nil
+}
+
+func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {
+	payload := e.redactJSON(s.Payload)
+	var p sandbox.ApprovalPayload
+	// A payload that does not parse still deserves a question: the call's
+	// name is known from the suspension itself.
+	_ = json.Unmarshal(payload, &p)
+	if p.Func == "" {
+		p.Func = s.Call.Name
+	}
+	var script string
+	err := tx.QueryRow(ctx, `SELECT content FROM steps WHERE session_id = $1 AND seq = $2`, ag.ID, s.Call.Seq).Scan(&script)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("workflow: read script of approval: %w", err)
+	}
+	script = e.opts.Redactor.Apply(script)
+
+	expires := e.now().Add(e.opts.ApprovalTTL)
+	var id string
+	err = tx.QueryRow(ctx,
+		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending')
+		 ON CONFLICT (agent_id, script_seq, call_index) DO NOTHING
+		 RETURNING id::text`,
+		ag.TenantID, ag.ID, s.Call.Seq, s.Call.Index, p.Func, p.Class, p.Question, p.Reason, nonNil(p.Targets),
+		string(payload), script, expires).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The same call suspended again (a repair that re-derived the
+		// suspension): the question already exists and so does its timer.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: insert approval: %w", err)
+	}
+	// The timer is a job, so that an approval nobody answers ends the wait
+	// even if every process restarted in between.
+	if _, err := e.river.InsertTx(ctx, tx, ApprovalExpireArgs{ApprovalID: id}, &river.InsertOpts{ScheduledAt: expires}); err != nil {
+		return fmt.Errorf("workflow: schedule approval expiry: %w", err)
+	}
+	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "approval", map[string]any{
+		"approval_id": id, "func": p.Func, "class": p.Class, "question": p.Question, "expires_at": expires,
+	})
+}
+
+func (e *Engine) openInput(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {
+	req := e.redactJSON(s.Payload)
+	var id string
+	err := tx.QueryRow(ctx,
+		`INSERT INTO inputs (tenant_id, agent_id, script_seq, call_index, request, status)
+		 VALUES ($1, $2, $3, $4, $5::json, 'pending')
+		 ON CONFLICT (agent_id, script_seq, call_index) DO NOTHING
+		 RETURNING id::text`,
+		ag.TenantID, ag.ID, s.Call.Seq, s.Call.Index, string(req)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: insert input: %w", err)
+	}
+	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "input", map[string]any{"input_id": id, "request": req})
+}
