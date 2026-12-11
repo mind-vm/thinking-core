@@ -50,6 +50,11 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// Set per Run, not per sandbox: a pooled sandbox outlives the Loop that
 	// configured it.
 	env.sb.SetMaxStateBytes(l.cfg.MaxStateBytes)
+	// The calls this script already made before it waited are answered from
+	// the cache, and the waits already answered are passed through, so the
+	// re-run reaches the call it stopped at without repeating anything.
+	env.sb.SetReplayCache(l.cfg.CallCache)
+	env.sb.SetResolutions(resolutionsOf(view))
 	stateIn := env.state
 	var logs string
 	var ret json.RawMessage
@@ -70,6 +75,17 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		// thing to run, and the caller can tell cancellation from failure.
 		jsSpan.End()
 		return StepResult{Outcome: OutcomeFailed, Status: "error", cut: true}, nil
+	}
+	var susp *sandbox.Suspension
+	if errors.As(execErr, &susp) {
+		if pending.Seq > 0 {
+			jsSpan.End()
+			return l.suspend(ctx, env, pending, susp)
+		}
+		// No stored identity means no replay cache, so the re-run would do
+		// everything before the wait a second time. Better to tell the
+		// model than to repeat a side effect.
+		execErr = fmt.Errorf("cannot pause here: this script has no stored identity (the log did not take its step), so it could not be re-run safely after waiting for its %s; avoid actions that need a wait this turn", susp.Reason)
 	}
 	if execErr != nil {
 		rerr := redactErr(l.cfg.Redactor, execErr)
@@ -192,6 +208,9 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		return StepResult{Outcome: OutcomeContinue}, err
 	}
 	l.emit(req.OnEvent, RunEvent{Type: "execute_js_result", Content: resultContent, Tokens: &spent})
+	// Nobody can re-run this script now, so its records are dead weight (and
+	// may hold results). Best-effort: a leftover only costs memory.
+	_ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq)
 
 	if execErr == nil && len(ret) > 0 && string(ret) != "{}" {
 		var parsed any
@@ -239,4 +258,17 @@ func replayDeterminism(step RunStep, args assistantTurnArgs, sessionID string) *
 		seed = h.Sum64()
 	}
 	return &sandbox.Determinism{Start: time.UnixMilli(clock), Seed: seed}
+}
+
+// resolutionsOf turns the resume steps of the pending script into what the
+// sandbox gives its calls, with the moment each wait ended.
+func resolutionsOf(view runView) map[int]sandbox.Resolution {
+	if len(view.resolutions) == 0 {
+		return nil
+	}
+	out := make(map[int]sandbox.Resolution, len(view.resolutions))
+	for idx, r := range view.resolutions {
+		out[idx] = sandbox.Resolution{Kind: string(r.Kind), Value: r.Value, Reason: r.Reason, At: time.UnixMilli(r.AtMs)}
+	}
+	return out
 }

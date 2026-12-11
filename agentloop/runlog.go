@@ -131,8 +131,16 @@ type runView struct {
 	// after a success. It drives the "same error as before" notice.
 	lastError string
 	// pending is the script written but not yet run, nil when the next phase
-	// is to think.
+	// is to think. A script that suspended is still pending: it runs again
+	// once the wait is answered.
 	pending *RunStep
+	// suspended is the wait the pending script is stopped at, nil when it is
+	// not waiting.
+	suspended *suspendArgs
+	// resolutions are how the pending script's earlier waits ended, by the
+	// index of the call each stopped at. The re-run needs all of them to get
+	// past every one.
+	resolutions map[int]resumeArgs
 	// closed means the run holds a response or an error step.
 	closed bool
 }
@@ -144,8 +152,24 @@ func viewRun(run []RunStep) runView {
 		switch s.StepType {
 		case "execute_js":
 			v.iter++
+			v.pending, v.suspended, v.resolutions = &run[i], nil, nil
+		case StepTypeSuspend:
+			var a suspendArgs
+			if json.Unmarshal(s.ToolArgs, &a) == nil && v.pending != nil {
+				v.suspended = &a
+			}
+		case StepTypeResume:
+			var a resumeArgs
+			if json.Unmarshal(s.ToolArgs, &a) == nil && v.suspended != nil {
+				if v.resolutions == nil {
+					v.resolutions = map[int]resumeArgs{}
+				}
+				v.resolutions[a.Index] = a
+				v.suspended = nil
+			}
 		case StepTypeCorrection:
 			v.iter++
+			v.pending, v.suspended, v.resolutions = nil, nil, nil
 			switch decodeTurnArgs(s.ToolArgs).Kind {
 			case correctionEmpty:
 				v.emptyRetries++
@@ -158,12 +182,11 @@ func viewRun(run []RunStep) runView {
 			if a.AnswerCorrected {
 				v.answerCorrections++
 			}
+			v.pending, v.suspended, v.resolutions = nil, nil, nil
 		case "response", "error":
 			v.closed = true
+			v.pending, v.suspended, v.resolutions = nil, nil, nil
 		}
-	}
-	if n := len(run); n > 0 && run[n-1].StepType == "execute_js" {
-		v.pending = &run[n-1]
 	}
 	return v
 }

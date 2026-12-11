@@ -36,6 +36,8 @@ package agentloop
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/mind-vm/thinking-core/sandbox"
 )
 
 // Scope is the tenant boundary a run executes under. Every capability's
@@ -114,8 +116,14 @@ type RunResult struct {
 	// Steps is the number of steps persisted by this Run call.
 	Steps int
 
-	// Status is one of "completed" | "error" | "max_iterations".
+	// Status is one of "completed" | "error" | "max_iterations" |
+	// "suspended". A suspended run is open, not failed: Run returned
+	// ErrRunSuspended with it because the Resolver could not answer, and a
+	// Step with StepRequest.Resume continues it.
 	Status string
+
+	// Suspend is what the run waits for when Status is "suspended".
+	Suspend *sandbox.Suspension
 
 	// Tokens is the aggregate prompt + completion token usage across
 	// every LLM call this Run made.
