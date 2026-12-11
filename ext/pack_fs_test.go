@@ -16,7 +16,7 @@ import (
 // temp directory seeded with files. It runs against the real goja
 // runtime, because how Go values cross that boundary is exactly what
 // these tests are for.
-func workspaceAt(t *testing.T, files map[string]string, opts ext.WorkspaceOptions, policy sandbox.PolicyChecker) (*sandbox.Sandbox, string) {
+func workspaceAt(t *testing.T, files map[string]string, opts ext.WorkspaceOptions, policy sandbox.Policy, approver ...sandbox.InputRequester) (*sandbox.Sandbox, string) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
@@ -38,6 +38,9 @@ func workspaceAt(t *testing.T, files map[string]string, opts ext.WorkspaceOption
 	sb := sandbox.New(ext.WorkspacePack(context.Background(), root, opts))
 	if policy != nil {
 		sb.SetPolicy(policy)
+	}
+	if len(approver) > 0 {
+		sb.SetGate(sandbox.GateConfig{Approvals: sandbox.AskForApproval(approver[0])})
 	}
 	return sb, dir
 }
@@ -404,7 +407,7 @@ func (r *recordingApprover) Request(req sandbox.InputRequestData) (any, error) {
 // trains people to approve without reading.
 func TestReadsAreNotGated(t *testing.T) {
 	approver := &recordingApprover{answer: false}
-	sb, _ := workspaceAt(t, sampleTree, ext.WorkspaceOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, _ := workspaceAt(t, sampleTree, ext.WorkspaceOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	for _, expr := range []string{`readFile("README.md")`, `listDir(".")`, `glob("**/*.go")`, `grep("func")`} {
 		if _, _, err := sb.ExecuteTurn("state.v = (function(args){ return "+expr+"; })(state);", []byte(`{}`)); err != nil {
@@ -435,8 +438,8 @@ func TestWritesAreDeniedByTheDefaultPolicy(t *testing.T) {
 func TestWritesProceedWhenThePolicyGrantsThem(t *testing.T) {
 	approver := &recordingApprover{answer: false}
 	sb, dir := workspaceAt(t, sampleTree,
-		ext.WorkspaceOptions{Approver: approver},
-		sandbox.DefaultPolicy{AllowTools: []string{"writeFile", "editFile"}})
+		ext.WorkspaceOptions{},
+		sandbox.DefaultPolicy{AllowTools: []string{"writeFile", "editFile"}}, approver)
 
 	run(t, sb, `return writeFile("new.txt", "x");`)
 	assertFile(t, dir, "new.txt", "x")
@@ -448,7 +451,7 @@ func TestWritesProceedWhenThePolicyGrantsThem(t *testing.T) {
 
 func TestDeniedWriteIsOfferedToTheUser(t *testing.T) {
 	approver := &recordingApprover{answer: true}
-	sb, dir := workspaceAt(t, sampleTree, ext.WorkspaceOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, dir := workspaceAt(t, sampleTree, ext.WorkspaceOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	run(t, sb, `return writeFile("new.txt", "x");`)
 	assertFile(t, dir, "new.txt", "x")
@@ -462,7 +465,7 @@ func TestDeniedWriteIsOfferedToTheUser(t *testing.T) {
 
 func TestRefusedWriteDoesNotHappen(t *testing.T) {
 	approver := &recordingApprover{answer: false}
-	sb, dir := workspaceAt(t, sampleTree, ext.WorkspaceOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, dir := workspaceAt(t, sampleTree, ext.WorkspaceOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	msg := runErr(t, sb, `return writeFile("new.txt", "x");`)
 	if !strings.Contains(msg, "declined") {
@@ -473,21 +476,17 @@ func TestRefusedWriteDoesNotHappen(t *testing.T) {
 	}
 }
 
-// Both mutating primitives ask the same question about a path, so
-// whatever remembers approvals covers an edit and a write alike.
-func TestWriteAndEditAskTheSameQuestion(t *testing.T) {
+// Both mutating primitives share one grant per path, so approving a write
+// covers the edit that follows it.
+func TestWriteAndEditShareOneApproval(t *testing.T) {
 	approver := &recordingApprover{answer: true}
-	sb, _ := workspaceAt(t, sampleTree, ext.WorkspaceOptions{Approver: approver}, sandbox.DefaultPolicy{})
+	sb, _ := workspaceAt(t, sampleTree, ext.WorkspaceOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	run(t, sb, `return writeFile("src/main.go", "package main\n");`)
 	run(t, sb, `return editFile("src/main.go", "main", "other");`)
 
-	if len(approver.asked) != 2 {
-		t.Fatalf("want two questions, got %v", approver.asked)
-	}
-	if approver.asked[0] != approver.asked[1] {
-		t.Errorf("the same path should raise the same question, so an approval covers both:\n  %q\n  %q",
-			approver.asked[0], approver.asked[1])
+	if len(approver.asked) != 1 {
+		t.Fatalf("want one question for the path, got %v", approver.asked)
 	}
 }
 
@@ -497,7 +496,7 @@ func TestWriteAndEditAskTheSameQuestion(t *testing.T) {
 func TestAmbiguousEditIsRefusedBeforeAsking(t *testing.T) {
 	approver := &recordingApprover{answer: true}
 	sb, _ := workspaceAt(t, map[string]string{"f.txt": "dup\ndup\n"},
-		ext.WorkspaceOptions{Approver: approver}, sandbox.DefaultPolicy{})
+		ext.WorkspaceOptions{}, sandbox.DefaultPolicy{}, approver)
 
 	runErr(t, sb, `return editFile("f.txt", "dup", "x");`)
 	if len(approver.asked) != 0 {
@@ -511,7 +510,6 @@ func TestAmbiguousEditIsRefusedBeforeAsking(t *testing.T) {
 func TestRefuseComesBeforeTheApprover(t *testing.T) {
 	approver := &recordingApprover{answer: true}
 	opts := ext.WorkspaceOptions{
-		Approver: approver,
 		Refuse: func(rel string) string {
 			if rel == "go.sum" {
 				return "go.sum is generated — run go mod tidy instead"
@@ -519,7 +517,7 @@ func TestRefuseComesBeforeTheApprover(t *testing.T) {
 			return ""
 		},
 	}
-	sb, dir := workspaceAt(t, map[string]string{"go.sum": "old\n"}, opts, sandbox.DefaultPolicy{})
+	sb, dir := workspaceAt(t, map[string]string{"go.sum": "old\n"}, opts, sandbox.DefaultPolicy{}, approver)
 
 	for _, script := range []string{
 		`return writeFile("go.sum", "new\n");`,

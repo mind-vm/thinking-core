@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/pool"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -33,14 +31,12 @@ func (f *fakeBuilder) Build(ctx context.Context, sess agentloop.Session, _ agent
 
 	sb := sandbox.New(sandbox.Pack{
 		Name: "test",
-		Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-			_ = rt.Set("ctxErr", func(goja.FunctionCall) goja.Value {
-				if err := ctx.Err(); err != nil {
-					return rt.ToValue(err.Error())
-				}
-				return rt.ToValue("")
-			})
-		},
+		Funcs: []sandbox.FuncSpec{{Name: "ctxErr", Class: sandbox.Compute, Handler: func(sandbox.Call) (any, error) {
+			if err := ctx.Err(); err != nil {
+				return err.Error(), nil
+			}
+			return "", nil
+		}}},
 	})
 
 	id := sess.ID

@@ -15,20 +15,18 @@ import (
 // back to the model; a nil policy fails open. The sandbox-level enforcement
 // itself is covered in package sandbox; these tests pin the loop wiring.
 
-type denyChecker struct{ reason string }
-
-func (d denyChecker) Check(_ context.Context, _ string, _ map[string]any) (sandbox.PolicyCheckResult, error) {
-	return sandbox.PolicyCheckResult{Allowed: false, Reason: d.reason}, nil
+func denyAll(reason string) sandbox.Policy {
+	return sandbox.PolicyFunc(func(context.Context, sandbox.Call) sandbox.Decision { return sandbox.Deny(reason) })
 }
 
 // policyBuilder builds a sandbox with a require-gated skill so a JS turn can
-// trigger a PolicyChecker.Check.
+// trigger a Policy decision.
 type policyBuilder struct{}
 
 func (policyBuilder) Build(ctx context.Context, _ agentloop.Session, _ agentloop.Scope, onEvent sandbox.OnEvent) (*sandbox.Sandbox, func(), error) {
 	sb := sandbox.New(
 		sandbox.SkillPack("blocked", "exports.greet = function() { return 'ran' }", "blocked skill"),
-		sandbox.RequirePack(ctx),
+		sandbox.RequirePack(),
 	)
 	if onEvent != nil {
 		sb.SetOnEvent(onEvent)
@@ -49,7 +47,7 @@ func TestRun_PolicyDeniesPrimitive(t *testing.T) {
 		Sessions:       sessions,
 		Steps:          steps,
 		SandboxBuilder: policyBuilder{},
-		Policy:         denyChecker{reason: "blocked by policy"},
+		Policy:         denyAll("blocked by policy"),
 	})
 
 	var events []agentloop.RunEvent

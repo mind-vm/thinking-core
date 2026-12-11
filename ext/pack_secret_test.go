@@ -1,7 +1,6 @@
 package ext_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -19,7 +18,7 @@ func TestSecretPack_ReturnsValue(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	s := sandbox.New(ext.SecretPack(context.Background(), get))
+	s := sandbox.New(ext.SecretPack(get))
 
 	out, err := s.Execute(`secret("API_KEY")`)
 	if err != nil {
@@ -35,7 +34,7 @@ func TestSecretPack_ReturnsValue(t *testing.T) {
 func TestSecretPack_RequireModule(t *testing.T) {
 	get := func(string) (string, error) { return "val", nil }
 	// require() is provided by RequirePack (AlwaysOn in real runs).
-	s := sandbox.New(sandbox.RequirePack(context.Background()), ext.SecretPack(context.Background(), get))
+	s := sandbox.New(sandbox.RequirePack(), ext.SecretPack(get))
 
 	out, err := s.Execute(`require('secret').get("anything")`)
 	if err != nil {
@@ -50,7 +49,7 @@ func TestSecretPack_RequireModule(t *testing.T) {
 // a catchable JS throw rather than crashing the run.
 func TestSecretPack_LookupErrorThrows(t *testing.T) {
 	get := func(string) (string, error) { return "", errors.New("secrets: not found") }
-	s := sandbox.New(ext.SecretPack(context.Background(), get))
+	s := sandbox.New(ext.SecretPack(get))
 
 	_, err := s.Execute(`secret("MISSING")`)
 	if err == nil {
@@ -62,7 +61,7 @@ func TestSecretPack_LookupErrorThrows(t *testing.T) {
 
 	// It must be catchable from JS (fresh sandbox to avoid reusing the
 	// errored runtime above).
-	s2 := sandbox.New(ext.SecretPack(context.Background(), get))
+	s2 := sandbox.New(ext.SecretPack(get))
 	out, err := s2.Execute("var r;\ntry { secret(\"MISSING\"); r = \"no-throw\"; } catch (e) { r = \"caught\"; }\nr")
 	if err != nil {
 		t.Fatalf("try/catch around secret(): %v", err)
@@ -77,7 +76,7 @@ func TestSecretPack_LookupErrorThrows(t *testing.T) {
 func TestSecretPack_NameRequired(t *testing.T) {
 	called := false
 	get := func(string) (string, error) { called = true; return "", nil }
-	s := sandbox.New(ext.SecretPack(context.Background(), get))
+	s := sandbox.New(ext.SecretPack(get))
 
 	if _, err := s.Execute(`secret("")`); err == nil {
 		t.Fatalf("expected error for empty name")
@@ -90,7 +89,7 @@ func TestSecretPack_NameRequired(t *testing.T) {
 // TestSecretPack_NilGetter confirms a nil backend yields a clear thrown
 // error rather than a panic that escapes the sandbox.
 func TestSecretPack_NilGetter(t *testing.T) {
-	s := sandbox.New(ext.SecretPack(context.Background(), nil))
+	s := sandbox.New(ext.SecretPack(nil))
 	_, err := s.Execute(`secret("X")`)
 	if err == nil || !strings.Contains(err.Error(), "no secrets backend") {
 		t.Fatalf("expected nil-backend error, got: %v", err)
@@ -98,7 +97,7 @@ func TestSecretPack_NilGetter(t *testing.T) {
 }
 
 func TestSecretPack_DeniedByDefaultPolicy(t *testing.T) {
-	s := sandbox.New(ext.SecretPack(context.Background(), func(string) (string, error) { return "x", nil }))
+	s := sandbox.New(ext.SecretPack(func(string) (string, error) { return "x", nil }))
 	s.SetPolicy(sandbox.DefaultPolicy{})
 	_, err := s.Execute(`secret("X")`)
 	if err == nil || !strings.Contains(err.Error(), "not permitted in this run") {

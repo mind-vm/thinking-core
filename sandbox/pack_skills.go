@@ -3,8 +3,6 @@ package sandbox
 import (
 	"encoding/json"
 	"fmt"
-
-	"github.com/dop251/goja"
 )
 
 // SkillInfo describes one entry returned by the skillList() primitive.
@@ -52,27 +50,26 @@ declare function skillGet(name: string): string;`,
 			"skillList": "skillList() — List all available skills. Returns [{name, description, type}].",
 			"skillGet":  "skillGet(name) — Get detailed help for a skill. Returns description string.",
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			_ = rt.Set("skillList", func(call goja.FunctionCall) goja.Value {
+		Funcs: []FuncSpec{
+			{Name: "skillList", Class: Read, Handler: func(Call) (any, error) {
 				b, _ := json.Marshal(skills)
-				var jsResult any
-				_ = json.Unmarshal(b, &jsResult)
-				return rt.ToValue(jsResult)
-			})
-
-			_ = rt.Set("skillGet", func(call goja.FunctionCall) goja.Value {
-				name := call.Argument(0).String()
+				var out any
+				_ = json.Unmarshal(b, &out)
+				return out, nil
+			}},
+			{Name: "skillGet", Class: Read, Handler: func(c Call) (any, error) {
+				name := c.String(0)
 				if name == "" {
-					panic(rt.NewGoError(fmt.Errorf("skillGet: name is required")))
+					return nil, fmt.Errorf("skillGet: name is required")
 				}
-				if desc, ok := s.HelpEntry(name); ok {
-					return rt.ToValue(desc)
+				if desc, ok := c.Sandbox().HelpEntry(name); ok {
+					return desc, nil
 				}
 				if desc, ok := helpByName[name]; ok {
-					return rt.ToValue(desc)
+					return desc, nil
 				}
-				return rt.ToValue(fmt.Sprintf("Skill %q not found. Call skillList() to see available skills.", name))
-			})
+				return fmt.Sprintf("Skill %q not found. Call skillList() to see available skills.", name), nil
+			}},
 		},
 	}
 }

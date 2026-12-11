@@ -89,7 +89,7 @@ func cmdServe(argv []string) int {
 	}
 	defer closeCaps()
 
-	loopCfg := o.loopConfig(client, caps, store, store)
+	loopCfg := o.loopConfig(client, caps, store, store, serveGate(broker, approval, sandbox.NewMemoryGrants()))
 	// loopConfig's policy only knows the CLI's --allow-exec; the file carries
 	// the whole of DefaultPolicy.
 	loopCfg.Policy = cfg.Policy.policy()
@@ -137,8 +137,8 @@ func cmdServe(argv []string) int {
 	return exitOK
 }
 
-// policy builds the PolicyChecker the file describes.
-func (p serveConfigPolicy) policy() sandbox.PolicyChecker {
+// policy builds the Policy the file describes.
+func (p serveConfigPolicy) policy() sandbox.Policy {
 	return sandbox.DefaultPolicy{
 		AllowTools:           p.AllowTools,
 		URLAllowPrefixes:     p.URLAllowPrefixes,
@@ -147,26 +147,16 @@ func (p serveConfigPolicy) policy() sandbox.PolicyChecker {
 	}
 }
 
-// serveCapabilities assembles what runs may do, from the file.
+// serveRequester builds, for one run, the InputRequester that asks that run's
+// caller through the broker, from the BuildContext so nothing closes over a
+// session.
 //
-// It starts from agentloop.DefaultCapabilities and filters, as buildCapabilities
-// does, so a capability added to the library still reaches the service. The
-// difference from the CLI is who answers a permission question: there is no
-// terminal, so fetch's domain approval, the workspace's and exec's go through
-// the broker like ask() does — as an `input_request` event the caller answers
-// on POST /v1/runs/{id}/answer. A backend that does not want to be asked
-// narrows the policy instead, or runs with approval "deny" (see serveApproval).
-func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker *agentrun.Broker, approval *serveApproval, getenv func(string) string) (caps []agentloop.Capability, closeFn func(), err error) {
-	closeFn = func() {}
-	// Packs for one run ask on that run's session; the requester is built from
-	// the BuildContext, so each capability closes over the broker, not a session.
-	//
-	// Under approval "deny" the permission packs get a nil Approver, which the
-	// library documents as "no human available": the pack refuses with the
-	// policy's own reason and never emits an input_request. That is where the
-	// CLI's `--approve deny` ends up too (a declined prompt), reused rather
-	// than a second notion of declining.
-	requester := func(bc agentloop.BuildContext) (sandbox.InputRequester, error) {
+// Under approval "deny" it is nil, the library's "no human available": a call
+// that needs approval is refused with the policy's own reason and no
+// input_request is ever emitted. That is where the CLI's `--approve deny` ends
+// up too, reused rather than a second notion of declining.
+func serveRequester(broker *agentrun.Broker, approval *serveApproval) func(agentloop.BuildContext) (sandbox.InputRequester, error) {
+	return func(bc agentloop.BuildContext) (sandbox.InputRequester, error) {
 		if approval.denies(bc.SessionID) {
 			return nil, nil
 		}
@@ -176,6 +166,35 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 		}
 		return broker.Requester(sid), nil
 	}
+}
+
+// serveGate wires every run's gate to the broker: an approval becomes an
+// `input_request` event the caller answers on POST /v1/runs/{id}/answer, as
+// ask() does. A session id that cannot be asked on leaves the run with no one
+// to ask, so its approvals are refused with the policy's reason.
+func serveGate(broker *agentrun.Broker, approval *serveApproval, grants sandbox.GrantStore) func(agentloop.BuildContext) (sandbox.GateConfig, error) {
+	requester := serveRequester(broker, approval)
+	return func(bc agentloop.BuildContext) (sandbox.GateConfig, error) {
+		cfg := sandbox.GateConfig{Grants: grants}
+		if req, err := requester(bc); err == nil {
+			cfg.Approvals = sandbox.AskForApproval(req)
+		}
+		return cfg, nil
+	}
+}
+
+// serveCapabilities assembles what runs may do, from the file.
+//
+// It starts from agentloop.DefaultCapabilities and filters, as buildCapabilities
+// does, so a capability added to the library still reaches the service. The
+// difference from the CLI is who answers a permission question: there is no
+// terminal, so an approval (fetch's domain, the workspace's, exec's) goes through
+// the broker like ask() does — as an `input_request` event the caller answers
+// on POST /v1/runs/{id}/answer. A backend that does not want to be asked
+// narrows the policy instead, or runs with approval "deny" (see serveApproval).
+func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker *agentrun.Broker, approval *serveApproval, getenv func(string) string) (caps []agentloop.Capability, closeFn func(), err error) {
+	closeFn = func() {}
+	requester := serveRequester(broker, approval)
 
 	for _, c := range agentloop.DefaultCapabilities(client, model) {
 		// AlwaysOn is the runtime itself (require); everything else is opt-in
@@ -185,11 +204,7 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 		}
 		if c.Name == "fetch" {
 			c.Build = func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-				req, err := requester(bc)
-				if err != nil {
-					return nil, err
-				}
-				return []sandbox.Pack{sandbox.FetchPack(bc.Ctx, req)}, nil
+				return []sandbox.Pack{sandbox.FetchPack(bc.Ctx)}, nil
 			}
 		}
 		caps = append(caps, c)
@@ -224,11 +239,7 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 			Name:        "workspace",
 			Description: "read and change files in the workspace directory",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-				req, err := requester(bc)
-				if err != nil {
-					return nil, err
-				}
-				return []sandbox.Pack{ext.WorkspacePack(bc.Ctx, root, ext.WorkspaceOptions{Approver: req})}, nil
+				return []sandbox.Pack{ext.WorkspacePack(bc.Ctx, root, ext.WorkspaceOptions{})}, nil
 			},
 		})
 		if slices.Contains(cfg.Capabilities, "exec") {
@@ -236,11 +247,7 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 				Name:        "exec",
 				Description: "run commands and read their output",
 				Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-					req, err := requester(bc)
-					if err != nil {
-						return nil, err
-					}
-					return []sandbox.Pack{ext.ExecPack(bc.Ctx, root, ext.ExecOptions{Approver: req})}, nil
+					return []sandbox.Pack{ext.ExecPack(bc.Ctx, root, ext.ExecOptions{})}, nil
 				},
 			})
 		}
@@ -259,7 +266,7 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 		})
 	}
 
-	mcpCaps, closeMCP, err := serveMCP(context.Background(), cfg.MCP, requester, getenv)
+	mcpCaps, closeMCP, err := serveMCP(context.Background(), cfg.MCP, getenv)
 	if err != nil {
 		closeFn()
 		return nil, nil, err
@@ -274,7 +281,7 @@ func serveCapabilities(cfg *serveConfig, client llm.Client, model string, broker
 // reason mcpCapabilities gives: a stdio server is a child process, and one per
 // run would make every run wait on process start. A server that cannot be
 // reached stops the service from coming up rather than failing runs later.
-func serveMCP(ctx context.Context, specs []serveConfigMCP, requester func(agentloop.BuildContext) (sandbox.InputRequester, error), getenv func(string) string) ([]agentloop.Capability, func(), error) {
+func serveMCP(ctx context.Context, specs []serveConfigMCP, getenv func(string) string) ([]agentloop.Capability, func(), error) {
 	if len(specs) == 0 {
 		return nil, func() {}, nil
 	}
@@ -313,11 +320,7 @@ func serveMCP(ctx context.Context, specs []serveConfigMCP, requester func(agentl
 			Name:        "mcp/" + m.Name,
 			Description: "tools of the " + m.Name + " MCP server",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-				req, err := requester(bc)
-				if err != nil {
-					return nil, err
-				}
-				pack, err := ext.MCPPack(bc.Ctx, spec.Name, sess, ext.MCPConfig{Approver: req, IgnoreReadOnlyHint: ignore})
+				pack, err := ext.MCPPack(bc.Ctx, spec.Name, sess, ext.MCPConfig{IgnoreReadOnlyHint: ignore})
 				if err != nil {
 					return nil, err
 				}

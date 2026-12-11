@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dop251/goja"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -18,34 +17,41 @@ func Pack(w *World, fns []Function) sandbox.Pack {
 		Name:        "shop",
 		Description: "the shop's API",
 		Prompt:      Declarations(fns),
-		Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-			for _, f := range fns {
-				_ = rt.Set(f.Name, func(call goja.FunctionCall) goja.Value {
-					args := map[string]any{}
-					if f.Positional {
-						for i, p := range f.Params {
-							if v := call.Argument(i); !goja.IsUndefined(v) && !goja.IsNull(v) {
-								args[p.Name] = v.Export()
-							}
-						}
-					} else if len(f.Params) > 0 {
-						switch m := call.Argument(0).Export().(type) {
-						case map[string]any:
-							args = m
-						case nil:
-						default:
-							panic(rt.NewGoError(fmt.Errorf("%s: pass one object, e.g. %s({ %s: … })", f.Name, f.Name, f.Params[0].Name)))
-						}
-					}
-					res, err := w.Invoke(f.Name, normalize(args))
-					if err != nil {
-						panic(rt.NewGoError(err))
-					}
-					return rt.ToValue(res)
-				})
-			}
-		},
+		Funcs:       shopFuncs(w, fns),
 	}
+}
+
+func shopFuncs(w *World, fns []Function) []sandbox.FuncSpec {
+	specs := make([]sandbox.FuncSpec, 0, len(fns))
+	for _, f := range fns {
+		specs = append(specs, sandbox.FuncSpec{
+			Name: f.Name,
+			// The shop is a simulation the benchmark owns; nothing here
+			// reaches a host, and a policy decision would only add noise to
+			// what the benchmark measures.
+			Class: sandbox.Compute,
+			Handler: func(c sandbox.Call) (any, error) {
+				args := map[string]any{}
+				if f.Positional {
+					for i, p := range f.Params {
+						if v := c.Arg(i); v != nil {
+							args[p.Name] = v
+						}
+					}
+				} else if len(f.Params) > 0 {
+					switch m := c.Arg(0).(type) {
+					case map[string]any:
+						args = m
+					case nil:
+					default:
+						return nil, fmt.Errorf("%s: pass one object, e.g. %s({ %s: … })", f.Name, f.Name, f.Params[0].Name)
+					}
+				}
+				return w.Invoke(f.Name, normalize(args))
+			},
+		})
+	}
+	return specs
 }
 
 // normalize turns what goja exports ([]interface{} of int64, maps) into

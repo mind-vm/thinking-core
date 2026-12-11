@@ -16,9 +16,9 @@ import (
 // problems from ever reaching the model.
 func TestSanitizeErrorForModel_RealGojaThrow(t *testing.T) {
 	msg := "ui: 2 problems. Fix and call ui() again:\n  - line 1: unknown component Foo\n  - line 3: missing prop"
-	sb := sandbox.New(sandbox.Pack{Name: "probe", Register: func(rt *goja.Runtime, _ *sandbox.Sandbox) {
-		_ = rt.Set("ui", func(goja.FunctionCall) goja.Value { panic(rt.NewGoError(errors.New(msg))) })
-	}})
+	sb := sandbox.New(sandbox.Pack{Name: "probe", Funcs: []sandbox.FuncSpec{{Name: "ui", Class: sandbox.Compute, Handler: func(c sandbox.Call) (any, error) {
+		panic(c.Runtime().NewGoError(errors.New(msg)))
+	}}}})
 	for _, code := range []string{"ui()", "function f() { ui() }\nf()"} {
 		_, _, err := sb.ExecuteTurn(code, nil)
 		if err == nil {

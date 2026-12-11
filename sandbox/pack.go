@@ -1,14 +1,12 @@
 package sandbox
 
-import "github.com/dop251/goja"
-
 // Pack is a self-contained unit of sandbox functionality.
 //
 // Each pack declares its name (must be unique per Sandbox), one-line
 // description, a documentation block inlined into the agent's system
 // prompt (this is how the LLM learns what functions are available
-// and how to use them), and a Register function that installs JS
-// functions into the Goja runtime.
+// and how to use them), the host functions it binds (Funcs), and an
+// Install hook for what is not a host function.
 //
 // HelpEntries map JS function names to their detailed help text — the
 // in-sandbox help(name) primitive reads from here, so the LLM can
@@ -38,8 +36,13 @@ type Pack struct {
 	// via help(name).
 	HelpEntries map[string]string
 
-	// Register installs the pack's functions into the runtime. The
-	// Sandbox pointer is provided for state access (event emission,
-	// help-entry merging, skill-code registration).
-	Register func(rt *goja.Runtime, s *Sandbox)
+	// Funcs are the host functions the pack binds. Each goes through the
+	// gate (see Sandbox.Func); a pack cannot bind a Go function any other
+	// way, so none can skip the policy.
+	Funcs []FuncSpec
+
+	// Install runs after Funcs are bound, for what is not a host function:
+	// JS-only globals, module code (Sandbox.AddSkillCode), or a function whose
+	// presence depends on how the pack was built (it may call Sandbox.Func).
+	Install func(s *Sandbox)
 }

@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,112 +10,16 @@ import (
 	"time"
 
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
-	"github.com/dop251/goja"
 )
 
-// fetchPolicyConfig is the shape the fetch pack expects from
-// PolicyChecker.ConfigJSON when the policy result allows. The pack
-// does the URL matching locally so policy implementations stay
-// tool-agnostic.
+// FetchPack creates a pack with fetch(), htmlToMarkdown() and allowUrls().
+// fetch and the http module are External calls with the URL as their target,
+// so the Policy decides which hosts a run may reach and the gate asks a
+// person about the rest — there is no allowlist for the pack to consult, and
+// no requester to hand it. An approval is remembered per host.
 //
-// `urls` is the allowlist; `allow_all` is the escape hatch (e.g. for
-// internal tooling that's already gated upstream). When the policy
-// supplies `URLAllowlistPolicy`, it converts to this shape with
-// `urls = AllowedPrefixes`.
-type fetchPolicyConfig struct {
-	URLs     []string `json:"urls"`
-	AllowAll bool     `json:"allow_all"`
-
-	// Whitelist is the legacy spelling URLAllowlistPolicy emits. The
-	// fetch pack accepts both so a caller can mix policies that emit
-	// `urls` with URLAllowlistPolicy's own ConfigJSON.
-	Whitelist []string `json:"whitelist"`
-}
-
-// effectiveURLs returns the union of URLs and Whitelist.
-func (c *fetchPolicyConfig) effectiveURLs() []string {
-	if len(c.URLs) > 0 {
-		return c.URLs
-	}
-	return c.Whitelist
-}
-
-// FetchPack creates a pack with fetch(), htmlToMarkdown(), allowUrls(),
-// and fetchWhitelist() primitives. The pack runs every URL through the
-// installed PolicyChecker (under tool name "fetch") and surfaces the
-// allowlist through fetchWhitelist() so agents can pre-check before
-// looping over fetches.
-//
-// requester is the InputRequester used for the runtime allowUrls()
-// auto-prompt — when fetch() is called against an unapproved host, the
-// pack asks the user. Pass nil to skip the prompt path; fetches against
-// unapproved hosts then fail with a policy-denial error.
-func FetchPack(ctx context.Context, requester InputRequester) Pack {
-	// Session-scoped allowed hostnames (populated by allowUrls() approvals).
-	sessionAllowed := make(map[string]bool)
-
-	// currentPolicyConfig caches the most recent fetch policy config so
-	// fetchWhitelist() can return the URL list without re-querying.
-	var currentPolicyConfig fetchPolicyConfig
-
-	isSessionAllowed := func(hostname string) bool {
-		if sessionAllowed[hostname] {
-			return true
-		}
-		for domain := range sessionAllowed {
-			if strings.HasSuffix(hostname, "."+domain) {
-				return true
-			}
-		}
-		return false
-	}
-
-	return fetchPackBuild(ctx, requester, sessionAllowed, isSessionAllowed, &currentPolicyConfig)
-}
-
-func fetchPackBuild(
-	ctx context.Context,
-	requester InputRequester,
-	sessionAllowed map[string]bool,
-	isSessionAllowed func(string) bool,
-	currentPolicyConfig *fetchPolicyConfig,
-) Pack {
-	// policyCheckFetch runs the policy gate for a URL and refreshes the
-	// cached config on allow. Session-scoped user approvals
-	// short-circuit the policy: they're a user-facing runtime mechanism
-	// orthogonal to admin governance.
-	policyCheckFetch := func(s *Sandbox, rawURL string) (bool, string) {
-		if parsed, err := url.Parse(rawURL); err == nil {
-			if isSessionAllowed(parsed.Hostname()) {
-				return true, ""
-			}
-		}
-		res, err := s.CheckPolicy(ctx, "fetch", map[string]any{"url": rawURL})
-		if err != nil {
-			return false, fmt.Sprintf("policy error: %v", err)
-		}
-		if !res.Allowed {
-			return false, res.Reason
-		}
-		var cfg fetchPolicyConfig
-		if len(res.ConfigJSON) > 0 {
-			_ = json.Unmarshal(res.ConfigJSON, &cfg)
-		}
-		*currentPolicyConfig = cfg
-		if cfg.AllowAll {
-			return true, ""
-		}
-		if isURLAllowed(rawURL, cfg.effectiveURLs()) {
-			return true, ""
-		}
-		// No explicit allowlist in ConfigJSON and the policy didn't
-		// pre-filter the URL → it's a transparent allow. Honour it.
-		if len(cfg.effectiveURLs()) == 0 {
-			return true, ""
-		}
-		return false, fmt.Sprintf("URL %q not in allowlist", rawURL)
-	}
-
+// ctx bounds the HTTP requests themselves.
+func FetchPack(ctx context.Context) Pack {
 	return Pack{
 		Name:        "fetch",
 		Description: "HTTP requests, web scraping, and URL access management",
@@ -133,175 +36,184 @@ declare function fetch(url: string, opts?: { headers?: Record<string, string> })
 /** Convert an HTML string to markdown — e.g. htmlToMarkdown(fetch(url).body) for a readable page. */
 declare function htmlToMarkdown(html: string): string;
 /** Pre-approve domains before fetching in a loop. Not needed for single fetches — fetch() auto-prompts. */
-declare function allowUrls(domains: string | string[]): boolean;
-/** URL patterns currently allowed without a prompt. */
-declare function fetchWhitelist(): string[];`,
+declare function allowUrls(domains: string | string[]): boolean;`,
 		HelpEntries: map[string]string{
 			"fetch":          "fetch(url, opts?) — Fetch a URL and return {status, body, headers}. Pass {headers:{Authorization:'Bearer ...'}} to send request headers. Auto-prompts for access if domain is not whitelisted.",
 			"htmlToMarkdown": "htmlToMarkdown(html) — Convert an HTML string to markdown.",
 			"allowUrls":      "allowUrls(domains) — Request user permission to access domains. Pass an array of domain strings. Prompts once per domain.",
-			"fetchWhitelist": "fetchWhitelist() — Returns the array of allowed URL patterns.",
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			requestAccess := func(rawURL string) bool {
-				hostname := rawURL
-				if parsed, err := url.Parse(rawURL); err == nil && parsed.Hostname() != "" {
-					hostname = parsed.Hostname()
-				}
-				if isSessionAllowed(hostname) {
-					return true
-				}
-				if ok, _ := policyCheckFetch(s, rawURL); ok {
-					return true
-				}
-				if requester == nil {
-					return false
-				}
-
-				s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("allowUrls: requesting access to %s", hostname)})
-				value, err := s.Request(requester, InputRequestData{
-					InputType: "confirm",
-					Message:   fmt.Sprintf("Allow the agent to access %s?", hostname),
-				})
-				if err != nil {
-					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("allowUrls: %s", err.Error())})
-					return false
-				}
-				if result, ok := value.(bool); ok && result {
-					sessionAllowed[hostname] = true
-					s.Emit(Event{Kind: EventAskResult, Summary: fmt.Sprintf("allowUrls: %s approved", hostname)})
-					return true
-				}
-				s.Emit(Event{Kind: EventAskResult, Summary: fmt.Sprintf("allowUrls: %s denied", hostname)})
-				return false
-			}
-
-			_ = rt.Set("allowUrls", func(call goja.FunctionCall) goja.Value {
-				arg := call.Argument(0)
-				if goja.IsUndefined(arg) || goja.IsNull(arg) {
-					panic(rt.NewGoError(fmt.Errorf("allowUrls: url or array of urls is required")))
-				}
-				var domains []string
-				switch exported := arg.Export().(type) {
-				case string:
-					domains = []string{exported}
-				case []any:
-					for _, item := range exported {
-						if s, ok := item.(string); ok && s != "" {
-							domains = append(domains, s)
-						}
+		Funcs: []FuncSpec{
+			{
+				Name:      "fetch",
+				Class:     External,
+				Targets:   urlTarget,
+				Validate:  requireURL("fetch"),
+				Ask:       askHost,
+				GrantName: "fetch",
+				GrantKey:  hostKey,
+				Handler: func(c Call) (any, error) {
+					rawURL, sb := c.String(0), c.Sandbox()
+					var headers map[string]string
+					if opts := c.Map(1); opts != nil {
+						headers = extractHeaders(opts["headers"])
 					}
-				case []string:
-					domains = exported
-				default:
-					domains = []string{arg.String()}
-				}
-				if len(domains) == 0 {
-					panic(rt.NewGoError(fmt.Errorf("allowUrls: url is required")))
-				}
-				// Deduplicate by hostname so a list of URLs sharing a
-				// host produces a single prompt.
-				hostnames := make(map[string]string)
-				for _, rawURL := range domains {
-					hostname := rawURL
-					if parsed, err := url.Parse(rawURL); err == nil && parsed.Hostname() != "" {
-						hostname = parsed.Hostname()
+					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s", rawURL), Detail: rawURL})
+					result, err := doFetchRequest(ctx, rawURL, "GET", "", headers)
+					if err != nil {
+						sb.Emit(Event{Kind: EventError, Summary: "fetch error", Detail: err.Error()})
+						return nil, fmt.Errorf("fetch: %w", err)
 					}
-					if _, seen := hostnames[hostname]; !seen {
-						hostnames[hostname] = rawURL
-					}
-				}
-				allApproved := true
-				for _, rawURL := range hostnames {
-					if !requestAccess(rawURL) {
-						allApproved = false
-					}
-				}
-				return rt.ToValue(allApproved)
-			})
-
-			// _http(url, opts?) — internal primitive the `http` module wraps.
-			_ = rt.Set("_http", func(call goja.FunctionCall) goja.Value {
-				rawURL := call.Argument(0).String()
-				if rawURL == "" {
-					panic(rt.NewGoError(fmt.Errorf("http: url is required")))
-				}
-				if ok, reason := policyCheckFetch(s, rawURL); !ok {
-					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("http blocked: %s", rawURL)})
-					panic(rt.NewGoError(fmt.Errorf("http: URL %q not allowed (%s) — use allowUrls() to request access", rawURL, reason)))
-				}
-				method := "GET"
-				var body string
-				var headers map[string]string
-				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
-					opts := call.Argument(1).Export()
-					if m, ok := opts.(map[string]any); ok {
-						if v, ok := m["method"].(string); ok {
+					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s → %d", rawURL, result["status"]), Result: fmt.Sprintf("%d", result["status"])})
+					return result, nil
+				},
+			},
+			{
+				// Behind require('http'). Its own policy name, so a policy can
+				// tell the verbs from a plain GET, but the same grants as
+				// fetch: approving a host for one approves it for the other.
+				Name:      "http",
+				Global:    "_http",
+				Class:     External,
+				Targets:   urlTarget,
+				Validate:  requireURL("http"),
+				Ask:       askHost,
+				GrantName: "fetch",
+				GrantKey:  hostKey,
+				Handler: func(c Call) (any, error) {
+					rawURL, sb := c.String(0), c.Sandbox()
+					method, body := "GET", ""
+					var headers map[string]string
+					if opts := c.Map(1); opts != nil {
+						if v, ok := opts["method"].(string); ok {
 							method = v
 						}
-						if v, ok := m["body"].(string); ok {
+						if v, ok := opts["body"].(string); ok {
 							body = v
 						}
-						headers = extractHeaders(m["headers"])
+						headers = extractHeaders(opts["headers"])
 					}
-				}
-				s.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("http.%s: %s", strings.ToLower(method), rawURL), Detail: rawURL})
-				result, err := doFetchRequest(ctx, rawURL, method, body, headers)
-				if err != nil {
-					s.Emit(Event{Kind: EventError, Summary: "http error", Detail: err.Error()})
-					panic(rt.NewGoError(fmt.Errorf("http: %w", err)))
-				}
-				s.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("http.%s: %s → %d", strings.ToLower(method), rawURL, result["status"]), Result: fmt.Sprintf("%d", result["status"])})
-				return rt.ToValue(result)
-			})
-
-			_ = rt.Set("fetch", func(call goja.FunctionCall) goja.Value {
-				rawURL := call.Argument(0).String()
-				if rawURL == "" {
-					panic(rt.NewGoError(fmt.Errorf("fetch: url is required")))
-				}
-				if !requestAccess(rawURL) {
-					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("fetch blocked: %s", rawURL)})
-					panic(rt.NewGoError(fmt.Errorf("fetch: access to %q was denied by the user", rawURL)))
-				}
-				var headers map[string]string
-				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
-					if m, ok := call.Argument(1).Export().(map[string]any); ok {
-						headers = extractHeaders(m["headers"])
+					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("http.%s: %s", strings.ToLower(method), rawURL), Detail: rawURL})
+					result, err := doFetchRequest(ctx, rawURL, method, body, headers)
+					if err != nil {
+						sb.Emit(Event{Kind: EventError, Summary: "http error", Detail: err.Error()})
+						return nil, fmt.Errorf("http: %w", err)
 					}
-				}
-				s.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s", rawURL), Detail: rawURL})
-				result, err := doFetchRequest(ctx, rawURL, "GET", "", headers)
-				if err != nil {
-					s.Emit(Event{Kind: EventError, Summary: "fetch error", Detail: err.Error()})
-					panic(rt.NewGoError(fmt.Errorf("fetch: %w", err)))
-				}
-				s.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s → %d", rawURL, result["status"]), Result: fmt.Sprintf("%d", result["status"])})
-				return rt.ToValue(result)
-			})
-
-			_ = rt.Set("htmlToMarkdown", func(call goja.FunctionCall) goja.Value {
-				html := call.Argument(0).String()
-				if html == "" {
-					return rt.ToValue("")
-				}
-				markdown, err := htmltomarkdown.ConvertString(html)
-				if err != nil {
-					panic(rt.NewGoError(fmt.Errorf("htmlToMarkdown: %w", err)))
-				}
-				return rt.ToValue(markdown)
-			})
-
-			// fetchWhitelist() — agents inspect the allowlist before
-			// running a fetch loop. An empty URL triggers a policy
-			// check that surfaces the current ConfigJSON without
-			// rejecting anything.
-			_ = rt.Set("fetchWhitelist", func(call goja.FunctionCall) goja.Value {
-				_, _ = policyCheckFetch(s, "")
-				return rt.ToValue(currentPolicyConfig.effectiveURLs())
-			})
+					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("http.%s: %s → %d", strings.ToLower(method), rawURL, result["status"]), Result: fmt.Sprintf("%d", result["status"])})
+					return result, nil
+				},
+			},
+			{
+				// allowUrls asks on fetch's behalf, ahead of a loop, so it is
+				// not itself a way off the host: the questions it puts are
+				// fetch's, and so are the grants it records.
+				Name:  "allowUrls",
+				Class: Compute,
+				Validate: func(c Call) error {
+					if c.arg(0) == nil {
+						return fmt.Errorf("allowUrls: url or array of urls is required")
+					}
+					if len(allowURLList(c)) == 0 {
+						return fmt.Errorf("allowUrls: url is required")
+					}
+					return nil
+				},
+				Handler: func(c Call) (any, error) {
+					// One question per host, however many URLs share it.
+					var hosts []string
+					seen := map[string]bool{}
+					for _, rawURL := range allowURLList(c) {
+						if h := hostOf(rawURL); !seen[h] {
+							seen[h] = true
+							hosts = append(hosts, h)
+						}
+					}
+					all := true
+					for _, h := range hosts {
+						if err := c.Sandbox().Authorize(c.Context(), "fetch", "https://"+h+"/"); err != nil {
+							all = false
+						}
+					}
+					return all, nil
+				},
+			},
+			{
+				Name:  "htmlToMarkdown",
+				Class: Compute,
+				Handler: func(c Call) (any, error) {
+					html := c.String(0)
+					if html == "" {
+						return "", nil
+					}
+					markdown, err := htmltomarkdown.ConvertString(html)
+					if err != nil {
+						return nil, fmt.Errorf("htmlToMarkdown: %w", err)
+					}
+					return markdown, nil
+				},
+			},
 		},
 	}
+}
+
+// urlTarget is the URL a fetch or http call is headed for.
+func urlTarget(args []any) []string {
+	if len(args) > 0 {
+		if u, ok := args[0].(string); ok && u != "" {
+			return []string{u}
+		}
+	}
+	return nil
+}
+
+func requireURL(name string) func(Call) error {
+	return func(c Call) error {
+		if c.String(0) == "" {
+			return fmt.Errorf("%s: url is required", name)
+		}
+		return nil
+	}
+}
+
+// hostOf is the host a URL names, or the string itself when it has none —
+// allowUrls takes bare domains too.
+func hostOf(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil && parsed.Hostname() != "" {
+		return parsed.Hostname()
+	}
+	return rawURL
+}
+
+// hostKey makes an approval cover a host, not a URL: the question a person
+// answers is about where the agent may go, and asking again for every path
+// teaches people to approve without reading. Exact host only — a grant for
+// example.com is not one for sub.example.com.
+func hostKey(c Call) string { return hostOf(c.String(0)) }
+
+func askHost(c Call) string {
+	return fmt.Sprintf("Allow the agent to access %s?", hostOf(c.String(0)))
+}
+
+// allowURLList reads allowUrls' argument: one URL or domain, or an array of
+// them. Non-string and empty items are dropped.
+func allowURLList(c Call) []string {
+	switch v := c.arg(0).(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+		return []string{v}
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return v
+	}
+	return []string{c.String(0)}
 }
 
 // HttpModulePack registers a built-in `http` module reachable via
@@ -335,9 +247,7 @@ declare module 'http' {
   opts.headers sends request headers, e.g. {headers:{Authorization:'Bearer '+token}}.
   All methods return {status, body, headers}.`,
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			s.AddSkillCode("http", httpModuleJS)
-		},
+		Install: func(s *Sandbox) { s.AddSkillCode("http", httpModuleJS) },
 	}
 }
 
@@ -391,53 +301,6 @@ func extractHeaders(v any) map[string]string {
 		}
 	}
 	return out
-}
-
-// isURLAllowed reports whether rawURL matches any pattern in whitelist.
-// Patterns support: bare host ("example.com"), wildcard subdomain
-// ("*.example.com"), path prefix ("api.example.com/v1"), and the
-// global wildcard ("*"). Stripping a leading scheme is supported so
-// operators can paste a URL straight into the allowlist.
-func isURLAllowed(rawURL string, whitelist []string) bool {
-	if len(whitelist) == 0 {
-		return false
-	}
-	for _, entry := range whitelist {
-		if entry == "*" {
-			return true
-		}
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	host := parsed.Hostname()
-	for _, entry := range whitelist {
-		cleaned := entry
-		if idx := strings.Index(cleaned, "://"); idx != -1 {
-			cleaned = cleaned[idx+3:]
-		}
-		cleaned = strings.TrimSuffix(cleaned, "*")
-		cleaned = strings.TrimSuffix(cleaned, "/")
-
-		entryHost, entryPath, _ := strings.Cut(cleaned, "/")
-		if entryPath != "" {
-			entryPath = "/" + entryPath
-		}
-		hostMatch := false
-		if strings.HasPrefix(entryHost, "*.") {
-			suffix := entryHost[1:]
-			hostMatch = strings.HasSuffix(host, suffix) || host == entryHost[2:]
-		} else {
-			hostMatch = host == entryHost
-		}
-		if hostMatch {
-			if entryPath == "" || strings.HasPrefix(parsed.Path, entryPath) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // doFetchRequest issues the HTTP call and shapes the response into the

@@ -1,11 +1,8 @@
 package ext
 
 import (
-	"context"
 	"fmt"
 	"strings"
-
-	"github.com/dop251/goja"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -15,15 +12,14 @@ import (
 // this package stays transport-agnostic — the application's Capability
 // closes the callback over its configured sender + from address.
 //
-// Every call is policy-gated with toolName "sendEmail";
-// sandbox.DefaultPolicy denies it unless granted via
-// DefaultPolicy.AllowTools. ctx is the per-session context the check
-// shares with the run.
+// Every call is an Irreversible call named "sendEmail", with the recipient as
+// its target; sandbox.DefaultPolicy asks about it unless granted via
+// DefaultPolicy.AllowTools.
 //
 // The argument is an object so the call site is self-documenting and
 // resilient to added optional fields. Returns true on success; a send
 // error surfaces as a catchable JS throw.
-func EmailPack(ctx context.Context, send func(to, subject, body string) error) sandbox.Pack {
+func EmailPack(send func(to, subject, body string) error) sandbox.Pack {
 	return sandbox.Pack{
 		Name:        "sendEmail",
 		Description: "Send a plain-text email — sendEmail({to, subject, body})",
@@ -34,32 +30,44 @@ declare function sendEmail(msg: { to: string; subject: string; body: string }): 
 			"sendEmail": `sendEmail({to, subject, body}) — Send a plain-text email. Returns true; throws on failure.
   Example: sendEmail({ to: "ops@example.com", subject: "Run done", body: "Finished." });`,
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			fn := func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) || goja.IsNull(call.Argument(0)) {
-					panic(rt.NewGoError(fmt.Errorf("sendEmail: an argument object {to, subject, body} is required")))
+		Funcs: []sandbox.FuncSpec{{
+			Name:  "sendEmail",
+			Class: sandbox.Irreversible,
+			Targets: func(args []any) []string {
+				if m, ok := argAt(args, 0).(map[string]any); ok {
+					if to := strings.TrimSpace(asString(m["to"])); to != "" {
+						return []string{to}
+					}
 				}
-				obj, ok := call.Argument(0).Export().(map[string]any)
-				if !ok {
-					panic(rt.NewGoError(fmt.Errorf("sendEmail: argument must be an object {to, subject, body}")))
+				return nil
+			},
+			Validate: func(c sandbox.Call) error {
+				if c.Arg(0) == nil {
+					return fmt.Errorf("sendEmail: an argument object {to, subject, body} is required")
 				}
-				to := asString(obj["to"])
-				subject := asString(obj["subject"])
-				body := asString(obj["body"])
-				if strings.TrimSpace(to) == "" {
-					panic(rt.NewGoError(fmt.Errorf("sendEmail: 'to' is required")))
+				obj := c.Map(0)
+				if obj == nil {
+					return fmt.Errorf("sendEmail: argument must be an object {to, subject, body}")
 				}
-				sb.CheckPolicyOrPanic(rt, ctx, "sendEmail", map[string]any{"to": to, "subject": subject})
+				if strings.TrimSpace(asString(obj["to"])) == "" {
+					return fmt.Errorf("sendEmail: 'to' is required")
+				}
+				return nil
+			},
+			Ask: func(c sandbox.Call) string {
+				return fmt.Sprintf("Allow the agent to send an email to %s (subject: %s)?", asString(c.Map(0)["to"]), asString(c.Map(0)["subject"]))
+			},
+			Handler: func(c sandbox.Call) (any, error) {
+				obj := c.Map(0)
 				if send == nil {
-					panic(rt.NewGoError(fmt.Errorf("sendEmail: no email backend configured")))
+					return nil, fmt.Errorf("sendEmail: no email backend configured")
 				}
-				if err := send(to, subject, body); err != nil {
-					panic(rt.NewGoError(fmt.Errorf("sendEmail: %w", err)))
+				if err := send(asString(obj["to"]), asString(obj["subject"]), asString(obj["body"])); err != nil {
+					return nil, fmt.Errorf("sendEmail: %w", err)
 				}
-				return rt.ToValue(true)
-			}
-			_ = rt.Set("sendEmail", fn)
-		},
+				return true, nil
+			},
+		}},
 	}
 }
 

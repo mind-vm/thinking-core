@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/dop251/goja"
 )
 
 // turn runs one script through ExecuteTurn with an empty state.
@@ -243,11 +241,9 @@ func TestScriptErrorIsReturnedWithItsLogs(t *testing.T) {
 func TestPackPanicIsRecovered(t *testing.T) {
 	exploding := Pack{
 		Name: "exploding",
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			_ = rt.Set("explode", func(goja.FunctionCall) goja.Value {
-				panic("a pack panicked")
-			})
-		},
+		Funcs: []FuncSpec{{Name: "explode", Class: Compute, Handler: func(Call) (any, error) {
+			panic("a pack panicked")
+		}}},
 	}
 	s := New(exploding)
 
@@ -255,7 +251,9 @@ func TestPackPanicIsRecovered(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error")
 	}
-	if !strings.Contains(err.Error(), "panic") {
+	// The gate turns it into a JS error, so the script (and the model) is told
+	// whose bug it is instead of the whole run failing opaquely.
+	if !strings.Contains(err.Error(), "internal error") || !strings.Contains(err.Error(), "a pack panicked") {
 		t.Errorf("error = %v", err)
 	}
 
@@ -419,11 +417,9 @@ func TestBlocksAreInjected(t *testing.T) {
 // of escapes; a one-line object keeps compact JSON, and a Go-returned map
 // (what exec gives back) is rendered the same way.
 func TestLoggedMultilineObjectsAreReadable(t *testing.T) {
-	s := New(Pack{Name: "run", Register: func(rt *goja.Runtime, _ *Sandbox) {
-		_ = rt.Set("fakeExec", func() map[string]any {
-			return map[string]any{"code": 0, "stdout": "=== RUN   TestA\n--- PASS: TestA\n", "stderr": ""}
-		})
-	}})
+	s := New(Pack{Name: "run", Funcs: []FuncSpec{{Name: "fakeExec", Class: Compute, Handler: func(Call) (any, error) {
+		return map[string]any{"code": 0, "stdout": "=== RUN   TestA\n--- PASS: TestA\n", "stderr": ""}, nil
+	}}}})
 	logs, _ := turn(t, s, `console.log("result:", fakeExec()); console.log({a: 1, b: "x"}); console.error({msg: "say \"hi\"\nthen go"});`)
 	for _, want := range []string{
 		"result: {\n  \"code\": 0\n",

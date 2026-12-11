@@ -45,7 +45,6 @@ type Sandbox struct {
 	onEvent       OnEvent
 	requireCache  map[string]goja.Value // cached require() results per session
 	skillCode     map[string]string     // name → JS code, looked up by require()
-	legacyPolicy  PolicyChecker         // nil = fail-open; see policy.go
 	policy        Policy                // nil = allow everything; see gate.go
 	gate          GateConfig
 	localGrants   GrantStore // grants when the host wires none; per sandbox
@@ -100,9 +99,9 @@ type Sandbox struct {
 // New creates a fresh Sandbox with core primitives and the given Packs.
 //
 // Core primitives (log / print / console / text / plan / step /
-// parseUrl) are always registered first. Each Pack's Register function
-// is then called in order to install its functions, and its
-// HelpEntries are merged into the help system.
+// parseUrl) are always registered first. Each Pack's Funcs are then bound and
+// its Install called, in order, and its HelpEntries are merged into the help
+// system.
 func New(packs ...Pack) *Sandbox {
 	rt := goja.New()
 	s := &Sandbox{
@@ -126,8 +125,11 @@ func New(packs ...Pack) *Sandbox {
 
 	// Register packs.
 	for _, p := range packs {
-		if p.Register != nil {
-			p.Register(rt, s)
+		for _, f := range p.Funcs {
+			s.Func(f)
+		}
+		if p.Install != nil {
+			p.Install(s)
 		}
 		for name, help := range p.HelpEntries {
 			s.helpEntries[name] = help
@@ -1042,7 +1044,7 @@ func (s *Sandbox) Runtime() *goja.Runtime {
 
 // AddSkillCode registers a JS module body that the require(name)
 // primitive can load. Packs that ship companion JS modules call
-// this from their Register function.
+// this from their Install function.
 func (s *Sandbox) AddSkillCode(name, code string) {
 	s.skillCode[name] = code
 }
@@ -1069,7 +1071,7 @@ func (s *Sandbox) RequireCacheSet(name string, v goja.Value) {
 	s.requireCache[name] = v
 }
 
-// AddHelpEntry registers a help entry. Pack Register functions can
+// AddHelpEntry registers a help entry. Pack Install functions can
 // call this to grow the help() listing after registration without
 // having to mutate the Pack struct.
 func (s *Sandbox) AddHelpEntry(name, description string) {

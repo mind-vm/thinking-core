@@ -50,7 +50,7 @@ func (a CodeAction) Run(ctx context.Context, model string, d *Data, task Task) O
 				Name:     "require",
 				AlwaysOn: true,
 				Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-					return []sandbox.Pack{sandbox.RequirePack(bc.Ctx)}, nil
+					return []sandbox.Pack{sandbox.RequirePack()}, nil
 				},
 			},
 			{

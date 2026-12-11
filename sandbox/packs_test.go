@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -188,7 +187,7 @@ func quote(s string) string {
 // --- require --------------------------------------------------------
 
 func TestRequireLoadsARegisteredSkill(t *testing.T) {
-	s := New(RequirePack(context.Background()))
+	s := New(RequirePack())
 	s.AddSkillCode("greeter", `module.exports = { hello: function(n) { return "hello " + n; } };`)
 
 	_, ret := turn(t, s, `state.v = (function(args){ return require("greeter").hello("world"); })(state);`)
@@ -198,7 +197,7 @@ func TestRequireLoadsARegisteredSkill(t *testing.T) {
 }
 
 func TestRequireOfSomethingUnknown(t *testing.T) {
-	s := New(RequirePack(context.Background()))
+	s := New(RequirePack())
 	if _, _, err := s.ExecuteTurn(`state.v = (function(args){ return require("nope"); })(state);`, nil); err == nil {
 		t.Error("requiring an unregistered module should fail")
 	}
@@ -207,7 +206,7 @@ func TestRequireOfSomethingUnknown(t *testing.T) {
 // The module is evaluated once and the result cached; a module with a
 // side effect must not run it twice in a turn.
 func TestRequireCachesTheModule(t *testing.T) {
-	s := New(RequirePack(context.Background()))
+	s := New(RequirePack())
 	s.AddSkillCode("counter", `
 		globalThis.__loads = (globalThis.__loads || 0) + 1;
 		module.exports = { loads: function() { return globalThis.__loads; } };
@@ -225,7 +224,7 @@ func TestRequireCachesTheModule(t *testing.T) {
 // --- markdown -------------------------------------------------------
 
 func TestMarkdownModule(t *testing.T) {
-	s := New(RequirePack(context.Background()), MarkdownModulePack())
+	s := New(RequirePack(), MarkdownModulePack())
 	const doc = "# Title\\n\\nSome [a link](https://example.com) here.\\n\\n## Section\\n\\n- first item\\n- second item\\n"
 
 	t.Run("links", func(t *testing.T) {

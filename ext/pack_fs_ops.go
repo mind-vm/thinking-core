@@ -123,18 +123,28 @@ func joinRel(dir, name string) string {
 
 // --- mutation -------------------------------------------------------
 
+// validateWrite is everything about a writeFile that can be known before
+// anyone is asked: a path that resolves, is not a directory, is not refused,
+// and has been read when the run must read first.
+func (w *workspace) validateWrite(name string) error {
+	rel, err := w.rel(name)
+	if err != nil {
+		return fmt.Errorf("writeFile: %v", err)
+	}
+	if info, err := w.root.Stat(rel); err == nil && info.IsDir() {
+		return fmt.Errorf("writeFile: %s is a directory", rel)
+	}
+	if err := w.refuse("writeFile", rel); err != nil {
+		return err
+	}
+	return w.requireRead("writeFile", rel)
+}
+
 func (w *workspace) writeFile(name string, content string) bool {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("writeFile: %v", err)
 	}
-	if info, err := w.root.Stat(rel); err == nil && info.IsDir() {
-		w.throw("writeFile: %s is a directory", rel)
-	}
-	w.refuse("writeFile", rel)
-	w.requireRead("writeFile", rel)
-
-	w.authorize("writeFile", rel)
 	w.beforeWrite(rel)
 
 	if dir := path.Dir(rel); dir != "." && dir != "/" {
@@ -153,37 +163,58 @@ func (w *workspace) writeFile(name string, content string) bool {
 	return true
 }
 
+// editText reads rel and counts how often find occurs, refusing an edit that
+// would not do what the caller thinks. It runs twice — once to refuse before
+// anyone is asked, once when the edit is made — because an approval can take
+// a minute, and the file is not guaranteed to be the one that was counted.
+//
+// A find that matches nothing, or matches in more places than the caller
+// realised, is a mistaken edit: refusing it costs one turn, while making it
+// costs a wrong file the agent believes is right.
+func (w *workspace) editText(rel, find string, all bool) (text string, count int, err error) {
+	data, err := w.root.ReadFile(rel)
+	if err != nil {
+		return "", 0, fmt.Errorf("editFile: %v", err)
+	}
+	text = string(data)
+	count = strings.Count(text, find)
+	switch {
+	case count == 0:
+		return "", 0, fmt.Errorf("editFile: %s does not contain that text", rel)
+	case count > 1 && !all:
+		return "", 0, fmt.Errorf("editFile: that text appears %d times in %s — include more surrounding context to identify one, or pass {all: true}", count, rel)
+	}
+	return text, count, nil
+}
+
+func (w *workspace) validateEdit(name, find string, opts map[string]any) error {
+	rel, err := w.rel(name)
+	if err != nil {
+		return fmt.Errorf("editFile: %v", err)
+	}
+	if find == "" {
+		return fmt.Errorf("editFile: the text to find must not be empty")
+	}
+	if err := w.refuse("editFile", rel); err != nil {
+		return err
+	}
+	if err := w.requireRead("editFile", rel); err != nil {
+		return err
+	}
+	_, _, err = w.editText(rel, find, optBool(opts, "all"))
+	return err
+}
+
 func (w *workspace) editFile(name, find, replace string, opts map[string]any) int {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("editFile: %v", err)
 	}
-	if find == "" {
-		w.throw("editFile: the text to find must not be empty")
-	}
-	w.refuse("editFile", rel)
-	w.requireRead("editFile", rel)
-
-	data, err := w.root.ReadFile(rel)
-	if err != nil {
-		w.throw("editFile: %v", err)
-	}
-	text := string(data)
-
-	// Count before asking permission and before writing. A find that
-	// matches nothing, or matches in more places than the caller
-	// realised, is a mistaken edit — refusing it costs one turn, while
-	// making it costs a wrong file the agent believes is right.
 	all := optBool(opts, "all")
-	count := strings.Count(text, find)
-	switch {
-	case count == 0:
-		w.throw("editFile: %s does not contain that text", rel)
-	case count > 1 && !all:
-		w.throw("editFile: that text appears %d times in %s — include more surrounding context to identify one, or pass {all: true}", count, rel)
+	text, count, err := w.editText(rel, find, all)
+	if err != nil {
+		w.throw("%v", err)
 	}
-
-	w.authorize("editFile", rel)
 	w.beforeWrite(rel)
 
 	replaced := 1

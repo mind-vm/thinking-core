@@ -29,7 +29,7 @@ func (stubClient) Stream(context.Context, llm.CompletionRequest, func(string)) (
 }
 
 func configFor(o options) agentloop.Config {
-	return o.loopConfig(stubClient{}, nil, agentloopmem.NewSessionStore(nil), agentloopmem.NewStepStore())
+	return o.loopConfig(stubClient{}, nil, agentloopmem.NewSessionStore(nil), agentloopmem.NewStepStore(), nil)
 }
 
 // Without the flag, every context setting must stay exactly where it

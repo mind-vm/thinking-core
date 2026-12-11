@@ -3,20 +3,17 @@ package sandbox
 import (
 	"fmt"
 	"strings"
-
-	"github.com/dop251/goja"
 )
 
 // InputRequester is the sandbox-side seam for human-in-the-loop. The
-// ask() primitive and the fetch pack's allowUrls auto-prompt both call
+// ask() primitive and the gate's approval prompts both call
 // Request — implementations close over the run's HITL transport (a
 // terminal, an SSE stream with a reply endpoint, a websocket) and block
 // until the user replies.
 //
 // A nil InputRequester is the documented "no HITL for this run" case:
-// FetchPack still requires the type to exist, but an unapproved-domain
-// fetch simply fails with a policy-denial error instead of prompting,
-// and InputPack documents ask() but errors when it is called.
+// a call that needs approval is refused with the policy's reason instead of
+// prompting, and InputPack documents ask() but errors when it is called.
 type InputRequester interface {
 	// Request dispatches the prompt and blocks until the user replies
 	// (or the underlying transport errors out). The returned value's
@@ -145,39 +142,51 @@ declare function ask(opts: AskQuestions): Record<string, string | string[]>;`,
      options: [{label: "North"}, {label: "South"}, {label: "West"}]}]});
     // a.period === "Q1", a.regions is e.g. ["North", "West"]`,
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			if requester == nil {
-				_ = rt.Set("ask", func(call goja.FunctionCall) goja.Value {
-					panic(rt.NewGoError(fmt.Errorf("ask: no InputRequester configured for this run")))
-				})
-				return
-			}
-			_ = rt.Set("ask", func(call goja.FunctionCall) goja.Value {
-				req, err := parseAsk(call)
-				if err != nil {
-					panic(rt.NewGoError(err))
-				}
+		Funcs: []FuncSpec{askSpec(requester)},
+	}
+}
 
-				s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("ask (%s): %s", req.InputType, askSummary(req)), Detail: req.Message})
-				value, err := s.Request(requester, req)
+// askSpec is ask(). Compute: it reaches a person, but only to read their
+// answer — whatever the answer lets the script do is gated at that call.
+func askSpec(requester InputRequester) FuncSpec {
+	if requester == nil {
+		return FuncSpec{Name: "ask", Class: Compute, Handler: func(Call) (any, error) {
+			return nil, fmt.Errorf("ask: no InputRequester configured for this run")
+		}}
+	}
+	return FuncSpec{
+		Name:  "ask",
+		Class: Compute,
+		Validate: func(c Call) error {
+			_, err := parseAsk(c)
+			return err
+		},
+		Handler: func(c Call) (any, error) {
+			s := c.Sandbox()
+			req, err := parseAsk(c)
+			if err != nil {
+				return nil, err
+			}
+
+			s.Emit(Event{Kind: EventAsk, Summary: fmt.Sprintf("ask (%s): %s", req.InputType, askSummary(req)), Detail: req.Message})
+			value, err := s.Request(requester, req)
+			if err != nil {
+				s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
+				return nil, fmt.Errorf("ask: %w", err)
+			}
+			if req.InputType == "questions" {
+				// The reply came from outside the sandbox — a browser,
+				// a terminal — and the script will branch on it. An
+				// answer that is not one of the options offered is a
+				// value the script was told it could not receive.
+				value, err = checkAnswers(req.Questions, value)
 				if err != nil {
 					s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
-					panic(rt.NewGoError(fmt.Errorf("ask: %w", err)))
+					return nil, fmt.Errorf("ask: the reply did not answer the questions as asked: %w", err)
 				}
-				if req.InputType == "questions" {
-					// The reply came from outside the sandbox — a browser,
-					// a terminal — and the script will branch on it. An
-					// answer that is not one of the options offered is a
-					// value the script was told it could not receive.
-					value, err = checkAnswers(req.Questions, value)
-					if err != nil {
-						s.Emit(Event{Kind: EventError, Summary: fmt.Sprintf("ask: %s", err.Error())})
-						panic(rt.NewGoError(fmt.Errorf("ask: the reply did not answer the questions as asked: %w", err)))
-					}
-				}
-				s.Emit(Event{Kind: EventAskResult, Summary: fmt.Sprintf("ask result: %v", value), Result: fmt.Sprintf("%v", value)})
-				return rt.ToValue(value)
-			})
+			}
+			s.Emit(Event{Kind: EventAskResult, Summary: fmt.Sprintf("ask result: %v", value), Result: fmt.Sprintf("%v", value)})
+			return value, nil
 		},
 	}
 }
@@ -185,11 +194,11 @@ declare function ask(opts: AskQuestions): Record<string, string | string[]>;`,
 // parseAsk validates the options object the script passed. Every error
 // here is one the script can fix on its next turn, so each names the
 // field and what it expects rather than reporting a type mismatch.
-func parseAsk(call goja.FunctionCall) (InputRequestData, error) {
-	if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) {
+func parseAsk(c Call) (InputRequestData, error) {
+	if c.arg(0) == nil {
 		return InputRequestData{}, fmt.Errorf("ask: options object required")
 	}
-	opts, ok := call.Argument(0).Export().(map[string]any)
+	opts, ok := c.arg(0).(map[string]any)
 	if !ok {
 		return InputRequestData{}, fmt.Errorf("ask: options must be an object")
 	}

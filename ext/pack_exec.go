@@ -53,10 +53,6 @@ type ExecOptions struct {
 	// into an injection surface, and argv covers most of what an agent
 	// actually needs.
 	AllowShell bool
-
-	// Approver is asked to allow a command the policy denied. Nil means
-	// no human is available and a denied command simply fails.
-	Approver sandbox.InputRequester
 }
 
 // baseEnvPassthrough is what a command inherits by default: enough for
@@ -138,11 +134,44 @@ declare function exec(argv: string[], opts?: {
   time this session runs it.
   Example: const r = exec(["go", "test", "./..."]); if (r.code !== 0) log(r.stderr);`,
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			x.rt, x.sb = rt, sb
-			_ = rt.Set("exec", x.exec)
-		},
+		Funcs: []sandbox.FuncSpec{{
+			Name:  "exec",
+			Class: sandbox.Irreversible,
+			// The policy sees the basename, so a deployment can allow "go"
+			// without allowing everything; the person is asked about the
+			// FULL command, because the arguments are most of what there is
+			// to judge.
+			Targets: func(args []any) []string {
+				argv, display, err := x.resolveCommand(argAt(args, 0))
+				if err != nil {
+					return nil
+				}
+				return []string{filepath.Base(argv[0]), display}
+			},
+			Validate: func(c sandbox.Call) error {
+				if _, _, err := x.resolveCommand(c.Arg(0)); err != nil {
+					return fmt.Errorf("exec: %v", err)
+				}
+				if _, err := x.resolveDir(optString(c.Map(1), "cwd")); err != nil {
+					return fmt.Errorf("exec: %v", err)
+				}
+				return nil
+			},
+			Ask:      func(c sandbox.Call) string { return "Allow the agent to run: " + execDisplay(c) },
+			GrantKey: execDisplay,
+			Handler: func(c sandbox.Call) (any, error) {
+				return x.exec(c.Arg(0), c.Map(1)), nil
+			},
+		}},
+		Install: func(sb *sandbox.Sandbox) { x.rt, x.sb = sb.Runtime(), sb },
 	}
+}
+
+func execDisplay(c sandbox.Call) string {
+	if len(c.Targets) < 2 {
+		return ""
+	}
+	return c.Targets[1]
 }
 
 type execer struct {
@@ -159,7 +188,7 @@ func (x *execer) throw(format string, args ...any) {
 
 // exec is the JS entry point. command is an argv array, or a string
 // when the shell is allowed.
-func (x *execer) exec(command goja.Value, opts map[string]any) map[string]any {
+func (x *execer) exec(command any, opts map[string]any) map[string]any {
 	argv, display, err := x.resolveCommand(command)
 	if err != nil {
 		x.throw("exec: %v", err)
@@ -178,8 +207,6 @@ func (x *execer) exec(command goja.Value, opts map[string]any) map[string]any {
 		timeout = max
 	}
 
-	x.authorize(argv[0], display)
-
 	x.sb.Emit(sandbox.Event{Kind: sandbox.EventExec, Summary: "exec: " + display})
 	result := x.run(argv, dir, timeout, optString(opts, "input"), stringMap(opts["env"]))
 
@@ -193,12 +220,12 @@ func (x *execer) exec(command goja.Value, opts map[string]any) map[string]any {
 
 // resolveCommand turns the JS argument into an argv, plus a
 // human-readable rendering for prompts and the trace.
-func (x *execer) resolveCommand(command goja.Value) (argv []string, display string, err error) {
-	if command == nil || goja.IsUndefined(command) || goja.IsNull(command) {
+func (x *execer) resolveCommand(command any) (argv []string, display string, err error) {
+	if command == nil {
 		return nil, "", errors.New("a command is required")
 	}
 
-	switch v := command.Export().(type) {
+	switch v := command.(type) {
 	case []any:
 		for _, item := range v {
 			s, ok := item.(string)
@@ -252,47 +279,6 @@ func (x *execer) resolveDir(cwd string) (string, error) {
 		return "", fmt.Errorf("cwd %q is not a directory", cwd)
 	}
 	return filepath.Join(x.root.Name(), clean), nil
-}
-
-// authorize gates one command. The policy sees the basename, so a
-// deployment can allow "go" without allowing everything; the user is
-// asked about the FULL command, because the arguments are most of what
-// there is to judge.
-func (x *execer) authorize(command, display string) {
-	res, err := x.sb.CheckPolicy(x.ctx, "exec", map[string]any{
-		"command": filepath.Base(command),
-		"argv":    display,
-	})
-	if err != nil {
-		x.throw("exec: policy check failed: %v", err)
-	}
-	if res.Allowed {
-		return
-	}
-
-	reason := res.Reason
-	if reason == "" {
-		reason = "denied by policy"
-	}
-	if x.opts.Approver == nil {
-		x.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "exec blocked by policy", Detail: reason})
-		x.throw("exec: %s", reason)
-	}
-
-	x.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to run: " + display})
-	value, err := x.sb.Request(x.opts.Approver, sandbox.InputRequestData{
-		InputType: "confirm",
-		Message:   fmt.Sprintf("Allow the agent to run: %s", display),
-	})
-	if err != nil {
-		x.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "permission request failed", Detail: err.Error()})
-		x.throw("exec: %s (could not ask: %v)", reason, err)
-	}
-	if approved, ok := value.(bool); !ok || !approved {
-		x.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "denied: " + display})
-		x.throw("exec: the user declined to run %s", display)
-	}
-	x.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "approved: " + display})
 }
 
 // buildEnv assembles the child's environment from the allowlist plus

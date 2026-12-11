@@ -3,15 +3,12 @@ package cli
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/mind-vm/thinking-core/agentloopsql"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -56,10 +53,10 @@ func TestResolveApprovalMode(t *testing.T) {
 
 // prompterFor builds a prompter reading answers from input, writing its
 // questions to the returned buffer.
-func prompterFor(t *testing.T, mode approvalMode, input string, store *agentloopsql.Store) (*terminalPrompter, *bytes.Buffer) {
+func prompterFor(t *testing.T, mode approvalMode, input string) (*terminalPrompter, *bytes.Buffer) {
 	t.Helper()
 	out := &bytes.Buffer{}
-	p := newTerminalPrompter(bufio.NewReader(strings.NewReader(input)), out, mode, store, func() string { return "s-1" })
+	p := newTerminalPrompter(bufio.NewReader(strings.NewReader(input)), out, mode)
 	return p, out
 }
 
@@ -69,7 +66,7 @@ func TestConfirmAutoAndDenyDoNotAsk(t *testing.T) {
 		want bool
 	}{{approvalAuto, true}, {approvalDeny, false}} {
 		t.Run(string(tc.mode), func(t *testing.T) {
-			p, out := prompterFor(t, tc.mode, "", nil)
+			p, out := prompterFor(t, tc.mode, "")
 			got, err := p.Request(sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"})
 			if err != nil {
 				t.Fatalf("Request: %v", err)
@@ -91,7 +88,7 @@ func TestConfirmReadsTheAnswer(t *testing.T) {
 	}
 	for input, want := range cases {
 		t.Run(strings.TrimSpace(input), func(t *testing.T) {
-			p, out := prompterFor(t, approvalPrompt, input, nil)
+			p, out := prompterFor(t, approvalPrompt, input)
 			got, err := p.Request(sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"})
 			if err != nil {
 				t.Fatalf("Request: %v", err)
@@ -109,147 +106,10 @@ func TestConfirmReadsTheAnswer(t *testing.T) {
 // End of input means nobody is going to answer. That is a failure to
 // report, not a "no" to pass off as a considered refusal.
 func TestConfirmWithNoAnswerAvailable(t *testing.T) {
-	p, _ := prompterFor(t, approvalPrompt, "", nil)
+	p, _ := prompterFor(t, approvalPrompt, "")
 	_, err := p.Request(sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"})
 	if !errors.Is(err, errNoTerminal) {
 		t.Fatalf("got %v, want errNoTerminal", err)
-	}
-}
-
-// The same question twice in one run should trouble the user once.
-func TestConfirmRemembersWithinTheProcess(t *testing.T) {
-	p, out := prompterFor(t, approvalPrompt, "y\n", nil)
-	q := sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"}
-
-	first, err := p.Request(q)
-	if err != nil || first != true {
-		t.Fatalf("first: %v %v", first, err)
-	}
-	// Only one answer was supplied; a second read would hit EOF and error.
-	second, err := p.Request(q)
-	if err != nil {
-		t.Fatalf("second: %v", err)
-	}
-	if second != true {
-		t.Errorf("second answer = %v, want the remembered approval", second)
-	}
-	if n := strings.Count(out.String(), "[y/N]"); n != 1 {
-		t.Errorf("asked %d times, want 1", n)
-	}
-}
-
-// A refusal holds for the rest of the process. The loop re-runs a turn
-// that threw, and re-asking on every retry is how a person gets trained
-// to hit y without reading.
-func TestRefusalHoldsForTheProcess(t *testing.T) {
-	p, out := prompterFor(t, approvalPrompt, "n\n", nil)
-	q := sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"}
-
-	if got, _ := p.Request(q); got != false {
-		t.Fatalf("first answer = %v, want false", got)
-	}
-	// Only one answer was supplied; a second read would hit EOF and error.
-	got, err := p.Request(q)
-	if err != nil {
-		t.Fatalf("second: %v", err)
-	}
-	if got != false {
-		t.Errorf("second answer = %v, want the remembered refusal", got)
-	}
-	if n := strings.Count(out.String(), "[y/N]"); n != 1 {
-		t.Errorf("asked %d times, want 1", n)
-	}
-}
-
-// But a refusal is never persisted: one that outlived the process would
-// silently block a capability the user might well allow next time, with
-// nothing on screen to explain why.
-func TestRefusalIsNotPersisted(t *testing.T) {
-	store, err := agentloopsql.Open(filepath.Join(t.TempDir(), "sessions.db"), nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer store.Close()
-
-	q := sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"}
-
-	first, _ := prompterFor(t, approvalPrompt, "n\n", store)
-	if got, _ := first.Request(q); got != false {
-		t.Fatal("want a refusal")
-	}
-
-	// The next invocation of the same session gets the question back.
-	second, _ := prompterFor(t, approvalPrompt, "y\n", store)
-	got, err := second.Request(q)
-	if err != nil {
-		t.Fatalf("second run: %v", err)
-	}
-	if got != true {
-		t.Errorf("got %v — a later run must be free to allow it", got)
-	}
-}
-
-func TestApprovalSurvivesIntoALaterRun(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions.db")
-	store, err := agentloopsql.Open(path, nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer store.Close()
-
-	q := sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"}
-
-	first, _ := prompterFor(t, approvalPrompt, "y\n", store)
-	if got, err := first.Request(q); err != nil || got != true {
-		t.Fatalf("first run: %v %v", got, err)
-	}
-
-	// A fresh prompter with NO answers available stands in for the next
-	// invocation of the same session.
-	second, out := prompterFor(t, approvalPrompt, "", store)
-	got, err := second.Request(q)
-	if err != nil {
-		t.Fatalf("second run: %v", err)
-	}
-	if got != true {
-		t.Errorf("got %v, want the stored approval", got)
-	}
-	if strings.Contains(out.String(), "[y/N]") {
-		t.Errorf("a stored approval must not ask again, got %q", out.String())
-	}
-
-	// And revoking it puts the question back.
-	if err := store.Revoke(context.Background(), "s-1"); err != nil {
-		t.Fatalf("Revoke: %v", err)
-	}
-	third, _ := prompterFor(t, approvalPrompt, "", store)
-	if _, err := third.Request(q); !errors.Is(err, errNoTerminal) {
-		t.Errorf("after revoking, the question should be asked again; got %v", err)
-	}
-}
-
-// Grants are per session: approving something in one must not pre-approve
-// it in another.
-func TestApprovalDoesNotLeakBetweenSessions(t *testing.T) {
-	store, err := agentloopsql.Open(filepath.Join(t.TempDir(), "sessions.db"), nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer store.Close()
-
-	q := sandbox.InputRequestData{InputType: "confirm", Message: "Allow example.com?"}
-	id := "s-1"
-
-	p := newTerminalPrompter(bufio.NewReader(strings.NewReader("y\n")), &bytes.Buffer{}, approvalPrompt, store, func() string { return id })
-	if got, err := p.Request(q); err != nil || got != true {
-		t.Fatalf("approve: %v %v", got, err)
-	}
-
-	other, _ := prompterFor(t, approvalPrompt, "", store)
-	// prompterFor's session is also "s-1"; point this one elsewhere.
-	other.sessionID = func() string { return "s-2" }
-	if _, err := other.Request(q); !errors.Is(err, errNoTerminal) {
-		t.Errorf("another session must be asked afresh; got %v", err)
 	}
 }
 
@@ -257,7 +117,7 @@ func TestChoicePrompt(t *testing.T) {
 	q := sandbox.InputRequestData{InputType: "choice", Message: "Which?", Options: []string{"alpha", "beta", "gamma"}}
 
 	t.Run("selects by number", func(t *testing.T) {
-		p, out := prompterFor(t, approvalPrompt, "2\n", nil)
+		p, out := prompterFor(t, approvalPrompt, "2\n")
 		got, err := p.Request(q)
 		if err != nil {
 			t.Fatalf("Request: %v", err)
@@ -273,7 +133,7 @@ func TestChoicePrompt(t *testing.T) {
 	})
 
 	t.Run("empty takes the first", func(t *testing.T) {
-		p, _ := prompterFor(t, approvalPrompt, "\n", nil)
+		p, _ := prompterFor(t, approvalPrompt, "\n")
 		got, _ := p.Request(q)
 		if got != "alpha" {
 			t.Errorf("got %v, want alpha", got)
@@ -281,7 +141,7 @@ func TestChoicePrompt(t *testing.T) {
 	})
 
 	t.Run("out of range is an error", func(t *testing.T) {
-		p, _ := prompterFor(t, approvalPrompt, "9\n", nil)
+		p, _ := prompterFor(t, approvalPrompt, "9\n")
 		if _, err := p.Request(q); err == nil {
 			t.Error("want an error for a number outside the options")
 		}
@@ -290,7 +150,7 @@ func TestChoicePrompt(t *testing.T) {
 	// auto and deny answer "may I?"; a choice is not that question.
 	t.Run("not answerable without a terminal", func(t *testing.T) {
 		for _, mode := range []approvalMode{approvalAuto, approvalDeny} {
-			p, _ := prompterFor(t, mode, "", nil)
+			p, _ := prompterFor(t, mode, "")
 			if _, err := p.Request(q); !errors.Is(err, errNoTerminal) {
 				t.Errorf("%s: got %v, want errNoTerminal", mode, err)
 			}
@@ -299,7 +159,7 @@ func TestChoicePrompt(t *testing.T) {
 }
 
 func TestTextPrompt(t *testing.T) {
-	p, out := prompterFor(t, approvalPrompt, "the answer\n", nil)
+	p, out := prompterFor(t, approvalPrompt, "the answer\n")
 	got, err := p.Request(sandbox.InputRequestData{InputType: "text", Message: "Name?", Placeholder: "e.g. ada"})
 	if err != nil {
 		t.Fatalf("Request: %v", err)
@@ -313,7 +173,7 @@ func TestTextPrompt(t *testing.T) {
 }
 
 func TestUnknownPromptType(t *testing.T) {
-	p, _ := prompterFor(t, approvalPrompt, "\n", nil)
+	p, _ := prompterFor(t, approvalPrompt, "\n")
 	if _, err := p.Request(sandbox.InputRequestData{InputType: "captcha"}); err == nil {
 		t.Error("want an error for an unrecognised prompt type")
 	}
@@ -322,7 +182,7 @@ func TestUnknownPromptType(t *testing.T) {
 // The whole path a terminal answer takes: typed numbers and free text,
 // through ask()'s check, into the script as labels.
 func TestQuestionsInTheTerminal(t *testing.T) {
-	p, out := prompterFor(t, approvalPrompt, "2\n1, 3\nBenelux\n", nil)
+	p, out := prompterFor(t, approvalPrompt, "2\n1, 3\nBenelux\n")
 	s := sandbox.New(sandbox.InputPack(p.questions()))
 	_, ret, err := s.ExecuteTurn(`
 var r = ask({type: "questions", message: "Report setup", questions: [
@@ -352,7 +212,7 @@ state.r = r;`, nil)
 }
 
 func TestQuestionsInTheTerminalRejectsAnOutOfRangeNumber(t *testing.T) {
-	p, _ := prompterFor(t, approvalPrompt, "7\n", nil)
+	p, _ := prompterFor(t, approvalPrompt, "7\n")
 	s := sandbox.New(sandbox.InputPack(p.questions()))
 	_, _, err := s.ExecuteTurn(`ask({type: "questions", questions: [{id: "a", question: "?", options: ["x", "y"]}]})`, nil)
 	if err == nil || !strings.Contains(err.Error(), "7 is not one of the 2 options") {

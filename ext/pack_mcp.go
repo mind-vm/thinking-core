@@ -6,9 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
-
-	"github.com/dop251/goja"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -62,11 +59,6 @@ type MCPConfig struct {
 	// line naming the server.
 	Description string
 
-	// Approver is asked to allow a call the policy denied. Nil means no
-	// human is available, and a denied call simply throws — the same
-	// contract WorkspaceOptions.Approver has.
-	Approver sandbox.InputRequester
-
 	// InlineTools is how many tools get their full declaration in the
 	// system prompt; above it the prompt carries one catalog line per
 	// tool and skillGet("mcp/<server>") returns the declarations. Zero
@@ -112,12 +104,11 @@ var mcpServerRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // isError throws an Error carrying the server's text, so a script can
 // catch it and try something else.
 //
-// Every call is checked against the sandbox policy as
-// "mcp.<server>.<tool>" with the tool's original name, not the camelCased
-// one. A read-only tool is allowed by DefaultPolicy; any other is denied
-// unless granted, and a denial becomes a question for the user when an
-// Approver is set — the shape WorkspacePack uses for writes. The answer
-// is remembered for the rest of this pack's life.
+// Every tool is one gated function named "mcp.<server>.<tool>" with the
+// tool's original name, not the camelCased one: a Read call when the server
+// says it is read-only, else Irreversible. DefaultPolicy allows the first and
+// asks about the second unless granted; a yes covers the whole tool for the
+// session, whatever arguments it is next called with.
 //
 // serverName becomes part of the require() path and of the policy name,
 // so it is limited to letters, digits, '-' and '_': a '.' would make
@@ -153,9 +144,14 @@ func MCPPack(ctx context.Context, serverName string, sess MCPSession, cfg MCPCon
 	}
 	decls := renderMCPModule(module, tools)
 
-	m := &mcpServer{ctx: ctx, name: serverName, sess: sess, approver: cfg.Approver, tools: map[string]mcpTool{}, allowed: map[string]bool{}}
+	m := &mcpServer{ctx: ctx, name: serverName, sess: sess}
+
+	// One global per server rather than a shared one, so two MCP packs in a
+	// sandbox cannot overwrite each other's bridge.
+	bridge := "_mcp_" + strings.NewReplacer("-", "_").Replace(serverName)
+	funcs := make([]sandbox.FuncSpec, 0, len(tools))
 	for _, t := range tools {
-		m.tools[t.Name] = t
+		funcs = append(funcs, m.spec(bridge, t))
 	}
 
 	return sandbox.Pack{
@@ -163,12 +159,8 @@ func MCPPack(ctx context.Context, serverName string, sess MCPSession, cfg MCPCon
 		Description: description,
 		Prompt:      mcpPrompt(module, description, tools, decls, cfg.inlineTools()),
 		HelpEntries: map[string]string{module: decls},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			m.rt, m.sb = rt, sb
-			// One global per server rather than a shared one, so two MCP
-			// packs in a sandbox cannot overwrite each other's bridge.
-			bridge := "_mcp_" + strings.NewReplacer("-", "_").Replace(serverName)
-			_ = rt.Set(bridge, m.call)
+		Funcs:       funcs,
+		Install: func(sb *sandbox.Sandbox) {
 			sb.AddSkillCode(module, renderMCPModuleJS(bridge, tools))
 		},
 	}, nil
@@ -180,52 +172,61 @@ type mcpTool struct {
 }
 
 type mcpServer struct {
-	ctx      context.Context
-	name     string
-	sess     MCPSession
-	approver sandbox.InputRequester
-	tools    map[string]mcpTool // by the server's own name
-	rt       *goja.Runtime
-	sb       *sandbox.Sandbox
-
-	mu      sync.Mutex
-	allowed map[string]bool // tools the user approved this session
+	ctx  context.Context
+	name string
+	sess MCPSession
 }
 
-// call is the one Go function behind every generated tool function. It
-// returns {ok, v} rather than throwing for isError, so the JS wrapper
-// can throw a real Error — a Go error would reach the script as an
-// opaque GoError.
-func (m *mcpServer) call(fc goja.FunctionCall) goja.Value {
-	tool := fc.Argument(0).String()
-	t, ok := m.tools[tool]
-	if !ok {
-		m.throw("unknown tool %q", tool)
+// spec is the gated function behind one tool. It returns {ok, v} rather than
+// throwing for isError, so the JS wrapper can throw a real Error — a Go
+// error would reach the script as an opaque GoError.
+//
+// The grant covers the whole tool (an empty key). The question names the
+// tool, not the arguments: a question carrying arguments would ask again for
+// every distinct call and teach people to approve without reading.
+func (m *mcpServer) spec(bridge string, t mcpTool) sandbox.FuncSpec {
+	class := sandbox.Irreversible
+	if t.ReadOnly {
+		class = sandbox.Read
 	}
-	args := map[string]any{}
-	if v := fc.Argument(1); !goja.IsUndefined(v) && !goja.IsNull(v) {
-		exported, isMap := v.Export().(map[string]any)
-		if !isMap {
-			m.throw("%s: the argument must be one object, e.g. %s({ ... })", t.fn, t.fn)
-		}
-		args = exported
+	name := "mcp." + m.name + "." + t.Name
+	return sandbox.FuncSpec{
+		Name:   name,
+		Global: bridge + "." + t.fn,
+		Class:  class,
+		Validate: func(c sandbox.Call) error {
+			if c.Arg(0) != nil && c.Map(0) == nil {
+				return fmt.Errorf("%s: the argument must be one object, e.g. %s({ ... })", t.fn, t.fn)
+			}
+			return nil
+		},
+		Ask: func(sandbox.Call) string {
+			question := fmt.Sprintf("Allow the agent to call %s on the %q MCP server?", t.Name, m.name)
+			if first := firstLine(t.Description); first != "" {
+				question += " (" + first + ")"
+			}
+			return question
+		},
+		GrantKey: func(sandbox.Call) string { return "" },
+		Handler: func(c sandbox.Call) (any, error) {
+			args := c.Map(0)
+			if args == nil {
+				args = map[string]any{}
+			}
+			res, err := m.sess.CallTool(m.ctx, t.Name, args)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v", name, err)
+			}
+			if res.IsError {
+				msg := strings.TrimSpace(res.Text)
+				if msg == "" {
+					msg = "the tool reported an error and gave no message"
+				}
+				return map[string]any{"ok": false, "v": msg}, nil
+			}
+			return map[string]any{"ok": true, "v": mcpValue(res)}, nil
+		},
 	}
-
-	policyName := "mcp." + m.name + "." + t.Name
-	m.authorize(policyName, t, args)
-
-	res, err := m.sess.CallTool(m.ctx, t.Name, args)
-	if err != nil {
-		m.throw("%s: %v", policyName, err)
-	}
-	if res.IsError {
-		msg := strings.TrimSpace(res.Text)
-		if msg == "" {
-			msg = "the tool reported an error and gave no message"
-		}
-		return m.rt.ToValue(map[string]any{"ok": false, "v": msg})
-	}
-	return m.rt.ToValue(map[string]any{"ok": true, "v": mcpValue(res)})
 }
 
 // mcpValue picks the value a script sees. See MCPPack for why only
@@ -242,66 +243,6 @@ func mcpValue(res MCPResult) any {
 		}
 	}
 	return res.Text
-}
-
-func (m *mcpServer) throw(format string, args ...any) {
-	panic(m.rt.NewGoError(fmt.Errorf(format, args...)))
-}
-
-// authorize gates a call: policy first, so a deployment that grants the
-// server never prompts, then the user when the policy said no.
-//
-// The question names the tool, not the arguments: the prompter recalls an
-// answer by its message, so a message carrying arguments would ask again
-// for every distinct call and teach people to approve without reading.
-func (m *mcpServer) authorize(policyName string, t mcpTool, args map[string]any) {
-	m.mu.Lock()
-	approved := m.allowed[t.Name]
-	m.mu.Unlock()
-	if approved {
-		return
-	}
-
-	res, err := m.sb.CheckPolicy(m.ctx, policyName, map[string]any{
-		"server":    m.name,
-		"tool":      t.Name,
-		"readOnly":  t.ReadOnly,
-		"arguments": args,
-	})
-	if err != nil {
-		m.throw("%s: policy check failed: %v", policyName, err)
-	}
-	if res.Allowed {
-		return
-	}
-
-	reason := res.Reason
-	if reason == "" {
-		reason = "denied by policy"
-	}
-	if m.approver == nil {
-		m.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: policyName + " blocked by policy", Detail: reason})
-		m.throw("%s: %s", policyName, reason)
-	}
-
-	question := fmt.Sprintf("Allow the agent to call %s on the %q MCP server?", t.Name, m.name)
-	if first := firstLine(t.Description); first != "" {
-		question += " (" + first + ")"
-	}
-	m.sb.Emit(sandbox.Event{Kind: sandbox.EventAsk, Summary: "requesting permission to call " + policyName})
-	value, err := m.sb.Request(m.approver, sandbox.InputRequestData{InputType: "confirm", Message: question})
-	if err != nil {
-		m.sb.Emit(sandbox.Event{Kind: sandbox.EventError, Summary: "permission request failed", Detail: err.Error()})
-		m.throw("%s: %s (could not ask: %v)", policyName, reason, err)
-	}
-	if yes, ok := value.(bool); !ok || !yes {
-		m.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "denied: " + policyName})
-		m.throw("%s: the user declined to allow this call", policyName)
-	}
-	m.sb.Emit(sandbox.Event{Kind: sandbox.EventAskResult, Summary: "approved: " + policyName})
-	m.mu.Lock()
-	m.allowed[t.Name] = true
-	m.mu.Unlock()
 }
 
 func firstLine(s string) string {

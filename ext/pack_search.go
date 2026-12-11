@@ -3,8 +3,6 @@ package ext
 import (
 	"fmt"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -38,24 +36,27 @@ declare function documentSearch(query: string, topK?: number): { documentId: str
   Returns an array of { documentId, documentTitle, chunkIndex, content, score }, highest score first.
   Example: var hits = documentSearch("refund policy", 3);`,
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			fn := func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || call.Argument(0).String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("documentSearch: query is required")))
+		Funcs: []sandbox.FuncSpec{{
+			Name:  "documentSearch",
+			Class: sandbox.Read,
+			Validate: func(c sandbox.Call) error {
+				if c.String(0) == "" {
+					return fmt.Errorf("documentSearch: query is required")
 				}
-				query := call.Argument(0).String()
-				topK := 5
-				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) && !goja.IsNull(call.Argument(1)) {
-					if n := int(call.Argument(1).ToInteger()); n > 0 {
-						topK = n
-					}
+				return nil
+			},
+			Handler: func(c sandbox.Call) (any, error) {
+				query := c.String(0)
+				topK := c.Int(1, 5)
+				if topK <= 0 {
+					topK = 5
 				}
 				if search == nil {
-					panic(rt.NewGoError(fmt.Errorf("documentSearch: no search backend configured")))
+					return nil, fmt.Errorf("documentSearch: no search backend configured")
 				}
 				hits, err := search(query, topK)
 				if err != nil {
-					panic(rt.NewGoError(fmt.Errorf("documentSearch(%q): %w", query, err)))
+					return nil, fmt.Errorf("documentSearch(%q): %w", query, err)
 				}
 				out := make([]map[string]any, 0, len(hits))
 				for _, h := range hits {
@@ -67,9 +68,8 @@ declare function documentSearch(query: string, topK?: number): { documentId: str
 						"score":         h.Score,
 					})
 				}
-				return rt.ToValue(out)
-			}
-			_ = rt.Set("documentSearch", fn)
-		},
+				return out, nil
+			},
+		}},
 	}
 }

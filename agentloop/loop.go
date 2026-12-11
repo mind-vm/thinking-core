@@ -69,7 +69,7 @@ type RunRequest struct {
 	SessionID string
 
 	// Scope is the tenant boundary the run executes under. Passed
-	// through to the PolicyChecker and each Capability's Build.
+	// through to the Policy and each Capability's Build.
 	Scope Scope
 
 	// UserID is the invoking user, empty for system-initiated runs.

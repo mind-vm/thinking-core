@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/mind-vm/thinking-core/llm"
@@ -24,7 +25,7 @@ func DefaultCapabilities(llmClient llm.Client, model string) []Capability {
 			Description: "CommonJS-style require() resolver",
 			AlwaysOn:    true,
 			Build: func(bc BuildContext) ([]sandbox.Pack, error) {
-				return []sandbox.Pack{sandbox.RequirePack(bc.Ctx)}, nil
+				return []sandbox.Pack{sandbox.RequirePack()}, nil
 			},
 		},
 		{
@@ -45,7 +46,7 @@ func DefaultCapabilities(llmClient llm.Client, model string) []Capability {
 			Name:        "fetch",
 			Description: "fetch() + htmlToMarkdown()",
 			Build: func(bc BuildContext) ([]sandbox.Pack, error) {
-				return []sandbox.Pack{sandbox.FetchPack(bc.Ctx, nil)}, nil
+				return []sandbox.Pack{sandbox.FetchPack(bc.Ctx)}, nil
 			},
 		},
 		{
@@ -93,6 +94,16 @@ type DefaultSandboxBuilder struct {
 	// NoDiscovery leaves out skillList/skillGet and help, for an agent
 	// with nothing to discover. Optional; false installs them.
 	NoDiscovery bool
+
+	// Gate supplies who can be asked to approve a call, where approvals are
+	// remembered, and any caps (see sandbox.GateConfig). Optional; nil wires
+	// nothing, so a call the policy answers with Approve is refused with its
+	// reason and approvals are remembered for the sandbox's life only.
+	//
+	// It is a function of the BuildContext because the answer is usually
+	// per run: the requester that reaches this run's user, and the session
+	// the grants belong to.
+	Gate func(BuildContext) (sandbox.GateConfig, error)
 }
 
 // Build implements SandboxBuilder. A capability whose Build fails is
@@ -139,6 +150,16 @@ func (b *DefaultSandboxBuilder) Build(ctx context.Context, sess Session, scope S
 	}
 
 	sb := sandbox.New(packs...)
+	// Grants are scoped by session, so an approval given in one session
+	// never covers another.
+	sb.SetSession(sandbox.Session{ID: sess.ID})
+	if b.Gate != nil {
+		gate, err := b.Gate(bc)
+		if err != nil {
+			return nil, nil, fmt.Errorf("gate: %w", err)
+		}
+		sb.SetGate(gate)
+	}
 	sb.SetCorePrompt(b.CorePrompt)
 	sb.SetOnEvent(onEvent)
 	sb.SetMaxLogBytes(b.MaxLogBytes)

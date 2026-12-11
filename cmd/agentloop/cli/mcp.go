@@ -88,7 +88,7 @@ func (o *options) resolveMCP() error {
 // for every sandbox: a stdio server is a child process, and spawning one
 // per run would make the model wait on process start each turn and leave
 // the state of a stateful server behind.
-func mcpCapabilities(ctx context.Context, o *options, requester sandbox.InputRequester) ([]agentloop.Capability, []io.Closer, error) {
+func mcpCapabilities(ctx context.Context, o *options) ([]agentloop.Capability, []io.Closer, error) {
 	var caps []agentloop.Capability
 	var closers []io.Closer
 	for _, spec := range o.mcpSpecs {
@@ -104,7 +104,7 @@ func mcpCapabilities(ctx context.Context, o *options, requester sandbox.InputReq
 			Name:        "mcp/" + spec.Name,
 			Description: "tools of the " + spec.Name + " MCP server",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-				pack, err := ext.MCPPack(bc.Ctx, spec.Name, sess, ext.MCPConfig{Approver: requester})
+				pack, err := ext.MCPPack(bc.Ctx, spec.Name, sess, ext.MCPConfig{})
 				if err != nil {
 					return nil, err
 				}

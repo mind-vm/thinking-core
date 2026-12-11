@@ -4,15 +4,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/dop251/goja"
 )
 
 // effectPack emits a file write when its write() is called, as the
 // workspace pack does.
 func effectPack() Pack {
-	return Pack{Name: "effect", Register: func(rt *goja.Runtime, sb *Sandbox) {
-		_ = rt.Set("write", func() { sb.Emit(Event{Kind: EventFileWrite, Summary: "writeFile: a.go"}) })
+	return Pack{Name: "effect", Install: func(sb *Sandbox) {
+		_ = sb.Runtime().Set("write", func() { sb.Emit(Event{Kind: EventFileWrite, Summary: "writeFile: a.go"}) })
 	}}
 }
 

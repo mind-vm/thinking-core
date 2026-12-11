@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/dop251/goja"
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -126,8 +125,6 @@ func OpenAPIPack(spec *openapi3.T, cfg OpenAPIConfig) (sandbox.Pack, error) {
 		Description: description,
 		Prompt:      shortIntro(specTitle(spec), name, len(ops)),
 		HelpEntries: map[string]string{name: docs},
-		Register: func(_ *goja.Runtime, sb *sandbox.Sandbox) {
-			sb.AddSkillCode(name, moduleJS)
-		},
+		Install:     func(sb *sandbox.Sandbox) { sb.AddSkillCode(name, moduleJS) },
 	}, nil
 }

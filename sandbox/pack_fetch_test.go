@@ -30,15 +30,16 @@ func (a *askApprover) Request(req InputRequestData) (any, error) {
 // points at it. httptest listens on 127.0.0.1, which DefaultPolicy
 // treats as private — so the default policy is exactly the denial that
 // exercises the approval path.
-func fetchAgainst(t *testing.T, requester InputRequester, policy PolicyChecker, h http.HandlerFunc) (*Sandbox, string) {
+func fetchAgainst(t *testing.T, requester InputRequester, policy Policy, h http.HandlerFunc) (*Sandbox, string) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	s := New(FetchPack(context.Background(), requester))
+	s := New(FetchPack(context.Background()))
 	if policy != nil {
 		s.SetPolicy(policy)
 	}
+	s.SetGate(GateConfig{Approvals: AskForApproval(requester)})
 	return s, srv.URL
 }
 
@@ -108,7 +109,8 @@ func TestUnapprovedHostFailsWithNoRequester(t *testing.T) {
 	if err == nil {
 		t.Fatal("a denied host should fail the call")
 	}
-	if !strings.Contains(err.Error(), "denied") {
+	// The policy's reason reaches the script when nobody can be asked.
+	if !strings.Contains(err.Error(), "private and internal addresses are closed") {
 		t.Errorf("error = %v", err)
 	}
 }
@@ -197,8 +199,9 @@ func TestAnAllowedURLNeverPrompts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(echoHandler))
 	t.Cleanup(srv.Close)
 
-	s := New(FetchPack(context.Background(), approver))
+	s := New(FetchPack(context.Background()))
 	s.SetPolicy(DefaultPolicy{URLAllowPrefixes: []string{srv.URL + "/"}})
+	s.SetGate(GateConfig{Approvals: AskForApproval(approver)})
 
 	turn(t, s, `state.v = (function(args){ return fetch(`+quote(srv.URL+"/x")+`).status; })(state);`)
 	if len(approver.asked) != 0 {
@@ -206,19 +209,8 @@ func TestAnAllowedURLNeverPrompts(t *testing.T) {
 	}
 }
 
-func TestFetchWhitelistReportsThePolicyAllowlist(t *testing.T) {
-	s := New(FetchPack(context.Background(), nil))
-	s.SetPolicy(DefaultPolicy{URLAllowPrefixes: []string{"https://a.example/", "https://b.example/"}})
-
-	_, ret := turn(t, s, `state.v = (function(args){ return fetchWhitelist(); })(state);`)
-	got := string(ret)
-	if !strings.Contains(got, "a.example") || !strings.Contains(got, "b.example") {
-		t.Errorf("fetchWhitelist() = %s", got)
-	}
-}
-
 func TestHtmlToMarkdown(t *testing.T) {
-	s := New(FetchPack(context.Background(), nil))
+	s := New(FetchPack(context.Background()))
 	_, ret := turn(t, s, `state.v = (function(args){
 		return htmlToMarkdown("<h1>Title</h1><p>Some <a href='https://example.com'>link</a>.</p>");
 	})(state);`)
@@ -284,7 +276,7 @@ func TestEgressHeadersReachTheWireAndOverrideTheScript(t *testing.T) {
 		}
 		return nil
 	})
-	s := New(FetchPack(ctx, nil))
+	s := New(FetchPack(ctx))
 	s.SetPolicy(AllowAll)
 
 	_, ret := turn(t, s, `state.v = (function(args){
@@ -321,7 +313,7 @@ func TestSameOriginIsExact(t *testing.T) {
 func TestHttpModuleSendsEachVerb(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(echoHandler))
 	t.Cleanup(srv.Close)
-	s := New(RequirePack(context.Background()), FetchPack(context.Background(), nil), HttpModulePack())
+	s := New(RequirePack(), FetchPack(context.Background()), HttpModulePack())
 	s.SetPolicy(AllowAll)
 
 	_, ret := turn(t, s, `state.v = (function(args){

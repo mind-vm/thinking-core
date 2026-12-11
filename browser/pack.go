@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -21,15 +19,16 @@ const maxSleep = 30 * time.Second
 // has finished the step, so a script reads as a straight sequence of
 // page actions.
 //
-// Every call is policy-gated under tool name "browser", with the
-// primitive's name in args["action"] and, for goto, the target in
-// args["url"] — sandbox.DefaultPolicy runs browser URLs through the
-// same rules it applies to fetch, so an agent cannot reach a private
-// address by opening it in a tab instead. Note that this gates
-// navigation, not the page: a page the agent has been allowed to open
-// can redirect itself, and browser.eval() can set location. Treat the
-// allowlist as a statement about where the agent may steer, not as a
-// network boundary.
+// Every primitive is a gated function named "browser.<primitive>". goto is
+// External with the URL as its target — sandbox.DefaultPolicy runs it
+// through the same rules it applies to fetch, so an agent cannot reach a
+// private address by opening it in a tab instead. Acting on the open page
+// (click, type, eval, scroll and the mark variants) is External without a
+// target, reading it is Read, and waiting or asking a vision model is
+// Compute. Note that this gates navigation, not the page: a page the agent
+// has been allowed to open can redirect itself, and browser.eval() can set
+// location. Treat the allowlist as a statement about where the agent may
+// steer, not as a network boundary.
 //
 // vision may be nil, in which case ask() and askMarks() are neither
 // registered nor advertised; mark() works either way. ctx is the
@@ -43,293 +42,264 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 	marksValid := false
 	hasVision := vision != nil
 
-	return sandbox.Pack{
-		Name:        "browser",
-		Description: "Drive a real browser — browser.goto/click/type/text, plus numbered Set-of-Marks navigation",
-		Prompt:      buildPrompt(hasVision),
-		HelpEntries: buildHelp(hasVision),
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			fail := func(name string, err error) {
-				sb.Emit(sandbox.Event{
-					Kind:    sandbox.EventError,
-					Summary: "browser." + name + " failed",
-					Detail:  err.Error(),
-				})
-				panic(rt.NewGoError(fmt.Errorf("browser.%s: %w", name, err)))
-			}
+	var sb *sandbox.Sandbox
+	fail := func(name string, err error) error {
+		sb.Emit(sandbox.Event{
+			Kind:    sandbox.EventError,
+			Summary: "browser." + name + " failed",
+			Detail:  err.Error(),
+		})
+		return fmt.Errorf("browser.%s: %w", name, err)
+	}
 
-			// gate runs the driver-presence check and the policy check
-			// every primitive shares. args carries the call's
-			// user-visible inputs; "action" is added here so a policy
-			// can discriminate between navigating and reading.
-			gate := func(name string, args map[string]any) {
-				if d == nil {
-					panic(rt.NewGoError(fmt.Errorf("browser.%s: no browser driver configured", name)))
-				}
-				if args == nil {
-					args = make(map[string]any, 1)
-				}
-				args["action"] = name
-				sb.CheckPolicyOrPanic(rt, ctx, "browser", args)
-			}
+	act := func(summary string) {
+		sb.Emit(sandbox.Event{Kind: sandbox.EventBrowser, Summary: summary})
+	}
 
-			str := func(call goja.FunctionCall, i int, arg, name string) string {
-				v := call.Argument(i)
-				if goja.IsUndefined(v) || goja.IsNull(v) || v.String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("browser.%s: %s is required", name, arg)))
-				}
-				return v.String()
-			}
+	// evalVoid runs expr in the page and discards the result.
+	evalVoid := func(name, expr string) error {
+		if err := d.Eval(ctx, expr, nil); err != nil {
+			return fail(name, err)
+		}
+		return nil
+	}
 
-			num := func(call goja.FunctionCall, i int, arg, name string) int {
-				v := call.Argument(i)
-				if goja.IsUndefined(v) || goja.IsNull(v) {
-					panic(rt.NewGoError(fmt.Errorf("browser.%s: %s is required", name, arg)))
-				}
-				return int(v.ToInteger())
-			}
+	// requireMarks refuses to act on ids the page can no longer
+	// resolve, with the fix in the message — the model recovers
+	// by re-marking rather than by guessing.
+	requireMarks := func(name string) error {
+		if !marksValid {
+			return fmt.Errorf(
+				"browser.%s: no valid marks — call browser.mark() first (ids are renumbered by every mark() and dropped by goto())", name)
+		}
+		return nil
+	}
 
-			optNum := func(call goja.FunctionCall, i int) int {
-				v := call.Argument(i)
-				if goja.IsUndefined(v) || goja.IsNull(v) {
-					return 0
-				}
-				return int(v.ToInteger())
+	// need is the check every primitive shares, made before the policy so
+	// that nobody is asked to approve a call with nothing to run on.
+	need := func(name string, required ...argSpec) func(sandbox.Call) error {
+		return func(c sandbox.Call) error {
+			if d == nil {
+				return fmt.Errorf("browser.%s: no browser driver configured", name)
 			}
-
-			// requireMarks refuses to act on ids the page can no longer
-			// resolve, with the fix in the message — the model recovers
-			// by re-marking rather than by guessing.
-			requireMarks := func(name string) {
-				if !marksValid {
-					panic(rt.NewGoError(fmt.Errorf(
-						"browser.%s: no valid marks — call browser.mark() first (ids are renumbered by every mark() and dropped by goto())", name)))
+			for _, r := range required {
+				v := c.Arg(r.index)
+				if v == nil || (!r.number && c.String(r.index) == "") {
+					return fmt.Errorf("browser.%s: %s is required", name, r.name)
 				}
 			}
+			return nil
+		}
+	}
+	spec := func(name string, class sandbox.Class, validate func(sandbox.Call) error, h func(sandbox.Call) (any, error)) sandbox.FuncSpec {
+		return sandbox.FuncSpec{Name: "browser." + name, Class: class, Validate: validate, Handler: h}
+	}
+	selector := argSpec{index: 0, name: "selector"}
+	optNum := func(c sandbox.Call, i int) int { return c.Int(i, 0) }
 
-			act := func(summary string) {
-				sb.Emit(sandbox.Event{Kind: sandbox.EventBrowser, Summary: summary})
-			}
-
-			// evalVoid runs expr in the page and discards the result.
-			evalVoid := func(name, expr string) {
-				if err := d.Eval(ctx, expr, nil); err != nil {
-					fail(name, err)
-				}
-			}
-
-			obj := rt.NewObject()
-			set := func(name string, fn func(goja.FunctionCall) goja.Value) {
-				_ = obj.Set(name, fn)
-			}
-
-			set("goto", func(call goja.FunctionCall) goja.Value {
-				url := str(call, 0, "url", "goto")
-				gate("goto", map[string]any{"url": url})
+	funcs := []sandbox.FuncSpec{
+		func() sandbox.FuncSpec {
+			sp := spec("goto", sandbox.External, need("goto", argSpec{index: 0, name: "url"}), func(c sandbox.Call) (any, error) {
+				url := c.String(0)
 				act("goto " + url)
 				if err := d.Navigate(ctx, url); err != nil {
-					fail("goto", err)
+					return nil, fail("goto", err)
 				}
 				marksValid = false
-				return goja.Undefined()
+				return nil, nil
 			})
-
-			set("click", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "click")
-				gate("click", map[string]any{"selector": sel})
-				act("click " + sel)
-				if err := d.Click(ctx, sel); err != nil {
-					fail("click", err)
+			sp.Targets = func(args []any) []string {
+				if len(args) > 0 {
+					if u, ok := args[0].(string); ok && u != "" {
+						return []string{u}
+					}
 				}
-				return goja.Undefined()
-			})
-
-			set("type", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "type")
-				text := call.Argument(1).String()
-				gate("type", map[string]any{"selector": sel})
-				// The typed text stays out of the event: this is the
-				// primitive that fills password and token fields.
-				act(fmt.Sprintf("type %d chars into %s", len(text), sel))
-				if err := d.SendKeys(ctx, sel, text); err != nil {
-					fail("type", err)
-				}
-				return goja.Undefined()
-			})
-
-			set("waitVisible", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "waitVisible")
-				gate("waitVisible", map[string]any{"selector": sel})
-				if err := d.WaitVisible(ctx, sel); err != nil {
-					fail("waitVisible", err)
-				}
-				return goja.Undefined()
-			})
-
-			set("waitReady", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "waitReady")
-				gate("waitReady", map[string]any{"selector": sel})
-				if err := d.WaitReady(ctx, sel); err != nil {
-					fail("waitReady", err)
-				}
-				return goja.Undefined()
-			})
-
-			set("text", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "text")
-				gate("text", map[string]any{"selector": sel})
-				out, err := d.Text(ctx, sel)
-				if err != nil {
-					fail("text", err)
-				}
-				return rt.ToValue(out)
-			})
-
-			set("value", func(call goja.FunctionCall) goja.Value {
-				sel := str(call, 0, "selector", "value")
-				gate("value", map[string]any{"selector": sel})
-				out, err := d.Value(ctx, sel)
-				if err != nil {
-					fail("value", err)
-				}
-				return rt.ToValue(out)
-			})
-
-			set("eval", func(call goja.FunctionCall) goja.Value {
-				expr := str(call, 0, "expression", "eval")
-				gate("eval", map[string]any{"expression": expr})
-				var out any
-				if err := d.Eval(ctx, expr, &out); err != nil {
-					fail("eval", err)
-				}
-				return rt.ToValue(out)
-			})
-
-			set("scroll", func(call goja.FunctionCall) goja.Value {
-				dx, dy := optNum(call, 0), optNum(call, 1)
-				gate("scroll", map[string]any{"dx": dx, "dy": dy})
-				evalVoid("scroll", fmt.Sprintf("window.scrollBy(%d,%d)", dx, dy))
-				return goja.Undefined()
-			})
-
-			set("sleep", func(call goja.FunctionCall) goja.Value {
-				ms := num(call, 0, "ms", "sleep")
-				if ms <= 0 {
-					return goja.Undefined()
-				}
-				wait := time.Duration(ms) * time.Millisecond
-				if wait > maxSleep {
-					wait = maxSleep
-				}
-				timer := time.NewTimer(wait)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					panic(rt.NewGoError(fmt.Errorf("browser.sleep: %w", ctx.Err())))
-				}
-				return goja.Undefined()
-			})
-
-			set("mark", func(call goja.FunctionCall) goja.Value {
-				gate("mark", nil)
-				var marks []Mark
-				if err := d.Eval(ctx, somJS+";__som.install()", &marks); err != nil {
-					fail("mark", err)
-				}
-				marksValid = true
-				act(fmt.Sprintf("mark: %d interactive elements", len(marks)))
-				return rt.ToValue(marksToJS(marks))
-			})
-
-			set("unmark", func(call goja.FunctionCall) goja.Value {
-				gate("unmark", nil)
-				evalVoid("unmark", somJS+";__som.uninstall()")
-				return goja.Undefined()
-			})
-
-			set("clickMark", func(call goja.FunctionCall) goja.Value {
-				id := num(call, 0, "id", "clickMark")
-				gate("clickMark", map[string]any{"id": id})
-				requireMarks("clickMark")
-				act(fmt.Sprintf("clickMark %d", id))
-				evalVoid("clickMark", fmt.Sprintf("%s;__som.click(%d)", somJS, id))
-				return goja.Undefined()
-			})
-
-			set("typeMark", func(call goja.FunctionCall) goja.Value {
-				id := num(call, 0, "id", "typeMark")
-				text := call.Argument(1).String()
-				gate("typeMark", map[string]any{"id": id})
-				requireMarks("typeMark")
-				act(fmt.Sprintf("typeMark %d, %d chars", id, len(text)))
-				// Focus through the mark map, then type through the
-				// driver: keystrokes have to reach the page as real key
-				// events, not as a value assignment a framework ignores.
-				evalVoid("typeMark", fmt.Sprintf("%s;__som.focus(%d)", somJS, id))
-				if err := d.KeyEvent(ctx, text); err != nil {
-					fail("typeMark", err)
-				}
-				return goja.Undefined()
-			})
-
-			if !hasVision {
-				_ = rt.Set("browser", obj)
-				return
+				return nil
 			}
+			return sp
+		}(),
+		spec("click", sandbox.External, need("click", selector), func(c sandbox.Call) (any, error) {
+			sel := c.String(0)
+			act("click " + sel)
+			if err := d.Click(ctx, sel); err != nil {
+				return nil, fail("click", err)
+			}
+			return nil, nil
+		}),
+		spec("type", sandbox.External, need("type", selector), func(c sandbox.Call) (any, error) {
+			sel, text := c.String(0), c.String(1)
+			// The typed text stays out of the event: this is the
+			// primitive that fills password and token fields.
+			act(fmt.Sprintf("type %d chars into %s", len(text), sel))
+			if err := d.SendKeys(ctx, sel, text); err != nil {
+				return nil, fail("type", err)
+			}
+			return nil, nil
+		}),
+		spec("waitVisible", sandbox.Read, need("waitVisible", selector), func(c sandbox.Call) (any, error) {
+			if err := d.WaitVisible(ctx, c.String(0)); err != nil {
+				return nil, fail("waitVisible", err)
+			}
+			return nil, nil
+		}),
+		spec("waitReady", sandbox.Read, need("waitReady", selector), func(c sandbox.Call) (any, error) {
+			if err := d.WaitReady(ctx, c.String(0)); err != nil {
+				return nil, fail("waitReady", err)
+			}
+			return nil, nil
+		}),
+		spec("text", sandbox.Read, need("text", selector), func(c sandbox.Call) (any, error) {
+			out, err := d.Text(ctx, c.String(0))
+			if err != nil {
+				return nil, fail("text", err)
+			}
+			return out, nil
+		}),
+		spec("value", sandbox.Read, need("value", selector), func(c sandbox.Call) (any, error) {
+			out, err := d.Value(ctx, c.String(0))
+			if err != nil {
+				return nil, fail("value", err)
+			}
+			return out, nil
+		}),
+		spec("eval", sandbox.External, need("eval", argSpec{index: 0, name: "expression"}), func(c sandbox.Call) (any, error) {
+			var out any
+			if err := d.Eval(ctx, c.String(0), &out); err != nil {
+				return nil, fail("eval", err)
+			}
+			return out, nil
+		}),
+		spec("scroll", sandbox.External, need("scroll"), func(c sandbox.Call) (any, error) {
+			dx, dy := optNum(c, 0), optNum(c, 1)
+			return nil, evalVoid("scroll", fmt.Sprintf("window.scrollBy(%d,%d)", dx, dy))
+		}),
+		spec("sleep", sandbox.Compute, func(c sandbox.Call) error {
+			if c.Arg(0) == nil {
+				return fmt.Errorf("browser.sleep: ms is required")
+			}
+			return nil
+		}, func(c sandbox.Call) (any, error) {
+			ms := c.Int(0, 0)
+			if ms <= 0 {
+				return nil, nil
+			}
+			wait := time.Duration(ms) * time.Millisecond
+			if wait > maxSleep {
+				wait = maxSleep
+			}
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				return nil, fmt.Errorf("browser.sleep: %w", ctx.Err())
+			}
+			return nil, nil
+		}),
+		spec("mark", sandbox.Read, need("mark"), func(c sandbox.Call) (any, error) {
+			var marks []Mark
+			if err := d.Eval(ctx, somJS+";__som.install()", &marks); err != nil {
+				return nil, fail("mark", err)
+			}
+			marksValid = true
+			act(fmt.Sprintf("mark: %d interactive elements", len(marks)))
+			return marksToJS(marks), nil
+		}),
+		spec("unmark", sandbox.Read, need("unmark"), func(c sandbox.Call) (any, error) {
+			return nil, evalVoid("unmark", somJS+";__som.uninstall()")
+		}),
+		spec("clickMark", sandbox.External, need("clickMark", argSpec{index: 0, name: "id", number: true}), func(c sandbox.Call) (any, error) {
+			id := c.Int(0, 0)
+			if err := requireMarks("clickMark"); err != nil {
+				return nil, err
+			}
+			act(fmt.Sprintf("clickMark %d", id))
+			return nil, evalVoid("clickMark", fmt.Sprintf("%s;__som.click(%d)", somJS, id))
+		}),
+		spec("typeMark", sandbox.External, need("typeMark", argSpec{index: 0, name: "id", number: true}), func(c sandbox.Call) (any, error) {
+			id, text := c.Int(0, 0), c.String(1)
+			if err := requireMarks("typeMark"); err != nil {
+				return nil, err
+			}
+			act(fmt.Sprintf("typeMark %d, %d chars", id, len(text)))
+			// Focus through the mark map, then type through the
+			// driver: keystrokes have to reach the page as real key
+			// events, not as a value assignment a framework ignores.
+			if err := evalVoid("typeMark", fmt.Sprintf("%s;__som.focus(%d)", somJS, id)); err != nil {
+				return nil, err
+			}
+			if err := d.KeyEvent(ctx, text); err != nil {
+				return nil, fail("typeMark", err)
+			}
+			return nil, nil
+		}),
+	}
 
-			ask := func(name, question string) goja.Value {
+	if hasVision {
+		funcs = append(funcs,
+			spec("ask", sandbox.Compute, need("ask", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
+				question := c.String(0)
 				shot, err := d.Screenshot(ctx)
 				if err != nil {
-					fail(name, err)
+					return nil, fail("ask", err)
 				}
 				answer, err := vision(ctx, shot, question)
 				if err != nil {
-					fail(name, err)
+					return nil, fail("ask", err)
 				}
 				sb.Emit(sandbox.Event{
 					Kind:    sandbox.EventBrowser,
-					Summary: "browser." + name + ": " + question,
+					Summary: "browser.ask: " + question,
 					Result:  answer,
 				})
-				return rt.ToValue(answer)
-			}
-
-			set("ask", func(call goja.FunctionCall) goja.Value {
-				question := str(call, 0, "question", "ask")
-				gate("ask", map[string]any{"question": question})
-				return ask("ask", question)
-			})
-
-			set("askMarks", func(call goja.FunctionCall) goja.Value {
-				question := str(call, 0, "question", "askMarks")
-				gate("askMarks", map[string]any{"question": question})
+				return answer, nil
+			}),
+			spec("askMarks", sandbox.Compute, need("askMarks", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
+				question := c.String(0)
 				// Mark, capture, then strip the boxes before asking: the
 				// model sees the marked page, the user's next frame is
 				// clean, and the ids in the answer stay resolvable
 				// because uninstall() keeps the element map.
-				evalVoid("askMarks", somJS+";__som.install()")
+				if err := evalVoid("askMarks", somJS+";__som.install()"); err != nil {
+					return nil, err
+				}
 				marksValid = true
 				shot, err := d.Screenshot(ctx)
 				if err != nil {
-					fail("askMarks", err)
+					return nil, fail("askMarks", err)
 				}
-				evalVoid("askMarks", somJS+";__som.uninstall()")
+				if err := evalVoid("askMarks", somJS+";__som.uninstall()"); err != nil {
+					return nil, err
+				}
 				answer, err := vision(ctx, shot, question)
 				if err != nil {
-					fail("askMarks", err)
+					return nil, fail("askMarks", err)
 				}
 				sb.Emit(sandbox.Event{
 					Kind:    sandbox.EventBrowser,
 					Summary: "browser.askMarks: " + question,
 					Result:  answer,
 				})
-				return rt.ToValue(answer)
-			})
-
-			_ = rt.Set("browser", obj)
-		},
+				return answer, nil
+			}),
+		)
 	}
+
+	return sandbox.Pack{
+		Name:        "browser",
+		Description: "Drive a real browser — browser.goto/click/type/text, plus numbered Set-of-Marks navigation",
+		Prompt:      buildPrompt(hasVision),
+		HelpEntries: buildHelp(hasVision),
+		Funcs:       funcs,
+		Install:     func(s *sandbox.Sandbox) { sb = s },
+	}
+}
+
+// argSpec is a required argument of a browser primitive.
+type argSpec struct {
+	index  int
+	name   string
+	number bool // a number counts as present even when it is 0
 }
 
 // marksToJS converts marks to plain maps so the sandbox runtime sees

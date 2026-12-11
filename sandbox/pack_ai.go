@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/llm"
 )
 
@@ -44,9 +42,8 @@ exports.aiJSON = function(prompt, schema) { return _ai_json(prompt, schema); };
 //     in the prompt rather than passing it to a native JSON-mode API
 //     (llm.Client doesn't yet expose JSON mode).
 //
-// Both functions emit EventAI for the trace and gate through the
-// installed PolicyChecker (under tool name "ai") so quota / tier
-// limits can block them.
+// Both functions emit EventAI for the trace and are Compute calls, so a
+// Policy can block them (a quota, a tier) by name.
 //
 // The pack also wires require('ai') as a module — a script can stick
 // to either style.
@@ -72,66 +69,63 @@ declare function aiJSON(prompt: string, schema?: unknown): any;`,
   schema is inlined into the prompt as a guideline; the pack strips fences and JSON.parses.
   Example: var cities = aiJSON("List 10 German cities", { type: "array", items: { type: "string" } });`,
 		},
-		Register: func(rt *goja.Runtime, sb *Sandbox) {
-			aiText := func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || call.Argument(0).String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("ai: prompt is required")))
-				}
-				prompt := call.Argument(0).String()
-				var system string
-				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
-					system = call.Argument(1).String()
-				}
-
-				sb.CheckPolicyOrPanic(rt, ctx, "ai", map[string]any{"prompt": prompt})
-				text, err := callAI(ctx, sb, client, model, prompt, system)
-				if err != nil {
-					panic(rt.NewGoError(err))
-				}
-				return rt.ToValue(stripCodeFences(text))
-			}
-
-			aiJSON := func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || call.Argument(0).String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("aiJSON: prompt is required")))
-				}
-				prompt := call.Argument(0).String()
-				var schemaPrompt string
-				if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) && !goja.IsNull(call.Argument(1)) {
-					schemaBytes, err := json.Marshal(call.Argument(1).Export())
-					if err != nil {
-						panic(rt.NewGoError(fmt.Errorf("aiJSON: schema: %w", err)))
+		Funcs: []FuncSpec{
+			{
+				Name:    "ai",
+				Aliases: []string{"_ai_text"}, // behind require('ai')
+				Class:   Compute,
+				Validate: func(c Call) error {
+					if c.String(0) == "" {
+						return fmt.Errorf("ai: prompt is required")
 					}
-					schemaPrompt = "\n\nRespond with JSON matching this schema:\n" + string(schemaBytes)
-				} else {
-					schemaPrompt = "\n\nRespond with a JSON value."
-				}
+					return nil
+				},
+				Handler: func(c Call) (any, error) {
+					text, err := callAI(ctx, c.Sandbox(), client, model, c.String(0), c.String(1))
+					if err != nil {
+						return nil, err
+					}
+					return stripCodeFences(text), nil
+				},
+			},
+			{
+				Name:    "aiJSON",
+				Aliases: []string{"_ai_json"},
+				Class:   Compute,
+				Validate: func(c Call) error {
+					if c.String(0) == "" {
+						return fmt.Errorf("aiJSON: prompt is required")
+					}
+					return nil
+				},
+				Handler: func(c Call) (any, error) {
+					sb := c.Sandbox()
+					schemaPrompt := "\n\nRespond with a JSON value."
+					if schema := c.arg(1); schema != nil {
+						schemaBytes, err := json.Marshal(schema)
+						if err != nil {
+							return nil, fmt.Errorf("aiJSON: schema: %w", err)
+						}
+						schemaPrompt = "\n\nRespond with JSON matching this schema:\n" + string(schemaBytes)
+					}
 
-				sb.CheckPolicyOrPanic(rt, ctx, "ai", map[string]any{"prompt": prompt})
-				text, err := callAI(ctx, sb, client, model, prompt+schemaPrompt, "Respond with raw JSON only; no prose, no code fences.")
-				if err != nil {
-					panic(rt.NewGoError(err))
-				}
-				stripped := stripCodeFences(text)
-				var parsed any
-				if err := json.Unmarshal([]byte(stripped), &parsed); err != nil {
-					sb.Emit(Event{Kind: EventError, Summary: "aiJSON: parse failure", Detail: truncate(stripped, 200)})
-					panic(rt.NewGoError(fmt.Errorf("aiJSON: response was not valid JSON: %w (raw: %q)", err, truncate(stripped, 200))))
-				}
-				return rt.ToValue(parsed)
-			}
-
-			// Bare globals — the primary surface advertised by the
-			// system prompt.
-			_ = rt.Set("ai", aiText)
-			_ = rt.Set("aiJSON", aiJSON)
-
-			// require('ai') alias — convenience for skills that want
-			// an explicit module-style import.
-			_ = rt.Set("_ai_text", aiText)
-			_ = rt.Set("_ai_json", aiJSON)
-			sb.AddSkillCode("ai", aiModuleJS)
+					text, err := callAI(ctx, sb, client, model, c.String(0)+schemaPrompt, "Respond with raw JSON only; no prose, no code fences.")
+					if err != nil {
+						return nil, err
+					}
+					stripped := stripCodeFences(text)
+					var parsed any
+					if err := json.Unmarshal([]byte(stripped), &parsed); err != nil {
+						sb.Emit(Event{Kind: EventError, Summary: "aiJSON: parse failure", Detail: truncate(stripped, 200)})
+						return nil, fmt.Errorf("aiJSON: response was not valid JSON: %w (raw: %q)", err, truncate(stripped, 200))
+					}
+					return parsed, nil
+				},
+			},
 		},
+		// require('ai') is a module over the same two functions, for a
+		// script that prefers an explicit import.
+		Install: func(sb *Sandbox) { sb.AddSkillCode("ai", aiModuleJS) },
 	}
 }
 

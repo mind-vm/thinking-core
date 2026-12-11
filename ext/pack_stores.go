@@ -3,8 +3,6 @@ package ext
 import (
 	"fmt"
 
-	"github.com/dop251/goja"
-
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -46,40 +44,46 @@ declare const stores: {
 stores.read(id) — Return the full text of one document.
   Example: var docs = stores.list(); var text = stores.read(docs[0].id);`,
 		},
-		Register: func(rt *goja.Runtime, sb *sandbox.Sandbox) {
-			listFn := func(goja.FunctionCall) goja.Value {
-				if backend == nil {
-					panic(rt.NewGoError(fmt.Errorf("stores.list: no stores backend configured")))
-				}
-				docs, err := backend.List()
-				if err != nil {
-					panic(rt.NewGoError(fmt.Errorf("stores.list: %w", err)))
-				}
-				out := make([]map[string]any, 0, len(docs))
-				for _, d := range docs {
-					out = append(out, map[string]any{"id": d.ID, "title": d.Title, "chunkCount": d.ChunkCount})
-				}
-				return rt.ToValue(out)
-			}
-			readFn := func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || call.Argument(0).String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("stores.read: documentId is required")))
-				}
-				if backend == nil {
-					panic(rt.NewGoError(fmt.Errorf("stores.read: no stores backend configured")))
-				}
-				id := call.Argument(0).String()
-				text, err := backend.Read(id)
-				if err != nil {
-					panic(rt.NewGoError(fmt.Errorf("stores.read(%q): %w", id, err)))
-				}
-				return rt.ToValue(text)
-			}
-
-			obj := rt.NewObject()
-			_ = obj.Set("list", listFn)
-			_ = obj.Set("read", readFn)
-			_ = rt.Set("stores", obj)
+		Funcs: []sandbox.FuncSpec{
+			{
+				Name:  "stores.list",
+				Class: sandbox.Read,
+				Handler: func(sandbox.Call) (any, error) {
+					if backend == nil {
+						return nil, fmt.Errorf("stores.list: no stores backend configured")
+					}
+					docs, err := backend.List()
+					if err != nil {
+						return nil, fmt.Errorf("stores.list: %w", err)
+					}
+					out := make([]map[string]any, 0, len(docs))
+					for _, d := range docs {
+						out = append(out, map[string]any{"id": d.ID, "title": d.Title, "chunkCount": d.ChunkCount})
+					}
+					return out, nil
+				},
+			},
+			{
+				Name:  "stores.read",
+				Class: sandbox.Read,
+				Validate: func(c sandbox.Call) error {
+					if c.String(0) == "" {
+						return fmt.Errorf("stores.read: documentId is required")
+					}
+					return nil
+				},
+				Handler: func(c sandbox.Call) (any, error) {
+					if backend == nil {
+						return nil, fmt.Errorf("stores.read: no stores backend configured")
+					}
+					id := c.String(0)
+					text, err := backend.Read(id)
+					if err != nil {
+						return nil, fmt.Errorf("stores.read(%q): %w", id, err)
+					}
+					return text, nil
+				},
+			},
 		},
 	}
 }

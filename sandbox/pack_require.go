@@ -1,26 +1,15 @@
 package sandbox
 
-import (
-	"context"
-	"fmt"
-
-	"github.com/dop251/goja"
-)
+import "fmt"
 
 // RequirePack registers the require(name) primitive for CommonJS-
 // style module loading inside the sandbox. Modules become loadable
 // once a Pack calls Sandbox.AddSkillCode(name, body).
 //
-// Each require(name) runs a PolicyChecker.Check with toolName=name
-// so an application can gate individual modules without touching sandbox
-// internals. Cached results are returned without re-checking: the
-// policy decision on the initial load is the load decision for the
-// rest of the session.
-//
-// The ctx parameter is the per-session context the require() call
-// shares with PolicyChecker — the loop's context, threaded through so
-// a policy check can honour the run's cancellation.
-func RequirePack(ctx context.Context) Pack {
+// Each require(name) is a gated call with the module name as its target, so
+// an application can gate individual modules by name without touching
+// sandbox internals.
+func RequirePack() Pack {
 	return Pack{
 		Name:        "require",
 		Description: "CommonJS module loading",
@@ -34,24 +23,34 @@ declare function require(name: string): any;`,
     var utils = require("string-utils")
     var result = utils.capitalize("hello")`,
 		},
-		Register: func(rt *goja.Runtime, s *Sandbox) {
-			_ = rt.Set("require", func(call goja.FunctionCall) goja.Value {
-				if len(call.Arguments) == 0 || call.Argument(0).String() == "" {
-					panic(rt.NewGoError(fmt.Errorf("require: module name is required")))
+		Funcs: []FuncSpec{{
+			Name:  "require",
+			Class: Compute,
+			// The module name is a target so a policy can lock down
+			// individual skills without parsing Args.
+			Targets: func(args []any) []string {
+				if len(args) > 0 {
+					if name, ok := args[0].(string); ok {
+						return []string{name}
+					}
 				}
-				name := call.Argument(0).String()
+				return nil
+			},
+			Validate: func(c Call) error {
+				if c.String(0) == "" {
+					return fmt.Errorf("require: module name is required")
+				}
+				return nil
+			},
+			Handler: func(c Call) (any, error) {
+				s, rt, name := c.Sandbox(), c.Runtime(), c.String(0)
 
 				if cached, ok := s.RequireCacheGet(name); ok {
-					return cached
+					return cached, nil
 				}
-
-				// Gate by the module name itself so an application can lock
-				// down individual skills via policy.
-				s.CheckPolicyOrPanic(rt, ctx, name, nil)
-
 				code, ok := s.SkillCode(name)
 				if !ok {
-					panic(rt.NewGoError(fmt.Errorf("require: module %q not found", name)))
+					return nil, fmt.Errorf("require: module %q not found", name)
 				}
 
 				// Wrap as CommonJS. The IIFE captures module.exports
@@ -64,11 +63,11 @@ declare function require(name: string): any;`,
 				)
 				val, err := rt.RunString(wrapped)
 				if err != nil {
-					panic(rt.NewGoError(fmt.Errorf("require(%s): %w", name, err)))
+					return nil, fmt.Errorf("require(%s): %w", name, err)
 				}
 				s.RequireCacheSet(name, val)
-				return val
-			})
-		},
+				return val, nil
+			},
+		}},
 	}
 }

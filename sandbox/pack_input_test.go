@@ -34,12 +34,13 @@ func askIn(requester InputRequester) (*Sandbox, *[]Event) {
 
 // kinds lists the events the pack itself emitted. The sandbox brackets
 // every run in script / script_result and reports a thrown turn as an
-// error of its own; those are the executor's, not ask()'s.
+// error of its own, and the gate reports each call; those are the
+// executor's, not ask()'s.
 func kinds(events []Event) []EventKind {
 	out := make([]EventKind, 0, len(events))
 	for _, e := range events {
 		switch e.Kind {
-		case EventScript, EventScriptResult:
+		case EventScript, EventScriptResult, EventCall:
 			continue
 		case EventError:
 			if !strings.HasPrefix(e.Summary, "ask") {
