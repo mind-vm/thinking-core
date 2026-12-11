@@ -108,7 +108,9 @@ func (s *Sandbox) SetReplayCache(c CallCache) {
 // when the call has an identity (Session.Seq > 0): Read and External so a
 // re-run sees the same results, Compute because ai() is not deterministic and
 // emit* must not show twice, Write and Irreversible because they must never
-// run again. A Sensitive call is never stored: its result may be a secret.
+// run again. A Sensitive call's result is never stored, as it may be a secret;
+// a Sensitive Write or Irreversible one leaves a bare marker that it ran, so
+// a re-run answers it with null instead of doing it twice.
 // ask and sleep are not served from here; their answers arrive as
 // Resolutions.
 //
@@ -119,9 +121,23 @@ func ReplayObserver(c CallCache) CallObserver { return replayObserver{c} }
 
 type replayObserver struct{ c CallCache }
 
-func (r replayObserver) skips(c Call) bool { return c.Sensitive || c.Session.Seq <= 0 }
+// skips says the call is not recorded at all. A Sensitive call is skipped
+// unless it must not repeat: its result is never stored, but the fact that it
+// ran is (see marked).
+func (r replayObserver) skips(c Call) bool {
+	return c.Session.Seq <= 0 || (c.Sensitive && !mustNotRepeat(c.Class))
+}
 
 func mustNotRepeat(c Class) bool { return c == Write || c == Irreversible }
+
+// marked is a Sensitive call that cannot be re-run: it leaves a "done"
+// marker, no arguments and no result, because a secret in either would end up
+// in the cache, while a missing marker would run the side effect twice.
+func (c Call) marked() bool { return c.Sensitive && mustNotRepeat(c.Class) }
+
+// sensitiveFailed stands in for the message of a failed Sensitive call: the
+// original may quote the secret, so the re-run learns only that it failed.
+const sensitiveFailed = "this call failed when the script ran before (details withheld: it is sensitive)"
 
 func (c Call) cacheKey() CallKey {
 	return CallKey{Session: c.Session.ID, Seq: c.Session.Seq, Index: c.Index}
@@ -141,7 +157,7 @@ func (r replayObserver) Before(ctx context.Context, c Call) (any, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	if rec.Name != c.Name || rec.ArgsHash != hashArgs(c.Args) {
+	if rec.Name != c.Name || (!c.marked() && rec.ArgsHash != hashArgs(c.Args)) {
 		if mustNotRepeat(c.Class) {
 			was := rec.Name
 			if rec.Name == c.Name {
@@ -170,6 +186,13 @@ func (r replayObserver) Before(ctx context.Context, c Call) (any, bool, error) {
 func (r replayObserver) After(ctx context.Context, c Call, result any, herr error) error {
 	if r.skips(c) {
 		return nil
+	}
+	if c.marked() {
+		rec := CallRecord{Name: c.Name, Result: json.RawMessage("null")}
+		if herr != nil {
+			rec.Err = sensitiveFailed
+		}
+		return r.c.Put(ctx, c.cacheKey(), rec)
 	}
 	if v, ok := result.(goja.Value); ok {
 		result = v.Export()
