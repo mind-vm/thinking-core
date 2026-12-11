@@ -47,7 +47,7 @@ func TestFromRunEvent_KeepsPerCallTokens(t *testing.T) {
 }
 
 func TestSummaryOf(t *testing.T) {
-	res := agentloop.RunResult{RunID: "s1", Steps: 4, DataBytesCarried: 9}
+	res := agentloop.RunResult{SessionID: "s1", Steps: 4, DataBytesCarried: 9}
 	res.Tokens.Prompt, res.Tokens.Completion = 100, 20
 	want := agentrun.Summary{SessionID: "s1", Steps: 4, Tokens: agentrun.Tokens{Prompt: 100, Completion: 20}, DataBytesCarried: 9}
 	if got := agentrun.SummaryOf(res); got != want {

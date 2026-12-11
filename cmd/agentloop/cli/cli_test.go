@@ -377,7 +377,7 @@ func TestJSONRendererEmitsOnePerLine(t *testing.T) {
 	j.event(agentloop.RunEvent{Type: "execute_js", Content: "state.n = 1;"})
 	j.event(agentloop.RunEvent{Type: "response_chunk", Content: "dropped by default"})
 	j.result(agentloop.RunResult{
-		RunID: "s-1", Status: "completed", FinalText: "84", Steps: 2,
+		SessionID: "s-1", Status: "completed", FinalText: "84", Steps: 2,
 		Tokens: agentloop.TokenUsage{Prompt: 10, Completion: 3},
 	})
 

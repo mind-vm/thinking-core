@@ -1,0 +1,203 @@
+package agentloop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"go.opentelemetry.io/otel/codes"
+)
+
+// act runs the script the last step stored and writes what came of it: the
+// result, and a response when the script ended the run.
+//
+// It reads the script and its blocks from the step, never from the model's
+// last reply in memory, so a worker that did not see the reply runs the
+// same thing.
+func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, error) {
+	req := env.req
+	pending := view.pending
+	args := decodeTurnArgs(pending.ToolArgs)
+	jsCode := pending.Content
+	reply := args.Reply
+	if reply == "" {
+		reply = "```javascript\n" + jsCode + "\n```"
+	}
+	var spent CallTokens
+	if args.CallTokens != nil {
+		spent = *args.CallTokens
+	}
+	// The count of turns before this one: the pending script is already in
+	// view.iter, and the budget rules were written against the number
+	// spent before it.
+	iter := view.iter - 1
+
+	start := time.Now()
+	_, jsSpan := l.tracer.Start(env.turnCtx, spanExecuteJS)
+	env.sb.SetBlocks(ExtractDataBlocks(reply))
+	// Set per Run, not per sandbox: a pooled sandbox outlives the Loop that
+	// configured it.
+	env.sb.SetMaxStateBytes(l.cfg.MaxStateBytes)
+	stateIn := env.state
+	logs, ret, execErr := env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+	if execErr != nil && ctx.Err() != nil && errors.Is(execErr, ctx.Err()) {
+		// Cancelled mid-script. That is not a script bug to feed back to the
+		// model, and nothing is written: the stored script stays the next
+		// thing to run, and the caller can tell cancellation from failure.
+		jsSpan.End()
+		return StepResult{Outcome: OutcomeFailed, Status: "error", cut: true}, nil
+	}
+	if execErr != nil {
+		rerr := redactErr(l.cfg.Redactor, execErr)
+		jsSpan.RecordError(rerr)
+		jsSpan.SetStatus(codes.Error, rerr.Error())
+	}
+	jsSpan.End()
+
+	resultContent := logs
+	var result resultArgs
+	if execErr != nil {
+		// A failing turn must NOT destroy the carry — keep the state so the
+		// model can fix its code and retry with what it already built. The
+		// error is sanitized (goja's internal stack noise stripped) and,
+		// where a common failure pattern is recognised, given a concrete
+		// retry hint — both aimed at breaking the "model repeats the same
+		// mistake" attractor rather than reasoning from a raw Go error
+		// string. This does NOT end the turn — the model sees the error and
+		// retries next iteration — so it is recorded on jsSpan above, not
+		// returned as an error here.
+		clean, location, hint := describeScriptError(execErr.Error(), jsCode, 0)
+		resultContent = "Error: " + clean
+		if location != "" {
+			resultContent += "\n" + location
+		}
+		final := l.cfg.FinalError != nil && l.cfg.FinalError(clean)
+		if hint == "" && !final && l.cfg.RetryHint != nil {
+			hint = l.cfg.RetryHint(clean)
+		}
+		if hint == "" && !final {
+			hint = retryHintForError(clean)
+		}
+		if hint != "" && !final {
+			resultContent += "\n\nRETRY HINT: " + hint
+		}
+		if clean == view.lastError && !final {
+			resultContent += "\n\nThis is the same error as your previous script. Change the approach instead of retrying the same code."
+		}
+		// Stored even for a final error: the next result compares against it.
+		result.Error = clean
+		if !final {
+			resultContent += "\n(state is unchanged — fix and retry.)"
+		}
+	} else {
+		env.state = ret // thread full-fidelity state into the next turn
+		// Remarks about what the turn did to state (a Map saved as {}): not
+		// errors, so the script's logs stand and the notice follows.
+		for _, n := range env.sb.TakeNotices() {
+			resultContent += "\n\nNOTICE: " + n
+		}
+	}
+	finalOutput, doneCalled := "", false
+	if l.cfg.UserOutput && execErr == nil {
+		finalOutput, doneCalled = env.sb.TakeDone()
+		if doneCalled && strings.TrimSpace(finalOutput) == "" {
+			doneCalled = false
+			resultContent += "\n\nNOTICE: exit() was called with nothing printed, so the task is still open. print(...) the result for the user, or pass it as exit(\"message\")."
+		}
+	}
+	answerText, answered := env.sb.TakeAnswer()
+	if answered && execErr == nil && strings.TrimSpace(logs) != "" {
+		answered = false
+		resultContent += unreadAnswerNotice
+	}
+	if answered && l.cfg.AnswerCheck != nil {
+		hint, checkErr := l.cfg.AnswerCheck(ctx, AnswerCheckInput{Request: req, Answer: answerText, State: env.state, Logs: logs})
+		limit := l.cfg.MaxAnswerCorrections
+		if limit == 0 {
+			limit = 1
+		}
+		warn := ""
+		switch {
+		case checkErr != nil:
+			// A broken checker must not make every run fail: the answer
+			// stands and the failure is surfaced instead.
+			warn = "answer check failed, answer accepted unchecked: " + redactErr(l.cfg.Redactor, checkErr).Error()
+		case strings.TrimSpace(hint) == "":
+		case (limit > 0 && view.answerCorrections >= limit) || iter+1 >= l.cfg.MaxIterations:
+			// Out of corrections, or no turn left to act on the hint:
+			// accept, but do not drop what the app found.
+			warn = "answer accepted with an unresolved check: " + hint
+		default:
+			result.AnswerCorrected = true
+			answered = false
+			resultContent += answerCorrectionNotice + hint
+		}
+		if warn != "" {
+			warn = l.cfg.Redactor.Apply(warn)
+			env.answerWarnings = append(env.answerWarnings, warn)
+			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warn})
+		}
+	}
+	if l.cfg.BudgetNotice && l.cfg.MaxIterations-iter-1 == 2 {
+		resultContent += "\n\nNOTICE: two replies are left before this task is cut off. If the work is done or nearly done, finish now (" +
+			finishInstruction(l.cfg) + "), saying what is finished and what is not."
+	}
+
+	// The state goes to the store before the result does. A Step that fails
+	// here has written nothing, so its retry runs the script again; the
+	// other order would leave a result whose state never arrived.
+	stateChanged := execErr == nil && len(ret) > 0 && !bytes.Equal(ret, stateIn)
+	if stateChanged {
+		if err := l.persistState(ctx, env, ret); err != nil {
+			return StepResult{Outcome: OutcomeContinue}, err
+		}
+	}
+
+	resultArgsJSON, err := json.Marshal(result)
+	if err != nil {
+		resultArgsJSON = json.RawMessage(`{}`)
+	}
+	if err := l.write(ctx, env, RunStep{
+		StepType:         "execute_js_result",
+		Content:          resultContent,
+		ToolArgs:         resultArgsJSON,
+		DurationMs:       int32(time.Since(start).Milliseconds()),
+		PromptTokens:     spent.Prompt,
+		CompletionTokens: spent.Completion,
+	}); err != nil {
+		return StepResult{Outcome: OutcomeContinue}, err
+	}
+	l.emit(req.OnEvent, RunEvent{Type: "execute_js_result", Content: resultContent, Tokens: &spent})
+
+	if execErr == nil && len(ret) > 0 && string(ret) != "{}" {
+		var parsed any
+		if err := json.Unmarshal(ret, &parsed); err == nil {
+			if m, ok := parsed.(map[string]any); ok {
+				l.emit(req.OnEvent, RunEvent{Type: "data_update", Args: m})
+			}
+		}
+	}
+
+	out := StepResult{Outcome: OutcomeContinue}
+	if execErr == nil {
+		out.State = env.state
+	}
+	switch {
+	case doneCalled:
+		// Checked after the snapshot so state is persisted before the run
+		// returns.
+		r, err := l.respond(ctx, env, finalOutput, nil, spent)
+		r.State = out.State
+		return r, err
+	case answered:
+		// answer() inside the script ends the run with its value as the
+		// final response — the in-script equivalent of the DONE marker.
+		r, err := l.respond(ctx, env, answerText, nil, spent)
+		r.State = out.State
+		return r, err
+	}
+	return out, nil
+}

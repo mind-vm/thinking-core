@@ -34,10 +34,16 @@ type FinalizeSummary struct {
 }
 
 // RunStep is one persisted row in the session's trace. StepType is the
-// discriminator: user, execute_js, execute_js_result, response, error,
-// summary. rehydrateHistory (history.go) only replays user / response /
-// execute_js / execute_js_result back to the LLM — error rows stay in
-// the trace but don't feed back.
+// discriminator: user, execute_js, execute_js_result, correction,
+// response, error, summary. rehydrateHistory (history.go) only replays
+// user / response / execute_js / execute_js_result back to the LLM in a
+// later run — error and correction rows stay in the trace but don't feed
+// back. Within its own run a correction is replayed too (see runlog.go).
+//
+// An execute_js row's Content is the script and its ToolArgs carries the
+// model's whole reply, so that a run resumed elsewhere runs the stored
+// script and shows the model what it wrote. An execute_js_result row's
+// ToolArgs records the facts the loop's counters are read from.
 //
 // A StepTypeSummary row is a compaction checkpoint rather than a turn:
 // its Content is replayed in place of the steps it covers, and its

@@ -18,6 +18,7 @@ const instrumentationName = "github.com/mind-vm/thinking-core/agentloop"
 // agentloop.llm_call and agentloop.execute_js nest under agentloop.turn).
 const (
 	spanRun          = "agentloop.run"
+	spanStep         = "agentloop.step"
 	spanCompact      = "agentloop.compact"
 	spanSandboxBuild = "agentloop.sandbox_build"
 	spanTurn         = "agentloop.turn"

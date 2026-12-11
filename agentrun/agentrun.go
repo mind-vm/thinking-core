@@ -74,7 +74,7 @@ func FromRunEvent(e agentloop.RunEvent) Event {
 // SummaryOf translates a finished run's result into the terminal summary.
 func SummaryOf(res agentloop.RunResult) Summary {
 	return Summary{
-		SessionID: res.RunID, Steps: res.Steps,
+		SessionID: res.SessionID, Steps: res.Steps,
 		Tokens:           Tokens{Prompt: res.Tokens.Prompt, Completion: res.Tokens.Completion},
 		DataBytesCarried: res.DataBytesCarried,
 	}
