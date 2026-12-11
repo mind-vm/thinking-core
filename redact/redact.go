@@ -26,6 +26,7 @@ package redact
 
 import (
 	"bytes"
+	"encoding/json"
 	"sort"
 	"strings"
 )
@@ -40,6 +41,8 @@ type Redactor struct {
 type entry struct {
 	value       []byte
 	placeholder []byte
+	// jsonOnly entries are escaped forms; Apply skips them.
+	jsonOnly bool
 }
 
 // New returns a Redactor that replaces each values[i] with
@@ -65,10 +68,54 @@ func New(values, placeholders []string) *Redactor {
 		}
 		r.entries = append(r.entries, entry{value: []byte(v), placeholder: []byte(placeholders[i])})
 	}
+	r.addJSONForms()
 	sort.SliceStable(r.entries, func(i, j int) bool {
 		return len(r.entries[i].value) > len(r.entries[j].value)
 	})
 	return r
+}
+
+// addJSONForms registers, for every raw entry, the forms the value takes
+// inside a JSON string. The core redacts structured payloads by
+// marshalling and then calling ApplyBytes, and json.Marshal rewrites
+// &, <, > as \u0026 etc. and escapes quotes, backslashes and control
+// characters — so a secret like "a&b" would sit in the JSON as
+// "a\u0026b" and never match its literal bytes. Both the default
+// (HTML-escaping) form and the SetEscapeHTML(false) form are covered
+// because callers use either. The placeholder is escaped the same way
+// so a replacement can never break the surrounding JSON string.
+//
+// Apply (plain text) deliberately does not use these: a log line
+// containing a literal backslash-u sequence is not the secret.
+func (r *Redactor) addJSONForms() {
+	raw := r.entries
+	seen := make(map[string]bool, len(raw))
+	for _, e := range raw {
+		seen[string(e.value)] = true
+	}
+	for _, e := range raw {
+		ph := jsonInner(string(e.placeholder), false)
+		for _, html := range []bool{true, false} {
+			v := jsonInner(string(e.value), html)
+			if seen[v] {
+				continue
+			}
+			seen[v] = true
+			r.entries = append(r.entries, entry{value: []byte(v), placeholder: []byte(ph), jsonOnly: true})
+		}
+	}
+}
+
+// jsonInner returns s as JSON string content, without the quotes.
+func jsonInner(s string, escapeHTML bool) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(escapeHTML)
+	if enc.Encode(s) != nil {
+		return s
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	return string(b[1 : len(b)-1])
 }
 
 // FromSecrets is the canonical constructor for redacting a named set
@@ -120,6 +167,9 @@ func (r *Redactor) Apply(s string) string {
 		return s
 	}
 	for _, e := range r.entries {
+		if e.jsonOnly {
+			continue
+		}
 		s = strings.ReplaceAll(s, string(e.value), string(e.placeholder))
 	}
 	return s

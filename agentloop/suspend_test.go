@@ -529,3 +529,43 @@ func TestStep_RedactsSecretInApprovalArgs(t *testing.T) {
 		t.Fatal("no suspend step stored")
 	}
 }
+
+// A secret with a quote or & is escaped in the stored JSON, so a byte match on
+// the raw value misses it unless the redactor also knows the escaped forms.
+// The script builds the value at run time because the model's own code is
+// redacted before it runs, which would hide the bug.
+func TestStep_RedactsJSONEscapedSecretInApprovalArgs(t *testing.T) {
+	const secret = `p&ss"w`
+	w := newWorld()
+	r := suspendRig(w, `danger("p&ss" + String.fromCharCode(34) + "w")`)
+	r.cfg.Redactor = redact.FromSecrets(map[string]string{"key": secret})
+	r.cfg.Policy = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {
+		if c.Class == sandbox.Write {
+			return sandbox.Approve("needs approval")
+		}
+		return sandbox.Allow()
+	})
+	if _, err := r.step(t, agentloop.StepRequest{Message: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.step(t, agentloop.StepRequest{})
+	if err != nil || res.Suspend == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	forms := []string{secret, `p\u0026ss\"w`, `p&ss\"w`}
+	var stored int
+	for _, s := range r.steps.All("s1") {
+		if s.StepType != agentloop.StepTypeSuspend {
+			continue
+		}
+		stored++
+		for _, f := range forms {
+			if strings.Contains(string(s.ToolArgs), f) || strings.Contains(s.Content, f) {
+				t.Errorf("stored suspend step holds %q: %s", f, s.ToolArgs)
+			}
+		}
+	}
+	if stored == 0 {
+		t.Fatal("no suspend step stored")
+	}
+}
