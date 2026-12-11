@@ -239,6 +239,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	listen := fs.String("listen", ":8080", "address of the HTTP API (roles all, server)")
 	workers := fs.Int("workers", 4, "phase jobs run at once (roles all, worker)")
 	doMigrate := fs.Bool("migrate", true, "apply the schema before starting")
+	phaseTimeout := fs.Duration("phase-timeout", 0, "cap on one phase (default 5m)")
+	phaseWindow := fs.Duration("phase-window", 0, "no phase starts after a job has run this long (default 60s)")
+	jobTimeout := fs.Duration("job-timeout", 0, "cap on one job, above phase-window + phase-timeout (default 10m)")
+	rescueAfter := fs.Duration("rescue-after", 0, "a running job older than this is taken from its presumed-dead worker, above job-timeout (default job-timeout + 1m)")
 	grace := fs.Duration("shutdown-timeout", 30*time.Second, "how long running phases may finish after SIGTERM")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -267,7 +271,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 	}
 
-	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities}
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities,
+		PhaseTimeout: *phaseTimeout, PhaseWindow: *phaseWindow, JobTimeout: *jobTimeout, RescueStuckJobsAfter: *rescueAfter}
 	if work {
 		client, err := llm.NewOpenAI(llm.ConfigFromEnv())
 		if err != nil {

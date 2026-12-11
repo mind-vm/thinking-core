@@ -57,6 +57,15 @@ type Options struct {
 	// cancels it. Default 10m.
 	JobTimeout time.Duration
 
+	// RescueStuckJobsAfter is how long a job may be marked running before
+	// River takes it from a worker it presumes dead and queues it again. It
+	// is the time a crashed worker stalls its agent, because the sweep treats
+	// a running job as live. River's own default is an hour; this one is
+	// JobTimeout plus a minute, the least that cannot rescue a job still
+	// inside its limits. It must exceed JobTimeout. River checks for stuck
+	// jobs every 30s, on the leader only.
+	RescueStuckJobsAfter time.Duration
+
 	// ApprovalTTL is how long an approval waits for a decision. Default 72h.
 	ApprovalTTL time.Duration
 
@@ -126,6 +135,13 @@ func New(opts Options) (*Engine, error) {
 	if opts.ApprovalTTL <= 0 {
 		opts.ApprovalTTL = 72 * time.Hour
 	}
+	if opts.RescueStuckJobsAfter == 0 {
+		opts.RescueStuckJobsAfter = opts.JobTimeout + time.Minute
+	}
+	if opts.RescueStuckJobsAfter <= opts.JobTimeout {
+		return nil, fmt.Errorf("workflow: RescueStuckJobsAfter (%s) must exceed JobTimeout (%s), or a job still within its limits is rescued and run twice",
+			opts.RescueStuckJobsAfter, opts.JobTimeout)
+	}
 	if opts.JobTimeout <= opts.PhaseWindow+opts.PhaseTimeout {
 		return nil, fmt.Errorf("workflow: JobTimeout (%s) must exceed PhaseWindow + PhaseTimeout (%s), or River cancels jobs that are within their limits",
 			opts.JobTimeout, opts.PhaseWindow+opts.PhaseTimeout)
@@ -144,9 +160,10 @@ func New(opts Options) (*Engine, error) {
 	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
 	river.AddWorker(workers, &sweepWorker{e: e})
 	cfg := &river.Config{
-		Workers:    workers,
-		JobTimeout: opts.JobTimeout,
-		Logger:     opts.Logger,
+		Workers:              workers,
+		JobTimeout:           opts.JobTimeout,
+		RescueStuckJobsAfter: opts.RescueStuckJobsAfter,
+		Logger:               opts.Logger,
 	}
 	if opts.Workers > 0 {
 		cfg.Queues = map[string]river.QueueConfig{QueueAgents: {MaxWorkers: opts.Workers}}

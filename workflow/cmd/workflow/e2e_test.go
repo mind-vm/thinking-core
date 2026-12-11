@@ -114,170 +114,264 @@ func count(t *testing.T, dir, name string) int {
 	return len(strings.Fields(string(b)))
 }
 
-// TestRestartE2E is what the engine is for, with real processes: an agent
-// held at an approval survives its worker being killed without warning, and
-// the next worker finishes it with no handler run twice and no model asked
-// again.
-func TestRestartE2E(t *testing.T) {
+// stack is a database, a scripted model and the two binaries, with a tenant
+// and a definition already created over the CLI.
+type stack struct {
+	t        *testing.T
+	env      []string
+	realBin  string
+	countBin string
+	counts   string
+	llm      *fakellm.Server
+	token    string
+}
+
+func newStack(t *testing.T, packs string, replies ...string) *stack {
+	t.Helper()
 	pool := pgtest.New(t)
-	dbURL := pool.Config().ConnConfig.ConnString()
-	llm := fakellm.New(t, fakellm.Script("countWrite(\"a\");\ncountSend(\"x\");\nanswer(\"sent\")"))
-
+	st := &stack{t: t, llm: fakellm.New(t, replies...), counts: t.TempDir()}
 	bins := t.TempDir()
-	realBin, countBin := filepath.Join(bins, "workflow"), filepath.Join(bins, "workflow-counting")
-	goBuild(t, realBin, ".")
-	goBuild(t, countBin, "./internal/e2ebin")
-
-	counts := t.TempDir()
-	env := []string{
-		"WORKFLOW_DATABASE_URL=" + dbURL,
-		"OPENAI_API_KEY=k", "OPENAI_BASE_URL=" + llm.URL, "OPENAI_CHAT_MODEL=m", "OPENAI_MAX_RETRIES=0",
-		"E2E_COUNT_DIR=" + counts,
-	}
-	run := func(bin string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), env...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("%s %v: %v\n%s", filepath.Base(bin), args, err, stderr.String())
-		}
-		return stdout.String()
+	st.realBin, st.countBin = filepath.Join(bins, "workflow"), filepath.Join(bins, "workflow-counting")
+	goBuild(t, st.realBin, ".")
+	goBuild(t, st.countBin, "./internal/e2ebin")
+	st.env = []string{
+		"WORKFLOW_DATABASE_URL=" + pool.Config().ConnConfig.ConnString(),
+		"OPENAI_API_KEY=k", "OPENAI_BASE_URL=" + st.llm.URL, "OPENAI_CHAT_MODEL=m", "OPENAI_MAX_RETRIES=0",
+		"E2E_COUNT_DIR=" + st.counts,
 	}
 
 	// Administration over the CLI, against the already migrated database.
-	if out := run(realBin, "migrate"); !strings.Contains(out, "up to date") {
+	if out := st.run("migrate"); !strings.Contains(out, "up to date") {
 		t.Fatalf("migrate: %q", out)
 	}
-	var tenantID, token string
-	for _, l := range strings.Split(run(realBin, "tenant", "create", "--name", "acme"), "\n") {
+	var tenantID string
+	for _, l := range strings.Split(st.run("tenant", "create", "--name", "acme"), "\n") {
 		if v, ok := strings.CutPrefix(l, "id="); ok {
 			tenantID = v
 		}
 		if v, ok := strings.CutPrefix(l, "token="); ok {
-			token = v
+			st.token = v
 		}
 	}
-	if tenantID == "" || token == "" {
+	if tenantID == "" || st.token == "" {
 		t.Fatal("tenant create printed no id and token")
 	}
 	defFile := filepath.Join(t.TempDir(), "def.json")
-	if err := os.WriteFile(defFile, []byte(`{"id":"mailer","model":"m","packs":["countWrite","countSend"]}`), 0o644); err != nil {
+	if err := os.WriteFile(defFile, []byte(`{"id":"mailer","model":"m","packs":[`+packs+`]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out := run(realBin, "definition", "put", "--tenant", tenantID, "--file", defFile); !strings.Contains(out, "version 1") {
+	if out := st.run("definition", "put", "--tenant", tenantID, "--file", defFile); !strings.Contains(out, "version 1") {
 		t.Fatalf("definition put: %q", out)
 	}
+	return st
+}
 
-	server := start(t, env, realBin, "serve", "--role=server", "--listen", "127.0.0.1:0", "--migrate=false")
-	base := "http://" + strings.TrimPrefix(server.waitLine("listening on "), "listening on ")
-	worker := start(t, env, countBin, "serve", "--role=worker", "--migrate=false")
-	worker.waitLine("workers started")
-
-	api := func(method, path string, body any, out any) int {
-		t.Helper()
-		var rd io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-		req, _ := http.NewRequest(method, base+path, rd)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("X-Actor", "e2e")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if out != nil {
-			_ = json.NewDecoder(resp.Body).Decode(out)
-		}
-		return resp.StatusCode
+func (st *stack) run(args ...string) string {
+	st.t.Helper()
+	cmd := exec.Command(st.realBin, args...)
+	cmd.Env = append(os.Environ(), st.env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		st.t.Fatalf("workflow %v: %v\n%s", args, err, stderr.String())
 	}
-	var ag struct{ ID string }
-	if code := api("POST", "/v1/agents", map[string]string{"definition": "mailer", "message": "go"}, &ag); code != 201 {
-		t.Fatalf("create agent = %d", code)
-	}
+	return stdout.String()
+}
 
-	// Watch over SSE, as a client would, and wait for the suspend.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*wait)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/v1/agents/"+ag.ID+"/stream", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
+// server starts the API-only process and returns its base URL.
+func (st *stack) server() string {
+	p := start(st.t, st.env, st.realBin, "serve", "--role=server", "--listen", "127.0.0.1:0", "--migrate=false")
+	return "http://" + strings.TrimPrefix(p.waitLine("listening on "), "listening on ")
+}
+
+// worker starts a counting worker process; extra is added to its environment
+// and flags.
+func (st *stack) worker(extraEnv []string, flags ...string) *proc {
+	p := start(st.t, append(append([]string{}, st.env...), extraEnv...), st.countBin,
+		append([]string{"serve", "--role=worker", "--migrate=false"}, flags...)...)
+	p.waitLine("workers started")
+	return p
+}
+
+func (st *stack) api(base, method, path string, body any, out any) int {
+	st.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, base+path, rd)
+	req.Header.Set("Authorization", "Bearer "+st.token)
+	req.Header.Set("X-Actor", "e2e")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("stream: %v %v", resp, err)
+	if err != nil {
+		st.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	events := make(chan string, 256)
+	if out != nil {
+		_ = json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode
+}
+
+func (st *stack) waitStatus(base, id, status string, timeout time.Duration) {
+	st.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		var a struct{ Status string }
+		st.api(base, "GET", "/v1/agents/"+id, nil, &a)
+		if a.Status == status {
+			return
+		}
+		if time.Now().After(deadline) {
+			st.t.Fatalf("agent is %q, waited %s for %q", a.Status, timeout, status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (st *stack) startAgent(base string) string {
+	st.t.Helper()
+	var ag struct{ ID string }
+	if code := st.api(base, "POST", "/v1/agents", map[string]string{"definition": "mailer", "message": "go"}, &ag); code != 201 {
+		st.t.Fatalf("create agent = %d", code)
+	}
+	return ag.ID
+}
+
+// events follows the agent's SSE stream and returns a function that waits
+// for an event of the given name.
+func (st *stack) events(base, id string) func(name string) {
+	st.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*wait)
+	st.t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/v1/agents/"+id+"/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+st.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		st.t.Fatalf("stream: %v %v", resp, err)
+	}
+	st.t.Cleanup(func() { resp.Body.Close() })
+	ch := make(chan string, 256)
 	go func() {
-		defer close(events)
+		defer close(ch)
 		sc := bufio.NewScanner(resp.Body)
 		for sc.Scan() {
 			if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
-				events <- v
+				ch <- v
 			}
 		}
 	}()
-	waitEvent := func(name string) {
-		t.Helper()
+	return func(name string) {
+		st.t.Helper()
 		timeout := time.After(wait)
 		for {
 			select {
-			case e, ok := <-events:
+			case e, ok := <-ch:
 				if !ok {
-					t.Fatalf("stream ended before %q", name)
+					st.t.Fatalf("stream ended before %q", name)
 				}
 				if e == name {
 					return
 				}
 			case <-timeout:
-				t.Fatalf("timed out waiting for the %q event", name)
+				st.t.Fatalf("timed out waiting for the %q event", name)
 			}
 		}
 	}
+}
+
+// TestRestartE2E is what the engine is for, with real processes: an agent
+// held at an approval survives its worker being killed without warning, and
+// the next worker finishes it with no handler run twice and no model asked
+// again.
+func TestRestartE2E(t *testing.T) {
+	st := newStack(t, `"countWrite","countSend"`, fakellm.Script("countWrite(\"a\");\ncountSend(\"x\");\nanswer(\"sent\")"))
+	base := st.server()
+	worker := st.worker(nil)
+	id := st.startAgent(base)
+	waitEvent := st.events(base, id)
 	waitEvent("approval")
 
 	// The write ran before the suspension and the send has not: now the worker
 	// dies, with no chance to say goodbye.
-	if w, s := count(t, counts, "countWrite"), count(t, counts, "countSend"); w != 1 || s != 0 {
+	if w, s := count(t, st.counts, "countWrite"), count(t, st.counts, "countSend"); w != 1 || s != 0 {
 		t.Fatalf("before the kill: write ran %d times and send %d, want 1 and 0", w, s)
 	}
 	if err := worker.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	<-worker.done
-
-	worker2 := start(t, env, countBin, "serve", "--role=worker", "--migrate=false")
-	worker2.waitLine("workers started")
+	st.worker(nil)
 
 	var approvals struct{ Approvals []struct{ ID string } }
-	if code := api("GET", "/v1/approvals?status=pending", nil, &approvals); code != 200 || len(approvals.Approvals) != 1 {
+	if code := st.api(base, "GET", "/v1/approvals?status=pending", nil, &approvals); code != 200 || len(approvals.Approvals) != 1 {
 		t.Fatalf("pending approvals = %d %+v", code, approvals)
 	}
-	if code := api("POST", "/v1/approvals/"+approvals.Approvals[0].ID, map[string]bool{"approve": true}, nil); code != 200 {
+	if code := st.api(base, "POST", "/v1/approvals/"+approvals.Approvals[0].ID, map[string]bool{"approve": true}, nil); code != 200 {
 		t.Fatalf("approve = %d", code)
 	}
 	waitEvent("response")
+	st.waitStatus(base, id, "completed", wait)
 
+	if w, s := count(t, st.counts, "countWrite"), count(t, st.counts, "countSend"); w != 1 || s != 1 {
+		t.Errorf("handlers ran write=%d send=%d times, want exactly once each", w, s)
+	}
+	if n := len(st.llm.Requests()); n != 1 {
+		t.Errorf("model received %d requests, want exactly 1", n)
+	}
+}
+
+// TestCrashMidPhaseE2E kills a worker while a phase is in flight, between a
+// call that already took effect and one that never returns. Nothing was
+// committed for that phase, so recovery is River rescuing the orphaned job
+// after --rescue-after and the next worker re-running the stored script,
+// with the finished call answered from the call cache.
+func TestCrashMidPhaseE2E(t *testing.T) {
+	st := newStack(t, `"countWrite","gate"`, fakellm.Script("countWrite(\"a\");\ngate(\"x\");\nanswer(\"done\")"))
+	base := st.server()
+	// Short limits so the rescue horizon is seconds, not the default minutes:
+	// a job may run 8s, and counts as dead 10s after it started.
+	flags := []string{"--phase-window=1s", "--phase-timeout=5s", "--job-timeout=8s", "--rescue-after=10s"}
+	worker := st.worker(nil, flags...)
+	id := st.startAgent(base)
+
+	// Evidence the phase is mid-call: the write took effect and the gate was entered.
 	deadline := time.Now().Add(wait)
 	for {
-		var a struct{ Status string }
-		api("GET", "/v1/agents/"+ag.ID, nil, &a)
-		if a.Status == "completed" {
+		if _, err := os.Stat(filepath.Join(st.counts, "gate.entered")); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("agent is %q, want completed", a.Status)
+			t.Fatal("the worker never reached the gate")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-
-	if w, s := count(t, counts, "countWrite"), count(t, counts, "countSend"); w != 1 || s != 1 {
-		t.Errorf("handlers ran write=%d send=%d times, want exactly once each", w, s)
+	if w := count(t, st.counts, "countWrite"); w != 1 {
+		t.Fatalf("before the kill the write ran %d times, want 1", w)
 	}
-	if n := len(llm.Requests()); n != 1 {
+	if err := worker.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-worker.done
+	var a struct{ Status string }
+	st.api(base, "GET", "/v1/agents/"+id, nil, &a)
+	if a.Status != "running" {
+		t.Fatalf("after the crash the agent is %q, want running (the phase was never committed)", a.Status)
+	}
+
+	// The second process lets the gate through. The agent must finish on its
+	// own, once River's rescuer (every 30s, on the leader) frees the job.
+	st.worker([]string{"E2E_GATE_OPEN=1"}, flags...)
+	st.waitStatus(base, id, "completed", 3*time.Minute)
+
+	if w := count(t, st.counts, "countWrite"); w != 1 {
+		t.Errorf("the write ran %d times across both processes, want exactly once (the replay cache)", w)
+	}
+	// One request: the model wrote the script in the first process and its
+	// think phase was committed; the second process re-ran that stored script
+	// and the answer ended the run, so nothing asked the model again.
+	if n := len(st.llm.Requests()); n != 1 {
 		t.Errorf("model received %d requests, want exactly 1", n)
 	}
 }

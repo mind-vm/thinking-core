@@ -45,12 +45,44 @@ func counting(name string, class sandbox.Class) agentloop.Capability {
 	}
 }
 
+// gate is a call that blocks forever unless E2E_GATE_OPEN is set, so a test
+// can hold a phase in flight, kill the process, and let the next one through.
+// It records that it was entered, as evidence the phase really was mid-call.
+func gate() agentloop.Capability {
+	dir := os.Getenv("E2E_COUNT_DIR")
+	return agentloop.Capability{
+		Name:        "gate",
+		Description: "blocks until the process is started with E2E_GATE_OPEN",
+		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+			return []sandbox.Pack{{
+				Name:        "gate",
+				Description: "blocks until the process is started with E2E_GATE_OPEN",
+				Prompt:      "declare function gate(arg: string): string;",
+				Funcs: []sandbox.FuncSpec{{
+					Name:  "gate",
+					Class: sandbox.Write,
+					Handler: func(c sandbox.Call) (any, error) {
+						if err := os.WriteFile(filepath.Join(dir, "gate.entered"), nil, 0o644); err != nil {
+							return nil, err
+						}
+						if os.Getenv("E2E_GATE_OPEN") == "" {
+							select {}
+						}
+						return "open", nil
+					},
+				}},
+			}}, nil
+		},
+	}
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Options{Capabilities: map[string]agentloop.Capability{
 		"countWrite": counting("countWrite", sandbox.Write),
 		"countSend":  counting("countSend", sandbox.Irreversible),
+		"gate":       gate(),
 	}})
 	stop()
 	os.Exit(code)
