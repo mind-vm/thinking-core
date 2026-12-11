@@ -147,7 +147,7 @@ func sessionsShow(ctx context.Context, store *agentloopsql.Store, o *options, ar
 	if len(grants) > 0 {
 		fmt.Printf("\n--- approved (%d) ---\n", len(grants))
 		for _, g := range grants {
-			fmt.Printf("  %s\n", g)
+			fmt.Printf("  %s\n", g.Label)
 		}
 		fmt.Fprintf(os.Stderr, "\nRun `agentloop sessions revoke %s` to forget these.\n", id)
 	}

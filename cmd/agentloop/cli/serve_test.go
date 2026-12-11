@@ -21,7 +21,6 @@ import (
 	"github.com/mind-vm/thinking-core/agentrun"
 	"github.com/mind-vm/thinking-core/ext"
 	"github.com/mind-vm/thinking-core/llm"
-	"github.com/mind-vm/thinking-core/sandbox"
 )
 
 // --- config ---------------------------------------------------------------
@@ -170,7 +169,7 @@ func newTestServeCfg(t *testing.T, cfg *serveConfig, getenv func(string) string,
 	srv := newServeServer(serveDeps{
 		loop: agentloop.New(agentloop.Config{
 			LLM: &fakeLLM{resp: resp}, Sessions: store, Steps: store,
-			SandboxBuilder: &agentloop.DefaultSandboxBuilder{Capabilities: caps, Gate: serveGate(broker, approval, sandbox.NewMemoryGrants())},
+			SandboxBuilder: &agentloop.DefaultSandboxBuilder{Capabilities: caps, Gate: serveGate(broker, approval, store)},
 		}),
 		store: store, broker: broker, token: token, approval: approval, ctx: ctx,
 	})
