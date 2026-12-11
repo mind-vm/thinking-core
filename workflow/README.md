@@ -56,6 +56,21 @@ lets running phases finish for `--shutdown-timeout`, then cancels them; a
 cancelled phase returns to the queue without costing an attempt, and a process
 that is killed outright leaves the same state for the next worker to pick up.
 
+**Crashes.** A worker that dies mid-phase commits nothing for that phase. Its
+job stays `running` in River until the rescuer, which runs every 30 s on the
+leader, finds it older than `RescueStuckJobsAfter` and queues it again; the
+sweep cannot help sooner, because it treats a running job as live. River's
+default for that horizon is an hour, so the engine sets it to
+`JobTimeout` + 1 minute (`Options.RescueStuckJobsAfter`, `serve --rescue-after`;
+it must exceed `JobTimeout`, or a job still inside its limits would be taken
+and run twice). With the defaults a crash costs one phase plus about 11
+minutes; lower `--job-timeout` (and `--phase-timeout`, `--phase-window`, which
+it must exceed together) to shorten that. The re-run replays the stored script,
+and calls that already finished are answered from the call cache, so their
+handlers do not run again. Each rescue uses one of the job's five attempts.
+`TestCrashMidPhaseE2E` kills a worker between a finished write and a call that
+never returns, and checks the write ran once and the model was asked once.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or
