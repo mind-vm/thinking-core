@@ -51,6 +51,16 @@ believes in.
   repeated once a session outgrew its history window — and a compaction
   checkpoint naming such an index hid the wrong steps. Nothing positional the
   loop computes may name a step.
+- **Every message in a prompt must come from a step.** Counters (retries,
+  iterations, the last script error, answer corrections) are derived from the
+  run's steps in `agentloop/runlog.go`, never kept in a closure: a run is
+  resumed by any process through `Loop.Step`, and a variable only the first
+  process had would silently change what the model sees. When the loop needs
+  a new in-run message or counter, give it a step (or a field of an existing
+  step's `ToolArgs`) and let `agentloop/prompt_golden_test.go` prove the
+  prompt did not move. `Act` also runs the *stored* script, so it is
+  at-least-once: a crash between a script running and its result being stored
+  runs it again.
 - **`LastN` must return oldest-first, by Seq.** The loop replays it straight
   into the context window.
 - **goja maps values by Go field name, not `json` tag.** A pack returning a
