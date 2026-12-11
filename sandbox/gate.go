@@ -304,9 +304,10 @@ type FuncSpec struct {
 	MaxResultBytes int
 
 	// Sensitive keeps the call's arguments and result out of its event, and
-	// the replay cache does not store them either. Such a call therefore runs
-	// again when a suspended script is re-run: do not make one Sensitive and
-	// Irreversible at once unless running twice is harmless.
+	// the replay cache does not store them either. A Sensitive Read or
+	// Compute therefore runs again when a suspended script is re-run; a
+	// Sensitive Write or Irreversible one leaves only a marker that it ran,
+	// so the re-run gets null from it instead of doing it twice.
 	Sensitive bool
 
 	// Handler runs the call. Returning a goja.Value passes it through

@@ -165,12 +165,60 @@ func TestReplayGetFailureFailsClosedOnlyForWrites(t *testing.T) {
 	}
 }
 
-func TestReplayNeverStoresSensitiveCalls(t *testing.T) {
+// A Sensitive call's result may be a secret, so it is never stored. But a
+// Sensitive Write ran, and the re-run of its script must not do it again: only
+// a marker survives, with no arguments and no result.
+func TestReplaySensitiveWriteLeavesOnlyADoneMarker(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	exec(s, `v("secret-arg")`)
+	rec, ok, _ := cache.Get(context.Background(), CallKey{Session: "sess", Seq: 1, Index: 0})
+	if !ok {
+		t.Fatal("a Sensitive Write left no marker, so a re-run would do it twice")
+	}
+	if string(rec.Result) != "null" || rec.ArgsHash != "" || rec.Name != "v" {
+		t.Errorf("marker = %+v, want Name v, null result, no args", rec)
+	}
+	if _, _, err := exec(s, `v("secret-arg"); sleep(5000)`); !errors.As(err, new(*Suspension)) {
+		t.Fatal(err)
+	}
+	if h.n["v"] != 1 {
+		t.Errorf("v ran %d times over two runs, want 1", h.n["v"])
+	}
+}
+
+func TestReplaySensitiveReadAndComputeStayUncached(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s, h := replaySandbox(t, cache, 1)
+	for _, c := range []Class{Read, Compute} {
+		name := "sens" + c.String()
+		s.Func(FuncSpec{Name: name, Class: c, Sensitive: true, Handler: func(Call) (any, error) {
+			h.n[name]++
+			return "secret", nil
+		}})
+		exec(s, name+"(); "+name+"()")
+		if h.n[name] != 2 {
+			t.Errorf("%s ran %d times, want 2", name, h.n[name])
+		}
+	}
+	for i := 0; i < 4; i++ {
+		if _, ok, _ := cache.Get(context.Background(), CallKey{Session: "sess", Seq: 1, Index: i}); ok {
+			t.Errorf("record at index %d for a Sensitive Read/Compute", i)
+		}
+	}
+}
+
+func TestReplaySensitiveWriteDivergenceStopsAndFailureStaysAFailure(t *testing.T) {
 	cache := NewMemoryCallCache()
 	s, _ := replaySandbox(t, cache, 1)
-	exec(s, `v()`)
-	if _, ok, _ := cache.Get(context.Background(), CallKey{Session: "sess", Seq: 1, Index: 0}); ok {
-		t.Error("a Sensitive call was stored")
+	exec(s, `try { v("boom") } catch (e) {}`)
+	logs, _, _ := exec(s, `try { v("boom") } catch (e) { log(e.message) }`)
+	if !strings.Contains(logs, "failed") {
+		t.Errorf("replayed sensitive failure = %q, want it to still be a failure", logs)
+	}
+	logs, _, _ = exec(s, `try { w() } catch (e) { log(e.message) }`)
+	if !strings.Contains(logs, "different path") {
+		t.Errorf("divergent call over a sensitive marker = %q", logs)
 	}
 }
 
