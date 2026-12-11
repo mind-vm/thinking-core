@@ -87,7 +87,7 @@ func classify(in classifyInput) verdict {
 			v.Action = actStatusOnly
 			return v
 		}
-		return verdict{Action: actRetry, Err: fmt.Errorf("workflow: run is suspended but reports no suspension: %w", err)}
+		return failAtOnce(fmt.Errorf("workflow: run is suspended but its suspension cannot be interpreted: %w", err))
 	case errors.Is(err, agentloop.ErrNoOpenRun):
 		return verdict{Action: actStatusOnly, Status: StatusCompleted}
 	case errors.Is(err, agentloop.ErrNotSuspended):
@@ -108,12 +108,23 @@ func classify(in classifyInput) verdict {
 				v.Action = actCommit
 				return v
 			}
-			return verdict{Action: actRetry, Err: errors.New("workflow: step suspended without saying why")}
+			return failAtOnce(errors.New("workflow: step suspended without a suspension the engine can interpret (unknown reason, or a sleep with no wake-up time)"))
 		}
 		return verdict{Action: actRetry, Err: fmt.Errorf("workflow: step ended with outcome %d and no error", res.Outcome)}
 	}
 
 	if res.Outcome != agentloop.OutcomeFailed {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The phase timeout, as the loop really reports it: the expired
+			// context makes the loop's own write of its error step fail, so
+			// the run does not end as Failed/ErrRunTimeout but as a store
+			// error that wraps the deadline. Our work context is alive (see
+			// above), so the deadline is the phase's.
+			if in.Attempt < in.MaxAttempts {
+				return verdict{Action: actRetry, Err: err}
+			}
+			return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: err.Error()}
+		}
 		// The store or the sandbox builder failed; the phase is derived from
 		// the log, so doing it again is safe.
 		return verdict{Action: actRetry, Err: err}
@@ -129,6 +140,12 @@ func classify(in classifyInput) verdict {
 		}
 	}
 	return verdict{Action: actCommit, Status: StatusFailed, Failure: err.Error()}
+}
+
+// failAtOnce is for what retrying cannot change: the same log gives the same
+// suspension, so five attempts would only run the same script five times.
+func failAtOnce(err error) verdict {
+	return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: err.Error()}
 }
 
 func isTransient(err error) bool {

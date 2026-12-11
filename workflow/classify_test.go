@@ -53,10 +53,10 @@ func TestClassify(t *testing.T) {
 			verdict{Action: actCommit, Status: StatusSleeping, WakeAt: until, Suspension: susp(sandbox.SuspendSleep, sandbox.SleepPayload{Ms: 5, Until: until})}},
 		{"sleep with an unreadable payload cannot be scheduled",
 			classifyInput{Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended, Suspend: &sandbox.Suspension{Reason: sandbox.SuspendSleep, Payload: json.RawMessage(`{`)}}},
-			verdict{Action: actRetry, Err: errAny}},
+			verdict{Action: actStatusOnly, Status: StatusFailed, Failure: "x"}},
 		{"suspended outcome without a suspension is an engine fault",
 			classifyInput{Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended}},
-			verdict{Action: actRetry, Err: errAny}},
+			verdict{Action: actStatusOnly, Status: StatusFailed, Failure: "x"}},
 		{"run already suspended repairs the status",
 			classifyInput{Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended, Suspend: susp(sandbox.SuspendApproval, nil)}, Err: agentloop.ErrRunSuspended},
 			verdict{Action: actStatusOnly, Status: StatusWaiting, Reason: ReasonApproval, Suspension: susp(sandbox.SuspendApproval, nil)}},
@@ -110,7 +110,8 @@ func TestClassify(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			got := classify(c.in)
 			if got.Action != c.want.Action || got.Status != c.want.Status || got.Reason != c.want.Reason ||
-				got.Continue != c.want.Continue || !got.WakeAt.Equal(c.want.WakeAt) || got.Failure != c.want.Failure {
+				got.Continue != c.want.Continue || !got.WakeAt.Equal(c.want.WakeAt) || (got.Failure == "") != (c.want.Failure == "") ||
+				(c.want.Failure != "" && c.want.Failure != "x" && got.Failure != c.want.Failure) {
 				t.Fatalf("classify =\n  %+v\nwant\n  %+v", got, c.want)
 			}
 			if (got.Suspension == nil) != (c.want.Suspension == nil) ||
@@ -121,5 +122,37 @@ func TestClassify(t *testing.T) {
 				t.Fatalf("err = %v, want %v", got.Err, c.want.Err)
 			}
 		})
+	}
+}
+
+// The real loop does not report a phase timeout as OutcomeFailed with
+// ErrRunTimeout when it hits during Think: the expired context makes the
+// error step's own write fail, so the loop reports an infrastructure error
+// that merely wraps context.DeadlineExceeded.
+func TestClassifyTimeoutSeenAsInfrastructureError(t *testing.T) {
+	err := fmt.Errorf("agentloop: persist step: pgstore: allocate seq: %w", context.DeadlineExceeded)
+	res := agentloop.StepResult{Outcome: agentloop.OutcomeContinue}
+
+	if v := classify(classifyInput{Res: res, Err: err, Attempt: 1, MaxAttempts: 5}); v.Action != actRetry {
+		t.Fatalf("early attempt: %+v, want a retry", v)
+	}
+	v := classify(classifyInput{Res: res, Err: err, Attempt: 5, MaxAttempts: 5})
+	if v.Action != actStatusOnly || v.Status != StatusFailed || v.Failure == "" {
+		t.Fatalf("last attempt: %+v, want the agent failed without keeping the phase", v)
+	}
+}
+
+// What can never succeed is not retried.
+func TestClassifyUninterpretableSuspensionFailsAtOnce(t *testing.T) {
+	for name, in := range map[string]classifyInput{
+		"no suspension": {Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended}},
+		"zero until": {Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended,
+			Suspend: susp(sandbox.SuspendSleep, sandbox.SleepPayload{})}},
+		"already suspended, unreadable": {Res: agentloop.StepResult{Outcome: agentloop.OutcomeSuspended}, Err: agentloop.ErrRunSuspended},
+	} {
+		in.Attempt, in.MaxAttempts = 1, 5
+		if v := classify(in); v.Action != actStatusOnly || v.Status != StatusFailed || v.Failure == "" {
+			t.Errorf("%s: %+v, want failed at once", name, v)
+		}
 	}
 }

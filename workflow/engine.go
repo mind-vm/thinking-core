@@ -50,8 +50,11 @@ type Options struct {
 	// PhaseTimeout caps one phase (Config.RunTimeout). Default 5m.
 	PhaseTimeout time.Duration
 
-	// JobTimeout is River's cap on one job. It must exceed PhaseWindow plus
-	// PhaseTimeout, or River cancels a job that is within its limits. Default 10m.
+	// JobTimeout is River's cap on one job. A job starts no phase after
+	// PhaseWindow, and a phase that starts inside it runs at most
+	// PhaseTimeout, so a job within its limits lasts PhaseWindow +
+	// PhaseTimeout (plus a commit); JobTimeout must exceed that or River
+	// cancels it. Default 10m.
 	JobTimeout time.Duration
 
 	// ApprovalTTL is how long an approval waits for a decision. Default 72h.

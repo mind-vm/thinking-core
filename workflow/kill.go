@@ -24,21 +24,29 @@ var errKilled = errors.New("workflow: agent killed")
 // phase to end by itself, which can be minutes.
 type runs struct {
 	mu sync.Mutex
-	m  map[string]context.CancelCauseFunc
+	m  map[string]*registration
 }
 
-func newRuns() *runs { return &runs{m: map[string]context.CancelCauseFunc{}} }
+// registration is one job's claim on an agent. A job's deferred cleanup can
+// run after its successor for the same agent has registered; comparing
+// registrations is what keeps it from unregistering the successor.
+type registration struct{ cancel context.CancelCauseFunc }
+
+func newRuns() *runs { return &runs{m: map[string]*registration{}} }
 
 // begin registers an agent's phase and returns the context to run it in and
 // the function that unregisters it.
 func (r *runs) begin(ctx context.Context, agentID string) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
+	reg := &registration{cancel}
 	r.mu.Lock()
-	r.m[agentID] = cancel
+	r.m[agentID] = reg
 	r.mu.Unlock()
 	return ctx, func() {
 		r.mu.Lock()
-		delete(r.m, agentID)
+		if r.m[agentID] == reg {
+			delete(r.m, agentID)
+		}
 		r.mu.Unlock()
 		cancel(nil)
 	}
@@ -46,10 +54,10 @@ func (r *runs) begin(ctx context.Context, agentID string) (context.Context, func
 
 func (r *runs) kill(agentID string) {
 	r.mu.Lock()
-	cancel := r.m[agentID]
+	reg := r.m[agentID]
 	r.mu.Unlock()
-	if cancel != nil {
-		cancel(errKilled)
+	if reg != nil {
+		reg.cancel(errKilled)
 	}
 }
 

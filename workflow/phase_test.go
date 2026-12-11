@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 )
@@ -446,4 +448,139 @@ func TestFinishingJobPicksUpWorkThatArrivedMeanwhile(t *testing.T) {
 	eventually(t, "both jobs to complete", wait, func() bool {
 		return equal(r.jobStates(ag.ID), []string{"completed", "completed"})
 	})
+}
+
+// A phase timeout during Think is the common way a slow model shows up; it
+// must end in a retry and, on the last attempt, a failed agent, not a job
+// River silently discards with the agent still marked running.
+func TestPhaseTimeoutDuringThinkIsRetriedThenFails(t *testing.T) {
+	r := newRig(t, nil, fakellm.Hang, fakellm.Hang)
+	r.define("a", nil, Limits{PhaseTimeoutSeconds: 1})
+	ag := r.start("a", "hello")
+	ctx := context.Background()
+	if _, err := r.pool.Exec(ctx, `DELETE FROM river_job`); err != nil {
+		t.Fatal(err)
+	}
+	opts := PhaseArgs{}.InsertOpts()
+	opts.MaxAttempts = 2
+	if _, err := r.eng.river.Insert(ctx, PhaseArgs{AgentID: ag.ID}, &opts); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+
+	got := r.waitStatus(ag.ID, StatusFailed, wait)
+	if !strings.Contains(got.Failure, "deadline") && !strings.Contains(got.Failure, "timeout") {
+		t.Fatalf("failure = %q, want the timeout", got.Failure)
+	}
+	if n := len(r.llm.Requests()); n != 2 {
+		t.Fatalf("model requests = %d, want 2 (one retry)", n)
+	}
+	eventually(t, "the job to end", wait, func() bool { return equal(r.jobStates(ag.ID), []string{"completed"}) })
+}
+
+// Whatever makes the last attempt fail, the agent must not be left running
+// with no job: River discards the job and nothing else would queue one.
+func TestLastAttemptErrorFailsTheAgent(t *testing.T) {
+	r := newRig(t, nil, answerNow)
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "hello")
+	ctx := context.Background()
+	if _, err := r.pool.Exec(ctx, `DELETE FROM river_job`); err != nil {
+		t.Fatal(err)
+	}
+	// The definition is gone: loading it fails on every attempt, an error
+	// that is neither the model's nor the loop's.
+	if _, err := r.pool.Exec(ctx, `ALTER TABLE agents DROP CONSTRAINT agents_tenant_id_definition_id_definition_version_fkey`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM definitions`); err != nil {
+		t.Fatal(err)
+	}
+	opts := PhaseArgs{}.InsertOpts()
+	opts.MaxAttempts = 1
+	if _, err := r.eng.river.Insert(ctx, PhaseArgs{AgentID: ag.ID}, &opts); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+
+	got := r.waitStatus(ag.ID, StatusFailed, wait)
+	if got.Failure == "" {
+		t.Fatal("a failed agent must say why")
+	}
+}
+
+// A job does not start another phase once its window is over, so a job's
+// length is bounded by PhaseWindow plus one PhaseTimeout, which is what
+// JobTimeout is checked against.
+func TestJobStartsNoPhaseAfterItsWindow(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.PhaseWindow = time.Millisecond; o.MaxPhasesPerJob = 4 }, answerNow)
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "hello")
+	r.run()
+
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	eventually(t, "two jobs, one phase each", wait, func() bool {
+		return equal(r.jobStates(ag.ID), []string{"completed", "completed"})
+	})
+}
+
+type budgetClient struct{ llm.Client }
+
+func (budgetClient) Stream(context.Context, llm.CompletionRequest, func(string)) (llm.CompletionResponse, error) {
+	return llm.CompletionResponse{}, ErrBudgetExhausted
+}
+
+// A phase that is dropped must not eat the message it started from.
+func TestStatusOnlyCommitLeavesTheInboxMessage(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.Workers = 0; o.LLM = budgetClient{} })
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "hello")
+
+	out, err := r.eng.runPhase(context.Background(), nil, ag.ID, false)
+	if err != nil || out != outFinished {
+		t.Fatalf("phase = %v, %v", out, err)
+	}
+	if st := r.agent(ag.ID); st.Status != StatusPaused || st.WaitingReason != ReasonBudget {
+		t.Fatalf("agent = %s/%s, want paused for budget", st.Status, st.WaitingReason)
+	}
+	if n := r.count(`SELECT count(*) FROM agent_inbox WHERE consumed_at IS NULL`); n != 1 {
+		t.Fatalf("unconsumed inbox rows = %d, want 1: the user step was dropped, so the message must stay", n)
+	}
+}
+
+// A message that arrives while the answering phase runs was refused a job of
+// its own; the commit must see it and keep the agent running.
+func TestAnswerWithMessageArrivedMeanwhileKeepsRunning(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.Workers = 0 }, answerNow)
+	r.define("a", nil, Limits{})
+	ag := r.start("a", "hello")
+	ctx := context.Background()
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
+		t.Fatalf("think phase = %v, %v", out, err)
+	}
+	r.eng.hooks.beforeCommit = func(ctx context.Context, id string) {
+		if _, err := r.pool.Exec(ctx, `INSERT INTO agent_inbox (agent_id, body) VALUES ($1, 'and another thing')`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("act phase = %v, %v", out, err)
+	}
+	if st := r.agent(ag.ID).Status; st != StatusRunning {
+		t.Fatalf("status = %s, want running: a message is waiting", st)
+	}
+}
+
+// A finished job's deferred cleanup must not unregister the job that
+// replaced it, or a hard kill would miss the phase that is actually running.
+func TestRunsEndOfOldRegistrationKeepsTheNewOne(t *testing.T) {
+	rs := newRuns()
+	_, endOld := rs.begin(context.Background(), "a1")
+	ctxNew, endNew := rs.begin(context.Background(), "a1")
+	defer endNew()
+	endOld()
+	rs.kill("a1")
+	if !errors.Is(context.Cause(ctxNew), errKilled) {
+		t.Fatalf("the new registration was lost: cause %v", context.Cause(ctxNew))
+	}
 }

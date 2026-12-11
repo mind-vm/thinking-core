@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -66,6 +67,13 @@ func (e *Engine) work(ctx context.Context, job *river.Job[PhaseArgs]) error {
 	start := time.Now()
 	fences := 0
 	for phases := 0; ; phases++ {
+		if phases > 0 && time.Since(start) >= e.opts.PhaseWindow {
+			// A phase started inside the window can still run a whole
+			// PhaseTimeout, so a job is bounded by PhaseWindow + PhaseTimeout
+			// only if no phase starts after the window; New checks JobTimeout
+			// against that sum.
+			return e.finishJob(ctx, job, job.Args.AgentID)
+		}
 		more := phases+1 < e.opts.MaxPhasesPerJob && time.Since(start) < e.opts.PhaseWindow && fences < maxFences
 		out, err := e.runPhase(ctx, job, job.Args.AgentID, more)
 		switch out {
@@ -83,9 +91,52 @@ func (e *Engine) work(ctx context.Context, job *river.Job[PhaseArgs]) error {
 		case outSnooze:
 			return river.JobSnooze(0)
 		default:
+			if job != nil && job.Attempt >= job.MaxAttempts {
+				// River discards the job after this return and nothing
+				// else queues one, so an agent left running would be
+				// stranded without a word.
+				return e.giveUp(ctx, job, job.Args.AgentID, err)
+			}
 			return err
 		}
 	}
+}
+
+// giveUp fails the agent whose last attempt errored and completes the job.
+// It runs on a context of its own: the error may be that of the job's own
+// expired one.
+func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return cause
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	ag, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, agentID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return cause
+	}
+	if err == nil && (ag.Status == StatusRunning || ag.Status == StatusSleeping) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE agents SET status = 'failed', version = version + 1, failure = $2, updated_at = now() WHERE id = $1`,
+			agentID, cause.Error()); err != nil {
+			return cause
+		}
+		if err := addEvent(ctx, tx, ag.TenantID, agentID, nil, "status", map[string]any{
+			"from": ag.Status, "to": StatusFailed, "failure": cause.Error(),
+		}); err != nil {
+			return cause
+		}
+	}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return cause
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return cause
+	}
+	e.log.Error("workflow: agent failed on the last attempt", "agent", agentID, "error", cause)
+	return nil
 }
 
 // step is what runPhase has decided to ask of the loop.

@@ -63,6 +63,20 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 		return errFenced
 	}
 	v := s.Verdict
+	if v.Status == StatusCompleted {
+		// A message that committed while this phase ran was refused a job
+		// of its own (this job was running), and InboxPending was read
+		// before the lock. Only the read under the lock is not stale.
+		var pending bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM agent_inbox WHERE agent_id = $1 AND consumed_at IS NULL AND id <> $2)`,
+			s.Agent.ID, s.InboxID).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			v.Status = StatusRunning
+		}
+	}
 	if !allowed(s.From, v.Status) {
 		return fmt.Errorf("workflow: agent %s cannot go from %s to %s", s.Agent.ID, s.From, v.Status)
 	}
@@ -106,7 +120,9 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)
 	}
-	if s.InboxID != 0 {
+	// Consumed only with the user step it started: a dropped phase (a budget
+	// pause) wrote none, and the message must still be there for the next run.
+	if s.InboxID != 0 && s.Flush {
 		if _, err := tx.Exec(ctx, `UPDATE agent_inbox SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL`, s.InboxID); err != nil {
 			return fmt.Errorf("workflow: consume inbox: %w", err)
 		}
