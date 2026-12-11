@@ -507,3 +507,34 @@ func TestEverySubcommandIsDispatchable(t *testing.T) {
 		}
 	}
 }
+
+// A script that waited runs again from the top; the person must not see its
+// logs or its approval lines twice, and the suspend/resume bookkeeping stays
+// out of the way (it is --json's to show).
+func TestHumanRendererHidesWhatAReRunRepeats(t *testing.T) {
+	var out, errOut bytes.Buffer
+	h := &humanRenderer{out: &out, errOut: &errOut}
+	sb := func(kind, content string) agentloop.RunEvent {
+		return agentloop.RunEvent{Type: "sandbox_event", Content: content, Args: map[string]any{"kind": kind}}
+	}
+
+	h.event(agentloop.RunEvent{Type: "execute_js", Content: "code"})
+	h.event(sb("log", "first"))
+	h.event(sb("ask", "requesting permission: write?"))
+	h.event(agentloop.RunEvent{Type: "suspend", Content: "waiting for approval: write?"})
+	h.event(agentloop.RunEvent{Type: "resume", Content: "approval granted"})
+	h.event(sb("log", "first"))
+	h.event(sb("ask_result", "approved: write?"))
+	h.event(sb("log", "second"))
+
+	got := errOut.String()
+	if strings.Count(got, "first") != 1 || strings.Count(got, "second") != 1 {
+		t.Errorf("a re-run's logs were repeated or lost:\n%s", got)
+	}
+	if strings.Contains(got, "waiting for approval") || strings.Contains(got, "approval granted") {
+		t.Errorf("suspend/resume leaked into the human stream:\n%s", got)
+	}
+	if !strings.Contains(got, "approved: write?") {
+		t.Errorf("the new approval line is missing:\n%s", got)
+	}
+}

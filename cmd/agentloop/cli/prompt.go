@@ -117,6 +117,18 @@ func (p *terminalPrompter) questions() sandbox.InputRequester {
 	return questioner{p}
 }
 
+// asker is the InputRequester behind ask(). Where a person can answer it
+// suspends the script instead of blocking, so the question travels through the
+// loop's suspend path and cliResolver answers it. Under auto and deny nobody
+// can, and the script must keep seeing errNoTerminal at the call as before
+// rather than losing the whole run to an unresolvable suspension.
+func (p *terminalPrompter) asker() sandbox.InputRequester {
+	if p.mode == approvalPrompt {
+		return sandbox.SuspendForInput()
+	}
+	return p.questions()
+}
+
 type questioner struct{ p *terminalPrompter }
 
 // Request implements sandbox.InputRequester.
