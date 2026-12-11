@@ -45,17 +45,26 @@ type Sandbox struct {
 	onEvent       OnEvent
 	requireCache  map[string]goja.Value // cached require() results per session
 	skillCode     map[string]string     // name → JS code, looked up by require()
-	policy        PolicyChecker         // nil = fail-open; see policy.go
-	answered      bool                  // answer() was called during this Execute
-	answerText    string                // the value passed to answer(), stringified
-	corePrompt    string                // replaces defaultCorePrompt when set
-	blocks        []string              // the reply's data blocks, injected as `blocks` next turn
-	userOutput    bool                  // print/done/exit are the user channel; see EnableUserOutput
-	printed       []string              // print() output for the user, across scripts
-	doneCalled    bool                  // done() or exit() was called during this ExecuteTurn
-	doneMessage   string                // the message passed to done() or exit()
-	turnEffects   []string              // file writes and commands this script made; see TurnEffects
-	exitGuard     func() error          // consulted by done()/exit(); see SetExitGuard
+	legacyPolicy  PolicyChecker         // nil = fail-open; see policy.go
+	policy        Policy                // nil = allow everything; see gate.go
+	gate          GateConfig
+	localGrants   GrantStore // grants when the host wires none; per sandbox
+	session       Session
+	specs         []*FuncSpec
+	specByName    map[string]*FuncSpec
+	calls         int             // gated calls made by the running script
+	declined      map[string]bool // approvals a person refused during this sandbox's life
+	execCtx       context.Context // the running script's context; nil outside Execute
+	answered      bool            // answer() was called during this Execute
+	answerText    string          // the value passed to answer(), stringified
+	corePrompt    string          // replaces defaultCorePrompt when set
+	blocks        []string        // the reply's data blocks, injected as `blocks` next turn
+	userOutput    bool            // print/done/exit are the user channel; see EnableUserOutput
+	printed       []string        // print() output for the user, across scripts
+	doneCalled    bool            // done() or exit() was called during this ExecuteTurn
+	doneMessage   string          // the message passed to done() or exit()
+	turnEffects   []string        // file writes and commands this script made; see TurnEffects
+	exitGuard     func() error    // consulted by done()/exit(); see SetExitGuard
 	// console state, scoped to the runtime's lifetime (a turn): counters for
 	// console.count, start times for console.time, and the current group nesting
 	// depth for console.group/groupEnd indentation.
@@ -102,7 +111,11 @@ func New(packs ...Pack) *Sandbox {
 		execTimeout:  120 * time.Second,
 		requireCache: make(map[string]goja.Value),
 		skillCode:    make(map[string]string),
+		specByName:   make(map[string]*FuncSpec),
+		declined:     make(map[string]bool),
 	}
+	s.localGrants = NewMemoryGrants()
+	s.gate.Grants = s.localGrants
 
 	// Core primitives — always present.
 	s.registerCorePrimitives()
@@ -424,6 +437,7 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 	s.turnEffects = nil
 	s.answered = false
 	s.answerText = ""
+	s.calls, s.execCtx = 0, context.Background()
 	s.resetGlobals()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
 
@@ -521,6 +535,7 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	s.answered = false
 	s.doneCalled, s.doneMessage = false, ""
 	s.answerText = ""
+	s.calls, s.execCtx = 0, ctx
 	s.resetGlobals()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
 

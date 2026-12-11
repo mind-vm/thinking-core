@@ -66,6 +66,11 @@ const (
 	// sql/…) emitted by a pack for a rich UI to render. Summary names the block
 	// type; the structured spec rides in Event.Payload.
 	EventBlock EventKind = "block"
+	// EventCall fires once per gated host-function call, after it ran or was
+	// refused. Payload carries name, class, index, targets, verdict, ms, bytes
+	// and error; Detail and Result carry the arguments and the result, clipped,
+	// and are empty for a Sensitive function.
+	EventCall EventKind = "call"
 	// EventError fires when a primitive errors.
 	EventError EventKind = "error"
 	// EventWarning fires for non-fatal degradation the trace should
