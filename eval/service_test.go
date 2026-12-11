@@ -25,6 +25,11 @@ type fakeRunner struct {
 	sessions []string
 }
 
+// Step is unused: the eval service only drives whole runs.
+func (f *fakeRunner) Step(context.Context, agentloop.StepRequest) (agentloop.StepResult, error) {
+	return agentloop.StepResult{}, errors.New("fakeRunner: Step not supported")
+}
+
 func (f *fakeRunner) Run(_ context.Context, req agentloop.RunRequest) (agentloop.RunResult, error) {
 	f.mu.Lock()
 	f.sessions = append(f.sessions, req.SessionID)
@@ -202,6 +207,10 @@ func TestService_RunSuite_AgentErrorDoesNotAbortSuite(t *testing.T) {
 }
 
 type runnerFunc func(ctx context.Context, req agentloop.RunRequest) (agentloop.RunResult, error)
+
+func (f runnerFunc) Step(context.Context, agentloop.StepRequest) (agentloop.StepResult, error) {
+	return agentloop.StepResult{}, errors.New("runnerFunc: Step not supported")
+}
 
 func (f runnerFunc) Run(ctx context.Context, req agentloop.RunRequest) (agentloop.RunResult, error) {
 	return f(ctx, req)

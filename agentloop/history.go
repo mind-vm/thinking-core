@@ -113,6 +113,10 @@ func lastCheckpoint(steps []RunStep) (summary string, retainFrom, at int64, ok b
 // stepToTurn maps a RunStep onto an llm.Message turn. Returns
 // (_, _, false) when the step type doesn't belong in LLM history.
 //
+// A correction is deliberately not replayed here: it belongs to the run
+// that needed it (see runHistory), and an earlier run must read the way it
+// did before corrections were stored.
+//
 // execute_js turns get re-fenced so the model recognises its own
 // previous emission shape. execute_js_result turns get the "Execution
 // result:" prefix the loop's run-time variant uses too.

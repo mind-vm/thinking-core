@@ -181,7 +181,7 @@ type jsonTokens struct {
 func (j *jsonRenderer) result(res agentloop.RunResult) {
 	j.write(jsonResult{
 		Type:             "result",
-		SessionID:        res.RunID,
+		SessionID:        res.SessionID,
 		Status:           res.Status,
 		FinalText:        res.FinalText,
 		Steps:            res.Steps,

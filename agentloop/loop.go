@@ -51,8 +51,14 @@ type Scope struct {
 // multi-turn rehydrate-execute-respond cycle for one user message,
 // finishing when the model calls answer() (or emits a legacy DONE
 // marker, or answers with no code fence at all).
+//
+// Step is the same cycle one phase at a time, for an engine that has to
+// survive between phases: everything a run needs to continue is in its
+// steps and the session's state, so any process can call the next Step.
+// Run is a driver over the same phases for callers that do not need that.
 type Loop interface {
 	Run(ctx context.Context, req RunRequest) (RunResult, error)
+	Step(ctx context.Context, req StepRequest) (StepResult, error)
 }
 
 // RunRequest is the input to Loop.Run.
@@ -93,7 +99,12 @@ type RunRequest struct {
 
 // RunResult is the summary populated when Loop.Run returns.
 type RunResult struct {
-	// RunID is the session ID this run extended (mirrors RunRequest.SessionID).
+	// SessionID is the session this run extended (mirrors
+	// RunRequest.SessionID). It was called RunID before runs had ids of
+	// their own.
+	SessionID string
+
+	// RunID names this run: the id its steps are stored under.
 	RunID string
 
 	// FinalText is the agent's last `response` step content. Empty when

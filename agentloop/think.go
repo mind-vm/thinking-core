@@ -1,0 +1,261 @@
+package agentloop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mind-vm/thinking-core/llm"
+)
+
+// prompt assembles one turn's request from the steps: the system prompt,
+// the conversation before the run, the run itself, and the digest of
+// state. Every message in it comes from a step or from state, never from a
+// variable of the process that happens to be driving — that is what makes a
+// run resumable and what the golden test holds the loop to.
+func (l *loop) prompt(env *runEnv) []llm.Message {
+	history := make([]llm.Message, 0, len(env.prior)+len(env.run)*2)
+	history = append(history, env.prior...)
+	history = append(history, runHistory(env.run)...)
+	// Elide stale script bodies: their effect already lives in `state` and
+	// the logs (observations), so re-sending the verbatim source every turn
+	// is pure triangular accumulation. Keep only the most recent block (for
+	// error-retry continuity) plus all logs. Elision starts after the run's
+	// own user turn, so an earlier run's real final answer is never
+	// overwritten by the placeholder (see shape.go).
+	messages := append([]llm.Message{{Role: "system", Content: env.sysPrompt}}, elideStaleCode(history, len(env.prior)+1)...)
+	// The shape of the state this turn's script will receive is injected
+	// EPHEMERALLY — built fresh each call, never stored — so the digest
+	// appears exactly once.
+	if shape := dataShape(env.state); shape != "" {
+		messages = append(messages, llm.Message{
+			Role:    "user",
+			Content: "state (shape only):\n" + shape,
+		})
+		if delta := int64(len(env.state)) - int64(len(shape)); delta > 0 {
+			env.dataBytes += delta
+		}
+	}
+	return messages
+}
+
+// turnArgs is the ToolArgs of a script or correction step. The reply is
+// redacted here, before it is stored, because it is replayed to the model
+// and the stored script is what runs.
+func (l *loop) turnArgs(kind, reply string, sigs []string, tokens CallTokens) json.RawMessage {
+	a := assistantTurnArgs{Kind: kind, Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
+}
+
+// think asks the model for the next move and writes exactly one step for
+// it: a script, a correction, a response, or the error that ended the run.
+func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepResult, err error) {
+	req := env.req
+	turnSpan := env.turnSpan
+
+	// response_chunk events bypass l.emit (they're forwarded straight from
+	// the LLM client's streaming callback, chunk by chunk) and so can't go
+	// through the same redaction path — and can't be redacted chunk-by-chunk
+	// at all, since a secret value can split across two chunk boundaries
+	// with neither chunk containing the full substring to match against.
+	// When a Redactor is configured, suppress live streaming rather than
+	// risk a partial leak: newResponseStreamer(nil) still accumulates the
+	// full text for the post-stream DONE/JS-fence parsing below, it just
+	// emits no incremental events. The complete, redacted text still
+	// reaches the caller via the terminal "response" RunEvent.
+	streamOnEvent := req.OnEvent
+	if l.cfg.Redactor != nil {
+		streamOnEvent = nil
+	}
+	streamer := newResponseStreamer(streamOnEvent)
+
+	// The single chokepoint where a prompt is bounded in tokens. Everything
+	// that grows it has already happened by here — rehydration, compaction,
+	// this run's own turns, elision, the state digest — so this is the only
+	// place the real size is knowable.
+	messages := l.fitBudget(l.prompt(env), req, turnSpan)
+
+	llmReq := llm.CompletionRequest{Messages: messages, Model: env.model}
+	// Reserve is only a guarantee if the completion is actually held to it;
+	// left unset, a long answer overruns the room the trim just made for it.
+	if outCap, ok := l.cfg.ContextBudget.completionCap(); ok {
+		llmReq.MaxTokens = &outCap
+	}
+
+	llmCtx, llmSpan := l.tracer.Start(env.turnCtx, spanLLMCall, trace.WithAttributes(
+		attribute.String(attrModel, env.model),
+	))
+	resp, err := l.cfg.LLM.Stream(llmCtx, llmReq, streamer.onChunk)
+	if err != nil {
+		rerr := redactErr(l.cfg.Redactor, err)
+		llmSpan.RecordError(rerr)
+		llmSpan.SetStatus(codes.Error, rerr.Error())
+	} else {
+		llmSpan.SetAttributes(
+			attribute.Int64(attrPromptTok, int64(resp.InputTokens)),
+			attribute.Int64(attrCompleteTok, int64(resp.OutputTokens)),
+		)
+	}
+	llmSpan.End()
+	if err != nil {
+		// A call cut short by the run's own cap reports the cap: "context
+		// deadline exceeded" from inside a model call reads as a host that
+		// stopped answering, and it was read that way.
+		if cause := context.Cause(ctx); errors.Is(cause, ErrRunTimeout) {
+			err = cause
+		}
+		return l.failThink(ctx, env, err.Error(), llmError(err))
+	}
+	spent := CallTokens{Prompt: int32(resp.InputTokens), Completion: int32(resp.OutputTokens)}
+	// Every exit below, including the ones that end the run, report the
+	// call: it happened and cost what it cost.
+	defer func() { res.Usage = spent }()
+
+	// Every call is reported before its reply is judged, so an empty or
+	// scriptless reply still leaves why it stopped and what it thought.
+	l.emit(req.OnEvent, RunEvent{
+		Type:    "llm_call",
+		Content: resp.Reasoning,
+		Args: map[string]any{
+			"finish_reason":    resp.FinishReason,
+			"reasoning_tokens": resp.ReasoningTokens,
+			"content_bytes":    len(resp.Content),
+		},
+		Tokens: &spent,
+	})
+
+	replyText := resp.Content
+	sigs := resp.ThoughtSignatures
+	cont := StepResult{Outcome: OutcomeContinue}
+
+	// An empty completion (e.g. a reasoning model returning a 0-token reply
+	// on a large prompt) is usually transient. Don't mislabel it as a
+	// completed answer via the no-fence fallback below — retry a bounded
+	// number of times, then surface a real error. Tokens are still counted:
+	// the call happened and (if billed) cost something even though it
+	// produced nothing.
+	if strings.TrimSpace(replyText) == "" {
+		if view.emptyRetries < maxEmptyRetries {
+			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "empty model turn, retrying"})
+			turnSpan.AddEvent("empty model turn, retrying")
+			// Output tokens with no text means the model answered in a form
+			// the provider did not pass on as text — Gemini behind an
+			// OpenAI-compatible proxy does this with code it emits as a
+			// native executable-code part. Resending the same prompt gets
+			// the same reply (proxies cache, and the model is close to
+			// deterministic), so say what arrived instead.
+			reply, correction := "", ""
+			if resp.OutputTokens > 0 {
+				reply, correction = noTextArrived, emptyReplyCorrection
+			}
+			// The step is written even for a silent retry: it is what makes
+			// the call count against MaxIterations and the empty budget.
+			if err := l.write(ctx, env, RunStep{
+				StepType: StepTypeCorrection, Content: correction,
+				ToolArgs: l.turnArgs(correctionEmpty, reply, sigs, spent),
+			}); err != nil {
+				return StepResult{Outcome: OutcomeContinue}, err
+			}
+			return cont, nil
+		}
+		return l.failThink(ctx, env, ErrEmptyResponse.Error(), ErrEmptyResponse)
+	}
+
+	// Legacy terminator: a "DONE" marker = final answer. answer() (handled
+	// after JS execution) is the documented way to finish; this is a
+	// defensive fallback for a model that emits the old marker. Checked
+	// before JS extraction so an accidental ```javascript inside the final
+	// answer doesn't loop.
+	if done, final := ExtractDoneMarker(replyText); done {
+		return l.respond(ctx, env, final, sigs, spent)
+	}
+
+	jsCode := ExtractJSBlock(replyText)
+	// A copied marker runs as a no-op, so under RequireScript it is
+	// corrected like a reply with no script rather than executed.
+	copiedMarker := l.cfg.RequireScript && isStaleCodeCopy(jsCode)
+	if jsCode == "" || copiedMarker {
+		if l.cfg.RequireScript && view.proseRetries < maxProseRetries {
+			kind, warning, correction := correctionNoScript, "reply had no script, asking again", correctionFor(replyText, finishInstruction(l.cfg))
+			if copiedMarker {
+				kind, warning, correction = correctionStaleCode, "reply copied an elided earlier script, asking again", staleCodeCorrection(finishInstruction(l.cfg))
+			}
+			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warning, Args: map[string]any{"reply": replyText}})
+			if err := l.write(ctx, env, RunStep{
+				StepType: StepTypeCorrection, Content: correction,
+				ToolArgs: l.turnArgs(kind, replyText, sigs, spent),
+			}); err != nil {
+				return StepResult{Outcome: OutcomeContinue}, err
+			}
+			return cont, nil
+		}
+		if l.cfg.RequireScript {
+			return l.failThink(ctx, env, ErrNoScript.Error(), ErrNoScript)
+		}
+		// Model answered directly without a fence or a DONE marker. Treat
+		// the whole reply as the final response rather than looping
+		// pointlessly.
+		return l.respond(ctx, env, replyText, sigs, spent)
+	}
+
+	// The reply is stored whole, not only its script: Act needs the data
+	// blocks around the fence, and the prompt replays the prose.
+	if err := l.write(ctx, env, RunStep{
+		StepType: "execute_js", Content: jsCode,
+		ToolArgs: l.turnArgs("", replyText, sigs, spent),
+	}); err != nil {
+		return StepResult{Outcome: OutcomeContinue}, err
+	}
+	l.emit(req.OnEvent, RunEvent{Type: "execute_js", Content: jsCode})
+	return cont, nil
+}
+
+// llmError wraps a failed model call the way callers have always seen it.
+func llmError(err error) error {
+	if errors.Is(err, ErrRunTimeout) {
+		return err
+	}
+	return fmt.Errorf("agentloop: llm: %w", err)
+}
+
+// failThink ends the run with an error step.
+func (l *loop) failThink(ctx context.Context, env *runEnv, content string, err error) (StepResult, error) {
+	if werr := l.write(ctx, env, RunStep{StepType: "error", Content: content}); werr != nil {
+		return StepResult{Outcome: OutcomeContinue}, werr
+	}
+	l.emit(env.req.OnEvent, RunEvent{Type: "error", Content: content})
+	return StepResult{Outcome: OutcomeFailed, Status: "error"}, err
+}
+
+// respond writes and reports a final response step: the exits that need no
+// script (a DONE marker, a reply with no fence, done() inside a script) and
+// an accepted answer() share it. sigs are the thought signatures of the
+// reply text is, when text is the model's own reply rather than output a
+// script printed.
+func (l *loop) respond(ctx context.Context, env *runEnv, text string, sigs []string, spent CallTokens) (StepResult, error) {
+	if err := l.write(ctx, env, RunStep{
+		StepType:         "response",
+		Content:          text,
+		ToolArgs:         assistantArgs(sigs),
+		PromptTokens:     spent.Prompt,
+		CompletionTokens: spent.Completion,
+	}); err != nil {
+		return StepResult{Outcome: OutcomeContinue}, err
+	}
+	l.emit(env.req.OnEvent, RunEvent{Type: "response", Content: text, Tokens: &spent})
+	return StepResult{
+		Outcome:   OutcomeAnswered,
+		Status:    "completed",
+		FinalText: l.cfg.Redactor.Apply(text),
+	}, nil
+}

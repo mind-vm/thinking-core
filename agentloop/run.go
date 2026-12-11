@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -368,6 +367,12 @@ func New(cfg Config) Loop {
 
 // Run drives the reasoning loop for one user message. See the package
 // doc for the protocol.
+//
+// It is a thin driver over the same phases Step exposes: the one thing it
+// keeps that Step does not is the sandbox, built once and reused across
+// phases, because here nothing can crash between them. Every other fact
+// about the run is read off its steps, so a Run and a chain of Step calls
+// put identical prompts in front of the model.
 func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, l.cfg.RunTimeout,
 		fmt.Errorf("%w after %s — raise Config.RunTimeout for a slow host", ErrRunTimeout, l.cfg.RunTimeout))
@@ -392,20 +397,12 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 	}()
 
 	runStart := l.cfg.Now()
-	usage := &runTokenUsage{}
 
-	sess, err := l.cfg.Sessions.Get(ctx, req.SessionID)
+	env, err := l.newEnv(ctx, req, false)
 	if err != nil {
-		return RunResult{}, fmt.Errorf("agentloop: load session: %w", err)
+		return RunResult{}, err
 	}
-	// A store may answer an unknown id with a zero Session, as the
-	// SessionStore contract allows and agentloopmem does. The run is that
-	// session regardless, and BuildContext.SessionID is read from here:
-	// left empty, a capability keyed on the session — a per-session
-	// InputRequester — could not be built on any fresh session's first turn.
-	if sess.ID == "" {
-		sess.ID = req.SessionID
-	}
+	env.runID = newRunID()
 
 	priorSteps, err := l.cfg.Steps.LastN(ctx, req.SessionID, l.cfg.HistoryWindow)
 	if err != nil {
@@ -415,551 +412,65 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 		l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "history rehydrate failed: " + err.Error()})
 		priorSteps = nil
 	}
-	// stepsWritten counts this Run's own steps. It used to start at the
-	// size of the history window just read, which made RunResult.Steps
-	// report the window plus the run instead of the run, and made the
-	// step's position repeat once a session outgrew the window. The
-	// store's Seq is the position now; this is only a count.
-	var stepsWritten int32
 
-	writeStep := func(step RunStep) {
-		step.Seq = 0 // the store assigns it
-		step.SessionID = req.SessionID
-		step.CreatedAt = l.cfg.Now()
-		// Persisted, unlike the live RunEvent stream — a durable trace a
-		// human might review later is exactly the kind of surface
-		// Config.Redactor exists to protect, arguably more than the
-		// transient callback.
-		step.Content = l.cfg.Redactor.Apply(step.Content)
-		if _, err := l.cfg.Steps.Append(ctx, step); err != nil {
-			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "persist step failed: " + err.Error()})
-		}
-		stepsWritten++
-	}
-
-	// Persist the user turn first so multi-turn rehydrate sees it on
-	// the next Run.
-	writeStep(RunStep{
-		StepType: "user",
-		Content:  req.Message,
-		ToolArgs: json.RawMessage(`{}`),
-	})
-	l.emit(req.OnEvent, RunEvent{Type: "user", Content: req.Message})
-
-	var sysPromptCaptured string
-	var dataBytesCarried int64
-	// answerWarnings and answerCorrections live across turns: the limit is
-	// per Run, and the warnings end up in the RunResult.
-	var answerWarnings []string
-	answerCorrections := 0
+	var tokens CallTokens
+	var final string
 	finalize := func(status string) RunResult {
 		summary := FinalizeSummary{
 			Status:           status,
-			PromptTokens:     usage.prompt.Load(),
-			CompletionTokens: usage.completion.Load(),
-			StepCount:        stepsWritten,
+			PromptTokens:     tokens.Prompt,
+			CompletionTokens: tokens.Completion,
+			StepCount:        int32(len(env.written)),
 			DurationMs:       int32(time.Since(runStart).Milliseconds()),
-			DataBytesCarried: dataBytesCarried,
+			DataBytesCarried: env.dataBytes,
 		}
 		if err := l.cfg.Sessions.Finalize(ctx, req.SessionID, summary); err != nil {
 			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "finalize failed: " + err.Error()})
 		}
 		return RunResult{
-			RunID:        req.SessionID,
-			FinalText:    l.cfg.Redactor.Apply(usage.lastFinal),
-			Steps:        int(stepsWritten),
+			SessionID:    req.SessionID,
+			RunID:        env.runID,
+			FinalText:    l.cfg.Redactor.Apply(final),
+			Steps:        len(env.written),
 			Status:       status,
-			SystemPrompt: sysPromptCaptured,
+			SystemPrompt: env.sysPrompt,
 			Tokens: TokenUsage{
 				Prompt:     summary.PromptTokens,
 				Completion: summary.CompletionTokens,
 			},
-			DataBytesCarried: dataBytesCarried,
-			AnswerWarnings:   answerWarnings,
+			DataBytesCarried: env.dataBytes,
+			AnswerWarnings:   env.answerWarnings,
 		}
 	}
 
-	buildCtx, buildSpan := l.tracer.Start(ctx, spanSandboxBuild)
-	sb, cleanup, err := l.cfg.SandboxBuilder.Build(buildCtx, sess, req.Scope, func(evt sandbox.Event) {
-		l.emit(req.OnEvent, RunEvent{
-			Type:    "sandbox_event",
-			Content: evt.Summary,
-			Args: map[string]any{
-				"kind":    string(evt.Kind),
-				"summary": evt.Summary,
-				"detail":  evt.Detail,
-				"result":  evt.Result,
-				"payload": evt.Payload,
-			},
-		})
-	})
-	if err != nil {
-		rerr := redactErr(l.cfg.Redactor, err)
-		buildSpan.RecordError(rerr)
-		buildSpan.SetStatus(codes.Error, rerr.Error())
-	}
-	buildSpan.End()
-	if err != nil {
-		return finalize("error"), fmt.Errorf("agentloop: build sandbox: %w", err)
-	}
+	cleanup, startUsage, err := l.start(ctx, env, priorSteps, req.Message)
 	defer cleanup()
-	sb.SetPolicy(l.cfg.Policy)
-	// Before the prompt is composed, so the declarations name the finish
-	// this run honours rather than one it ignores.
-	if l.cfg.UserOutput {
-		sb.EnableUserOutput()
-	}
-
-	sandboxAPI := sb.SystemPrompt()
-	sysPrompt := composeSystemPrompt(l.cfg.Protocol, l.cfg.UserOutput, sess.SystemPrompt, sandboxAPI)
-	if req.Context != "" {
-		sysPrompt = sysPrompt + "\n\n" + req.Context
-	}
-	sysPromptCaptured = sysPrompt
-
-	model := sess.Model
-	if model == "" {
-		model = l.cfg.Model
-	}
-
-	history, stepOf := rehydrateHistory(priorSteps, l.cfg.HistoryWindow)
-	history = l.compactHistory(ctx, req, usage, history, stepOf, writeStep)
-	history = append(history, llm.Message{Role: "user", Content: req.Message})
-	// baseLen marks the end of the prior conversation, before this Run
-	// appends anything of its own — elideStaleCode uses it so eliding
-	// stale script bodies never touches an earlier run's real final
-	// answer (see shape.go).
-	baseLen := len(history)
-
-	// prevState carries the previous turn's return value into the next as
-	// `state`. Held in-process across iterations of this Run; full
-	// fidelity, never serialised into the prompt. It starts from what the
-	// session kept last time, because a session is an agent that outlives
-	// any one run, with the host's InitialState laid over it.
-	prevState, err := startingState(sess.Data, req.InitialState)
+	tokens.Prompt += startUsage.Prompt
+	tokens.Completion += startUsage.Completion
 	if err != nil {
 		return finalize("error"), err
 	}
-	emptyRetries := 0
-	proseRetries := 0
-	lastError := ""
 
-	// runTurn is one LLM round-trip plus its optional JS execution,
-	// pulled out of the loop below so its turn span (opened first thing,
-	// closed via defer on every exit) can wrap the whole thing. done
-	// means Run should return (res, turnErr) now; done == false means
-	// keep looping — res and turnErr are meaningless in that case.
-	ctxEnded := func() (RunResult, error) {
-		if cause := context.Cause(ctx); errors.Is(cause, ErrRunTimeout) {
-			l.emit(req.OnEvent, RunEvent{Type: "error", Content: cause.Error()})
-			return finalize("error"), cause
+	for {
+		step, err := l.advance(ctx, env)
+		tokens.Prompt += step.Usage.Prompt
+		tokens.Completion += step.Usage.Completion
+		if step.FinalText != "" {
+			final = step.FinalText
 		}
-		l.emit(req.OnEvent, RunEvent{Type: "error", Content: "context cancelled: " + ctx.Err().Error()})
-		return finalize("error"), ctx.Err()
-	}
-
-	runTurn := func(iter int) (res RunResult, turnErr error, done bool) {
-		tctx, turnSpan := l.tracer.Start(ctx, spanTurn, trace.WithAttributes(
-			attribute.Int(attrIteration, iter),
-		))
-		defer func() {
-			if turnErr != nil {
-				rerr := redactErr(l.cfg.Redactor, turnErr)
-				turnSpan.RecordError(rerr)
-				turnSpan.SetStatus(codes.Error, rerr.Error())
+		switch {
+		case err != nil:
+			status := step.Status
+			if status == "" {
+				status = "error"
 			}
-			turnSpan.End()
-		}()
-
-		// response_chunk events bypass l.emit (they're forwarded straight
-		// from the LLM client's streaming callback, chunk by chunk) and
-		// so can't go through the same redaction path — and can't be
-		// redacted chunk-by-chunk at all, since a secret value can split
-		// across two chunk boundaries with neither chunk containing the
-		// full substring to match against. When a Redactor is
-		// configured, suppress live streaming rather than risk a partial
-		// leak: newResponseStreamer(nil) still accumulates the full text
-		// for the post-stream DONE/JS-fence parsing below, it just emits
-		// no incremental events. The complete, redacted text still
-		// reaches the caller via the terminal "response" RunEvent.
-		streamOnEvent := req.OnEvent
-		if l.cfg.Redactor != nil {
-			streamOnEvent = nil
-		}
-		streamer := newResponseStreamer(streamOnEvent)
-		// Elide stale script bodies: their effect already lives in `state`
-		// (state) and the logs (observations), so re-sending the verbatim
-		// source every turn is pure triangular accumulation. Keep only
-		// the most recent block (for error-retry continuity) plus all logs.
-		messages := append([]llm.Message{{Role: "system", Content: sysPrompt}}, elideStaleCode(history, baseLen)...)
-		// The shape of the state this turn's script will receive is
-		// injected EPHEMERALLY — built fresh each call, never stored in
-		// history — so the digest appears exactly once.
-		if shape := dataShape(prevState); shape != "" {
-			messages = append(messages, llm.Message{
-				Role:    "user",
-				Content: "state (shape only):\n" + shape,
-			})
-			if delta := int64(len(prevState)) - int64(len(shape)); delta > 0 {
-				dataBytesCarried += delta
-			}
-		}
-		// The single chokepoint where a prompt is bounded in tokens.
-		// Everything that grows it has already happened by here —
-		// rehydration, compaction, this run's own turns, elision, the
-		// args digest — so this is the only place the real size is
-		// knowable.
-		messages = l.fitBudget(messages, req, turnSpan)
-
-		llmReq := llm.CompletionRequest{
-			Messages: messages,
-			Model:    model,
-		}
-		// Reserve is only a guarantee if the completion is actually
-		// held to it; left unset, a long answer overruns the room the
-		// trim just made for it.
-		if outCap, ok := l.cfg.ContextBudget.completionCap(); ok {
-			llmReq.MaxTokens = &outCap
-		}
-
-		llmCtx, llmSpan := l.tracer.Start(tctx, spanLLMCall, trace.WithAttributes(
-			attribute.String(attrModel, model),
-		))
-		resp, err := l.cfg.LLM.Stream(llmCtx, llmReq, streamer.onChunk)
-		if err != nil {
-			rerr := redactErr(l.cfg.Redactor, err)
-			llmSpan.RecordError(rerr)
-			llmSpan.SetStatus(codes.Error, rerr.Error())
-		} else {
-			llmSpan.SetAttributes(
-				attribute.Int64(attrPromptTok, int64(resp.InputTokens)),
-				attribute.Int64(attrCompleteTok, int64(resp.OutputTokens)),
-			)
-		}
-		llmSpan.End()
-		if err != nil {
-			// A call cut short by the run's own cap reports the cap: "context
-			// deadline exceeded" from inside a model call reads as a host
-			// that stopped answering, and it was read that way.
-			if cause := context.Cause(ctx); errors.Is(cause, ErrRunTimeout) {
-				err = cause
-			}
-			writeStep(RunStep{
-				StepType: "error",
-				Content:  err.Error(),
-				ToolArgs: json.RawMessage(`{}`),
-			})
-			l.emit(req.OnEvent, RunEvent{Type: "error", Content: err.Error()})
-			if errors.Is(err, ErrRunTimeout) {
-				return finalize("error"), err, true
-			}
-			return finalize("error"), fmt.Errorf("agentloop: llm: %w", err), true
-		}
-		usage.prompt.Add(int32(resp.InputTokens))
-		usage.completion.Add(int32(resp.OutputTokens))
-		usage.lastPrompt.Store(int32(resp.InputTokens))
-		usage.lastCompletion.Store(int32(resp.OutputTokens))
-
-		// Every call is reported before its reply is judged, so an empty or
-		// scriptless reply still leaves why it stopped and what it thought.
-		l.emit(req.OnEvent, RunEvent{
-			Type:    "llm_call",
-			Content: resp.Reasoning,
-			Args: map[string]any{
-				"finish_reason":    resp.FinishReason,
-				"reasoning_tokens": resp.ReasoningTokens,
-				"content_bytes":    len(resp.Content),
-			},
-			Tokens: &CallTokens{Prompt: int32(resp.InputTokens), Completion: int32(resp.OutputTokens)},
-		})
-
-		replyText := resp.Content
-		sigs := resp.ThoughtSignatures
-
-		// An empty completion (e.g. a reasoning model returning a 0-token
-		// reply on a large prompt) is usually transient. Don't mislabel it
-		// as a completed answer via the no-fence fallback below — retry a
-		// bounded number of times, then surface a real error. Tokens are
-		// still counted above: the call happened and (if billed) cost
-		// something even though it produced nothing.
-		if strings.TrimSpace(replyText) == "" {
-			if emptyRetries < maxEmptyRetries {
-				emptyRetries++
-				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "empty model turn, retrying"})
-				turnSpan.AddEvent("empty model turn, retrying")
-				// Output tokens with no text means the model answered in a
-				// form the provider did not pass on as text — Gemini behind
-				// an OpenAI-compatible proxy does this with code it emits as
-				// a native executable-code part. Resending the same prompt
-				// gets the same reply (proxies cache, and the model is
-				// close to deterministic), so say what arrived instead.
-				if resp.OutputTokens > 0 {
-					history = append(history,
-						llm.Message{Role: "assistant", Content: "(no text arrived)", ThoughtSignatures: sigs},
-						llm.Message{Role: "user", Content: emptyReplyCorrection},
-					)
-				}
-				return RunResult{}, nil, false
-			}
-			writeStep(RunStep{
-				StepType: "error",
-				Content:  ErrEmptyResponse.Error(),
-				ToolArgs: json.RawMessage(`{}`),
-			})
-			l.emit(req.OnEvent, RunEvent{Type: "error", Content: ErrEmptyResponse.Error()})
-			return finalize("error"), ErrEmptyResponse, true
-		}
-
-		// Legacy terminator: a "DONE" marker = final answer. answer()
-		// (handled after JS execution below) is the documented way to
-		// finish; this is a defensive fallback for a model that emits
-		// the old marker. Checked before JS extraction so an accidental
-		// ```javascript inside the final answer doesn't loop.
-		if done, final := ExtractDoneMarker(replyText); done {
-			return l.respond(req, writeStep, finalize, usage, final, sigs), nil, true
-		}
-
-		jsCode := ExtractJSBlock(replyText)
-		// A copied marker runs as a no-op, so under RequireScript it is
-		// corrected like a reply with no script rather than executed.
-		copiedMarker := l.cfg.RequireScript && isStaleCodeCopy(jsCode)
-		if jsCode == "" || copiedMarker {
-			if l.cfg.RequireScript && proseRetries < maxProseRetries {
-				proseRetries++
-				warning, correction := "reply had no script, asking again", correctionFor(replyText, finishInstruction(l.cfg))
-				if copiedMarker {
-					warning, correction = "reply copied an elided earlier script, asking again", staleCodeCorrection(finishInstruction(l.cfg))
-				}
-				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warning, Args: map[string]any{"reply": replyText}})
-				history = append(history,
-					llm.Message{Role: "assistant", Content: replyText, ThoughtSignatures: sigs},
-					llm.Message{Role: "user", Content: correction},
-				)
-				return RunResult{}, nil, false
-			}
-			if l.cfg.RequireScript {
-				writeStep(RunStep{
-					StepType: "error",
-					Content:  ErrNoScript.Error(),
-					ToolArgs: json.RawMessage(`{}`),
-				})
-				l.emit(req.OnEvent, RunEvent{Type: "error", Content: ErrNoScript.Error()})
-				return finalize("error"), ErrNoScript, true
-			}
-			// Model answered directly without a fence or a DONE marker.
-			// Treat the whole reply as the final response rather than
-			// looping pointlessly.
-			return l.respond(req, writeStep, finalize, usage, replyText, sigs), nil, true
-		}
-
-		// Run the JS. Persist before AND after so the trace shows the
-		// in-flight script even if execution panics.
-		start := time.Now()
-		writeStep(RunStep{
-			StepType: "execute_js",
-			Content:  jsCode,
-			ToolArgs: assistantArgs(sigs),
-		})
-		l.emit(req.OnEvent, RunEvent{Type: "execute_js", Content: jsCode})
-
-		var resultContent string
-		var persistBlob json.RawMessage
-
-		_, jsSpan := l.tracer.Start(tctx, spanExecuteJS)
-		sb.SetBlocks(ExtractDataBlocks(replyText))
-		// Set per Run, not per sandbox: a pooled sandbox outlives the Loop
-		// that configured it.
-		sb.SetMaxStateBytes(l.cfg.MaxStateBytes)
-		logs, ret, execErr := sb.ExecuteTurnContext(ctx, jsCode, prevState)
-		if execErr != nil && ctx.Err() != nil && errors.Is(execErr, ctx.Err()) {
-			// The Run was cancelled mid-script. That is not a script bug
-			// to feed back to the model: end the Run with the context's
-			// error, so a caller can tell cancellation from failure.
-			jsSpan.End()
-			res, err := ctxEnded()
-			return res, err, true
-		}
-		if execErr != nil {
-			rerr := redactErr(l.cfg.Redactor, execErr)
-			jsSpan.RecordError(rerr)
-			jsSpan.SetStatus(codes.Error, rerr.Error())
-		}
-		jsSpan.End()
-		resultContent = logs
-		if execErr != nil {
-			// A failing turn must NOT destroy the carry — preserve
-			// prevState so the model can fix its code and retry with the
-			// state it already built. The error is sanitized (goja's
-			// internal stack noise stripped) and, where a common failure
-			// pattern is recognised, given a concrete retry hint — both
-			// aimed at breaking the "model repeats the same mistake"
-			// attractor rather than reasoning from a raw Go error string.
-			// This does NOT end the turn — the model gets to see the error
-			// and retry next iteration — so it's recorded on jsSpan above,
-			// not returned as turnErr here.
-			clean, location, hint := describeScriptError(execErr.Error(), jsCode, 0)
-			resultContent = "Error: " + clean
-			if location != "" {
-				resultContent += "\n" + location
-			}
-			final := l.cfg.FinalError != nil && l.cfg.FinalError(clean)
-			if hint == "" && !final && l.cfg.RetryHint != nil {
-				hint = l.cfg.RetryHint(clean)
-			}
-			if hint == "" && !final {
-				hint = retryHintForError(clean)
-			}
-			if hint != "" && !final {
-				resultContent += "\n\nRETRY HINT: " + hint
-			}
-			if clean == lastError && !final {
-				resultContent += "\n\nThis is the same error as your previous script. Change the approach instead of retrying the same code."
-			}
-			lastError = clean
-			if !final {
-				resultContent += "\n(state is unchanged — fix and retry.)"
-			}
-		} else {
-			lastError = ""
-			prevState = ret // thread full-fidelity state into the next turn
-			persistBlob = ret
-			// Remarks about what the turn did to state (a Map saved as {}):
-			// not errors, so the script's logs stand and the notice follows.
-			for _, n := range sb.TakeNotices() {
-				resultContent += "\n\nNOTICE: " + n
-			}
-		}
-		finalOutput, doneCalled := "", false
-		if l.cfg.UserOutput && execErr == nil {
-			finalOutput, doneCalled = sb.TakeDone()
-			if doneCalled && strings.TrimSpace(finalOutput) == "" {
-				doneCalled = false
-				resultContent += "\n\nNOTICE: exit() was called with nothing printed, so the task is still open. print(...) the result for the user, or pass it as exit(\"message\")."
-			}
-		}
-		answerText, answered := sb.TakeAnswer()
-		if answered && execErr == nil && strings.TrimSpace(logs) != "" {
-			answered = false
-			resultContent += unreadAnswerNotice
-		}
-		if answered && l.cfg.AnswerCheck != nil {
-			hint, checkErr := l.cfg.AnswerCheck(ctx, AnswerCheckInput{Request: req, Answer: answerText, State: prevState, Logs: logs})
-			limit := l.cfg.MaxAnswerCorrections
-			if limit == 0 {
-				limit = 1
-			}
-			warn := ""
-			switch {
-			case checkErr != nil:
-				// A broken checker must not make every run fail: the
-				// answer stands and the failure is surfaced instead.
-				warn = "answer check failed, answer accepted unchecked: " + redactErr(l.cfg.Redactor, checkErr).Error()
-			case strings.TrimSpace(hint) == "":
-			case (limit > 0 && answerCorrections >= limit) || iter+1 >= l.cfg.MaxIterations:
-				// Out of corrections, or no turn left to act on the hint:
-				// accept, but do not drop what the app found.
-				warn = "answer accepted with an unresolved check: " + hint
-			default:
-				answerCorrections++
-				answered = false
-				resultContent += answerCorrectionNotice + hint
-			}
-			if warn != "" {
-				warn = l.cfg.Redactor.Apply(warn)
-				answerWarnings = append(answerWarnings, warn)
-				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warn})
-			}
-		}
-		if l.cfg.BudgetNotice && l.cfg.MaxIterations-iter-1 == 2 {
-			resultContent += "\n\nNOTICE: two replies are left before this task is cut off. If the work is done or nearly done, finish now (" +
-				finishInstruction(l.cfg) + "), saying what is finished and what is not."
-		}
-		// Redacted before the model reads it, not only before it is stored:
-		// a fetch() whose response echoes a credential back would otherwise
-		// hand that credential to the model, and so to whatever it writes.
-		userTurnContent := executionResultPrefix + "\n" + l.cfg.Redactor.Apply(resultContent)
-
-		callPrompt := usage.lastPrompt.Load()
-		callCompletion := usage.lastCompletion.Load()
-		writeStep(RunStep{
-			StepType:         "execute_js_result",
-			Content:          resultContent,
-			ToolArgs:         json.RawMessage(`{}`),
-			DurationMs:       int32(time.Since(start).Milliseconds()),
-			PromptTokens:     callPrompt,
-			CompletionTokens: callCompletion,
-		})
-		l.emit(req.OnEvent, RunEvent{
-			Type:    "execute_js_result",
-			Content: resultContent,
-			Tokens:  &CallTokens{Prompt: callPrompt, Completion: callCompletion},
-		})
-
-		if len(persistBlob) > 0 && string(persistBlob) != "{}" {
-			if err := l.cfg.Sessions.UpdateData(ctx, req.SessionID, persistBlob); err != nil {
-				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "data snapshot persist failed: " + err.Error()})
-			}
-			var parsed any
-			if err := json.Unmarshal(persistBlob, &parsed); err == nil {
-				if m, ok := parsed.(map[string]any); ok {
-					l.emit(req.OnEvent, RunEvent{Type: "data_update", Args: m})
-				}
-			}
-		}
-
-		if doneCalled {
-			return l.respond(req, writeStep, finalize, usage, finalOutput, nil), nil, true
-		}
-
-		// Terminal: answer() inside the script ends the run with its
-		// value as the final response — the in-script equivalent of the
-		// DONE marker. Checked after the data snapshot so `data` is
-		// persisted before the run returns.
-		if answered {
-			final := answerText
-			writeStep(RunStep{
-				StepType:         "response",
-				Content:          final,
-				ToolArgs:         json.RawMessage(`{}`),
-				PromptTokens:     callPrompt,
-				CompletionTokens: callCompletion,
-			})
-			l.emit(req.OnEvent, RunEvent{
-				Type:    "response",
-				Content: final,
-				Tokens:  &CallTokens{Prompt: callPrompt, Completion: callCompletion},
-			})
-			usage.lastFinal = final
+			return finalize(status), err
+		case step.Outcome == OutcomeAnswered:
 			out := finalize("completed")
 			l.emitDone(req, out)
-			return out, nil, true
-		}
-
-		history = append(history,
-			llm.Message{Role: "assistant", Content: replyText, ThoughtSignatures: sigs},
-			llm.Message{Role: "user", Content: userTurnContent},
-		)
-		return RunResult{}, nil, false
-	}
-
-	for iter := 0; iter < l.cfg.MaxIterations; iter++ {
-		if ctx.Err() != nil {
-			return ctxEnded()
-		}
-
-		if res, turnErr, done := runTurn(iter); done {
-			return res, turnErr
+			return out, nil
 		}
 	}
-
-	errMsg := fmt.Sprintf("agent exceeded max iterations (%d) without emitting DONE", l.cfg.MaxIterations)
-	writeStep(RunStep{
-		StepType: "error",
-		Content:  errMsg,
-		ToolArgs: json.RawMessage(`{}`),
-	})
-	l.emit(req.OnEvent, RunEvent{Type: "error", Content: errMsg})
-	return finalize("max_iterations"), fmt.Errorf("agentloop: %s", errMsg)
 }
 
 // unreadAnswerNotice follows the log of a script that also called
@@ -978,30 +489,6 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 // reads is one it did not need.
 const unreadAnswerNotice = "\n\nNOTICE: answer() was held, so the task is still open: this script also logged the output above, which you had not read yet. Carry on from it; to finish, call answer(result) in a script that logs nothing."
 
-// respond persists+emits a final response step and finalizes the run —
-// the two direct-answer exits (a DONE marker, or a reply with no code
-// fence) share this rather than repeating the four-event sequence twice.
-// sigs are the thought signatures of the reply text is, when text is
-// the model's own reply rather than output a script printed.
-func (l *loop) respond(req RunRequest, writeStep func(RunStep), finalize func(string) RunResult, usage *runTokenUsage, text string, sigs []string) RunResult {
-	writeStep(RunStep{
-		StepType:         "response",
-		Content:          text,
-		ToolArgs:         assistantArgs(sigs),
-		PromptTokens:     usage.lastPrompt.Load(),
-		CompletionTokens: usage.lastCompletion.Load(),
-	})
-	l.emit(req.OnEvent, RunEvent{
-		Type:    "response",
-		Content: text,
-		Tokens:  &CallTokens{Prompt: usage.lastPrompt.Load(), Completion: usage.lastCompletion.Load()},
-	})
-	usage.lastFinal = text
-	result := finalize("completed")
-	l.emitDone(req, result)
-	return result
-}
-
 func (l *loop) emitDone(req RunRequest, result RunResult) {
 	l.emit(req.OnEvent, RunEvent{
 		Type: "done",
@@ -1015,17 +502,6 @@ func (l *loop) emitDone(req RunRequest, result RunResult) {
 			}{Prompt: result.Tokens.Prompt, Completion: result.Tokens.Completion},
 		},
 	})
-}
-
-// runTokenUsage is the per-run rolling counter used by Run. Atomic in
-// case a future change fans out streamer/sandbox callbacks onto a
-// goroutine.
-type runTokenUsage struct {
-	prompt         atomic.Int32
-	completion     atomic.Int32
-	lastPrompt     atomic.Int32
-	lastCompletion atomic.Int32
-	lastFinal      string
 }
 
 // emit forwards a RunEvent to the request's callback when non-nil.
@@ -1118,27 +594,27 @@ func (l *loop) fitBudget(messages []llm.Message, req RunRequest, span trace.Span
 // every path, including the error path: a provider call that produced
 // an unusable summary still cost what it cost, and a Run whose reported
 // usage omitted it would understate the session.
-func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTokenUsage, history []llm.Message, stepOf []int64, writeStep func(RunStep)) []llm.Message {
+func (l *loop) compactHistory(ctx context.Context, env *runEnv, history []llm.Message, stepOf []int64) ([]llm.Message, CallTokens) {
+	req := env.req
 	if l.cfg.Compactor == nil {
-		return history
+		return history, CallTokens{}
 	}
 	ctx, span := l.tracer.Start(ctx, spanCompact)
 	defer span.End()
 
 	before := len(history)
 	res, err := l.cfg.Compactor.Compact(ctx, history)
-	usage.prompt.Add(res.Tokens.Prompt)
-	usage.completion.Add(res.Tokens.Completion)
+	spent := CallTokens{Prompt: res.Tokens.Prompt, Completion: res.Tokens.Completion}
 	if err != nil {
 		rerr := redactErr(l.cfg.Redactor, err)
 		span.RecordError(rerr)
 		span.SetStatus(codes.Error, rerr.Error())
 		l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "history compaction failed: " + err.Error()})
-		return history
+		return history, spent
 	}
 	if len(res.Messages) == 0 && before > 0 {
 		l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "history compaction returned nothing; keeping history"})
-		return history
+		return history, spent
 	}
 
 	// Persist the summary as a checkpoint so the NEXT Run rehydrates
@@ -1153,13 +629,16 @@ func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTok
 			if err != nil {
 				l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "compaction checkpoint not persisted: " + err.Error()})
 			} else {
-				writeStep(RunStep{
+				if err := l.write(ctx, env, RunStep{
 					StepType: StepTypeSummary,
 					Content:  res.Summary,
 					ToolArgs: marker,
-				})
-				persisted = true
-				span.SetAttributes(attribute.Int64(attrCompactRetainFrom, int64(retain)))
+				}); err != nil {
+					l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "compaction checkpoint not persisted: " + err.Error()})
+				} else {
+					persisted = true
+					span.SetAttributes(attribute.Int64(attrCompactRetainFrom, int64(retain)))
+				}
 			}
 		}
 	}
@@ -1175,7 +654,7 @@ func (l *loop) compactHistory(ctx context.Context, req RunRequest, usage *runTok
 			Args: map[string]any{"messages_before": before, "messages_after": after, "persisted": persisted},
 		})
 	}
-	return res.Messages
+	return res.Messages, spent
 }
 
 // retainFromSeq translates a compactor's message-space RetainedFrom
