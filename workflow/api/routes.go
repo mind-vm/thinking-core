@@ -1,0 +1,337 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow"
+)
+
+// The wire types are written out instead of marshalling the engine's structs:
+// those have no json tags, and a rename of a Go field must not change what
+// clients read.
+
+type agentJSON struct {
+	ID                string              `json:"id"`
+	Definition        string              `json:"definition"`
+	DefinitionVersion int                 `json:"definition_version"`
+	Status            workflow.Status     `json:"status"`
+	WaitingReason     string              `json:"waiting_reason,omitempty"`
+	WakeAt            *time.Time          `json:"wake_at,omitempty"`
+	Suspension        *sandbox.Suspension `json:"suspension,omitempty"`
+	Failure           string              `json:"failure,omitempty"`
+	BudgetMicros      *int64              `json:"budget_micros,omitempty"`
+	BudgetUsedMicros  int64               `json:"budget_used_micros"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
+}
+
+func agentOf(a workflow.Agent) agentJSON {
+	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
+		WaitingReason: a.WaitingReason, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
+		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
+}
+
+type approvalJSON struct {
+	ID             string          `json:"id"`
+	AgentID        string          `json:"agent_id"`
+	Func           string          `json:"func"`
+	Class          string          `json:"class"`
+	Question       string          `json:"question"`
+	Reason         string          `json:"reason,omitempty"`
+	Targets        []string        `json:"targets"`
+	Payload        json.RawMessage `json:"payload"`
+	Script         string          `json:"script"`
+	Status         string          `json:"status"`
+	DecidedBy      string          `json:"decided_by,omitempty"`
+	DecisionReason string          `json:"decision_reason,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	ExpiresAt      time.Time       `json:"expires_at"`
+	DecidedAt      *time.Time      `json:"decided_at,omitempty"`
+}
+
+type stepJSON struct {
+	Seq              int64           `json:"seq"`
+	RunID            string          `json:"run_id"`
+	Type             string          `json:"type"`
+	Content          string          `json:"content"`
+	ToolArgs         json.RawMessage `json:"tool_args,omitempty"`
+	DurationMs       int32           `json:"duration_ms"`
+	PromptTokens     int32           `json:"prompt_tokens"`
+	CompletionTokens int32           `json:"completion_tokens"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+func stepOf(s agentloop.RunStep) stepJSON {
+	return stepJSON{Seq: s.Seq, RunID: s.RunID, Type: s.StepType, Content: s.Content, ToolArgs: s.ToolArgs,
+		DurationMs: s.DurationMs, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, CreatedAt: s.CreatedAt}
+}
+
+func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Definition   string          `json:"definition"`
+		Version      int             `json:"version"`
+		Message      string          `json:"message"`
+		InitialState json.RawMessage `json:"initial_state"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if req.Definition == "" || req.Message == "" || req.Version < 0 {
+		writeError(w, http.StatusBadRequest, "definition and message are required")
+		return
+	}
+	if len(req.InitialState) > 0 && !json.Valid(req.InitialState) {
+		writeError(w, http.StatusBadRequest, "initial_state must be JSON")
+		return
+	}
+	a, err := s.eng.Start(r.Context(), tenantOf(r), workflow.StartSpec{
+		Definition: req.Definition, Version: req.Version, Message: req.Message, InitialState: req.InitialState})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, agentOf(a))
+}
+
+func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
+	list, err := s.eng.Agents(r.Context(), tenantOf(r), workflow.Status(r.URL.Query().Get("status")))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]agentJSON, len(list))
+	for i, a := range list {
+		out[i] = agentOf(a)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+}
+
+func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	a, err := s.eng.Get(r.Context(), tenantOf(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOf(a))
+}
+
+// control runs a state change and answers with the agent as it is after it.
+func (s *Server) control(w http.ResponseWriter, r *http.Request, do func(tenant, id string) error) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	tenant := tenantOf(r)
+	if err := do(tenant, id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	a, err := s.eng.Get(r.Context(), tenant, id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOf(a))
+}
+
+func (s *Server) message(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message string `json:"message"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if req.Message == "" {
+		writeError(w, http.StatusBadRequest, "message is required")
+		return
+	}
+	s.control(w, r, func(tenant, id string) error { return s.eng.Message(r.Context(), tenant, id, req.Message) })
+}
+
+func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
+	s.control(w, r, func(tenant, id string) error { return s.eng.Pause(r.Context(), tenant, id) })
+}
+
+func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message string `json:"message"`
+	}
+	if !decode(w, r, &req, true) {
+		return
+	}
+	s.control(w, r, func(tenant, id string) error { return s.eng.Resume(r.Context(), tenant, id, req.Message) })
+}
+
+func (s *Server) kill(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hard bool `json:"hard"`
+	}
+	if !decode(w, r, &req, true) {
+		return
+	}
+	s.control(w, r, func(tenant, id string) error { return s.eng.Kill(r.Context(), tenant, id, req.Hard) })
+}
+
+// input answers the ask() the agent is waiting on. The agent has at most one
+// open question, so the body needs no input id; one may be given to make sure
+// the answer is for the question the client saw.
+func (s *Server) input(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		InputID string          `json:"input_id"`
+		Value   json.RawMessage `json:"value"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if len(req.Value) == 0 || !json.Valid(req.Value) {
+		writeError(w, http.StatusBadRequest, "value is required and must be JSON")
+		return
+	}
+	tenant := tenantOf(r)
+	if _, err := s.eng.Get(r.Context(), tenant, id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	pending, err := s.eng.Inputs(r.Context(), tenant, "pending")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	inputID := ""
+	for _, in := range pending {
+		if in.AgentID == id && (req.InputID == "" || req.InputID == in.ID) {
+			inputID = in.ID
+		}
+	}
+	if inputID == "" {
+		if req.InputID != "" {
+			writeError(w, http.StatusNotFound, "not found")
+		} else {
+			writeError(w, http.StatusConflict, "the agent is not waiting for input")
+		}
+		return
+	}
+	if err := s.eng.Answer(r.Context(), tenant, inputID, req.Value, r.Header.Get("X-Actor")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	a, err := s.eng.Get(r.Context(), tenant, id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOf(a))
+}
+
+func (s *Server) steps(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	after, ok1 := queryInt(r, "after")
+	limit, ok2 := queryInt(r, "limit")
+	if !ok1 || !ok2 {
+		writeError(w, http.StatusBadRequest, "after and limit must be non-negative integers")
+		return
+	}
+	steps, err := s.eng.Steps(r.Context(), tenantOf(r), id, after, int(limit))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]stepJSON, len(steps))
+	for i, st := range steps {
+		out[i] = stepOf(st)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"steps": out})
+}
+
+func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
+	list, err := s.eng.Approvals(r.Context(), tenantOf(r), r.URL.Query().Get("status"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]approvalJSON, len(list))
+	for i, a := range list {
+		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Question: a.Question, Reason: a.Reason,
+			Targets: a.Targets, Payload: a.Payload, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
+			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var req struct {
+		Approve *bool  `json:"approve"`
+		Reason  string `json:"reason"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if req.Approve == nil {
+		writeError(w, http.StatusBadRequest, "approve (true or false) is required")
+		return
+	}
+	// The actor is whatever the caller's own system says it is: the token
+	// identifies the tenant, not the person, and the record should name the person.
+	err := s.eng.Decide(r.Context(), tenantOf(r), id, workflow.Decision{
+		Approve: *req.Approve, Reason: req.Reason, By: r.Header.Get("X-Actor")})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	status := "denied"
+	if *req.Approve {
+		status = "approved"
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": status})
+}
+
+func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model             string          `json:"model"`
+		SystemPrompt      string          `json:"system_prompt"`
+		Packs             []string        `json:"packs"`
+		AllowIrreversible []string        `json:"allow_irreversible"`
+		Limits            workflow.Limits `json:"limits"`
+		Pricing           json.RawMessage `json:"pricing"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" || req.Model == "" {
+		writeError(w, http.StatusBadRequest, "a definition needs a model")
+		return
+	}
+	if len(req.Pricing) > 0 && !json.Valid(req.Pricing) {
+		writeError(w, http.StatusBadRequest, "pricing must be JSON")
+		return
+	}
+	d, err := s.eng.PutDefinition(r.Context(), tenantOf(r), workflow.Definition{
+		ID: id, Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
+		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": d.ID, "version": d.Version, "created_at": d.CreatedAt})
+}

@@ -1,0 +1,143 @@
+// Package api is the HTTP face of the workflow engine: agents started over
+// POST, watched over Server-Sent Events, decided over another POST.
+//
+// Every route under /v1 acts for exactly one tenant, the one the bearer token
+// belongs to. An id of another tenant's agent is a 404, the same as an id
+// that does not exist.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mind-vm/thinking-core/workflow"
+)
+
+const maxBody = 1 << 20
+
+// Config is what a Server needs. Engine may be insert-only: nothing here
+// runs a phase.
+type Config struct {
+	Engine *workflow.Engine
+	// Pool is the engine's database; the API reads tenants from it to
+	// authenticate.
+	Pool *pgxpool.Pool
+	// Hub supplies live wake-ups to the streams; the caller runs it.
+	Hub    *Hub
+	Logger *slog.Logger
+	// Heartbeat is the idle interval of a stream. Default 15s, under the 30 to
+	// 60s at which common proxies drop a silent connection.
+	Heartbeat time.Duration
+}
+
+// Server is the HTTP handler.
+type Server struct {
+	eng       *workflow.Engine
+	pool      *pgxpool.Pool
+	hub       *Hub
+	log       *slog.Logger
+	heartbeat time.Duration
+}
+
+// New returns the handler for the API.
+func New(cfg Config) http.Handler {
+	s := &Server{eng: cfg.Engine, pool: cfg.Pool, hub: cfg.Hub, log: cfg.Logger, heartbeat: cfg.Heartbeat}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.heartbeat <= 0 {
+		s.heartbeat = 15 * time.Second
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("POST /v1/agents", s.createAgent)
+	mux.HandleFunc("GET /v1/agents", s.listAgents)
+	mux.HandleFunc("GET /v1/agents/{id}", s.getAgent)
+	mux.HandleFunc("POST /v1/agents/{id}/messages", s.message)
+	mux.HandleFunc("POST /v1/agents/{id}/pause", s.pause)
+	mux.HandleFunc("POST /v1/agents/{id}/resume", s.resume)
+	mux.HandleFunc("POST /v1/agents/{id}/kill", s.kill)
+	mux.HandleFunc("POST /v1/agents/{id}/input", s.input)
+	mux.HandleFunc("GET /v1/agents/{id}/steps", s.steps)
+	mux.HandleFunc("GET /v1/agents/{id}/stream", s.stream)
+	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
+	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
+	mux.HandleFunc("PUT /v1/definitions/{id}", s.putDefinition)
+	return s.auth(mux)
+}
+
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// validID guards the engine calls that hand an id to a uuid column: Postgres
+// would answer a malformed one with an error, and that must be a 404.
+func validID(id string) bool { return uuidRe.MatchString(id) }
+
+// fail maps the engine's errors onto status codes. Anything else is ours, and
+// its text stays in the log: it can name a table or a query.
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, workflow.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, workflow.ErrState):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		s.log.Error("workflow/api: request failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// decode reads a JSON body into v. An empty body is allowed when optional:
+// pause and resume have nothing to say. Unknown fields are refused, so a typo
+// in an option is a 400 and not a silently ignored setting.
+func decode(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if errors.Is(err, io.EOF) && optional {
+		return true
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// pathAgent is the agent id of the route, or false after answering 404.
+func pathAgent(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		writeError(w, http.StatusNotFound, "not found")
+		return "", false
+	}
+	return id, true
+}
+
+func queryInt(r *http.Request, name string) (int64, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	return n, err == nil && n >= 0
+}
