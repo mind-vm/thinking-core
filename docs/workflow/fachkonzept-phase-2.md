@@ -85,6 +85,65 @@ Phase 2 macht aus diesem Prinzip zwei Regeln:
   der speichernde Prozess die Packs der Worker nicht kennen muss; dort warnt
   der Worker.
 
+## Abweichungen, die ausgeliefert wurden (Stand Phase 2.3)
+
+Die Skizze in Abschnitt 10 ist die ursprüngliche Absicht. Ausgeliefert ist
+sie so ([Leitbeispiel](../../workflow/examples/rechnungsfreigabe/README.md)):
+
+- **Kein `await`.** Die Bausteine sind synchron; ein Skript wird an der
+  wartenden Stelle angehalten und später von oben neu abgespielt. `await`,
+  `async` und Generatoren lehnt `CheckWorkflow` beim Speichern ab, mit dem
+  Hinweis, wie es richtig geht.
+- **Kein `call()`.** Eine gegatete Funktion ruft das Skript direkt auf
+  (`createInvoice(k)`). Auch `call(...)` und `signal(...)` werden mit einem
+  Verweis auf den 2.3-Weg abgelehnt, statt erst zur Laufzeit zu scheitern.
+- **`signal()` ist auf 2.4 verschoben.** Es braucht eine Eingangsfläche, eine
+  Tabelle, die ein Signal vor dem Warten puffert, einen Korrelationsschlüssel
+  und Fristen: genau die Auslöser von 2.4. Das Leitbeispiel schläft stattdessen
+  (`sleep(input.mahnfrist ?? ms("30d"))`) und liest danach den Zahlungsstand
+  mit einer `Read`-Funktion. Die Absicht aus Abschnitt 16 bleibt.
+- **`when("Beschriftung", bedingung)` um jede Bedingung, `stage()` nur auf der
+  obersten Ebene.** Damit bleibt jede veröffentlichte Version zeichenbar
+  (Abschnitt 20). Folge: Eine Stufe lässt sich nicht innerhalb eines Zweigs
+  setzen; ein abgelehnter Lauf endet in der Stufe, in der er abgelehnt wurde.
+- **Die Bausteine nimmt der Skript-Prüfer beim Namen:** Keine Aliase, kein
+  Überdecken, nicht als Wert weitergegeben, nicht über `globalThis`.
+- **Ausgabe-Schema:** Eine Teilmenge (`type`, `properties`, `required`,
+  `items`, `enum`, `minimum`, `maximum`); jedes andere Schlüsselwort wird beim
+  Speichern abgelehnt. Das Modell sieht das Schema im Systemprompt und bei
+  einer Verletzung eine Korrektur als Schritt; nach der Korrektur-Grenze
+  liefert `agent()` den Fehler, und der Simulator urteilt über eine
+  vorgegebene Antwort genauso wie die Engine. Ohne Schema ändert sich nichts.
+- **`approve(rolle, daten, {ttl})` geht durch das Gate**, nicht um es herum:
+  Die Frage ist an die Rolle gerichtet, die Regeln des Mandanten spielen keine
+  Rolle, jeder Aufruf ist eine eigene Frage. Das Nein und der Ablauf der Frist
+  werden zu `false`; jeder andere Fehler wirft weiter. Im Skript sind
+  Ablehnung und Ablauf nicht zu unterscheiden.
+- **Kinder sind Agents** mit Eltern-Verweis; ein Workflow darf nur Agents
+  aufrufen, keine Workflows. Jedes Kind hat sein eigenes Budget, ein Gesamtbudget
+  je Instanz gibt es nicht; höchstens 20 Kinder je Lauf.
+- **`all`/`race` nehmen Zweige der Form `() => agent(name, eingabe)`** (oder
+  `approve` in `all`). Eine Frist (`{timeout}`) gibt es nur dort, nicht an
+  `agent()` oder `approve()` allein; sie wirft `WorkflowTimeout`. `all` meldet
+  den ersten gescheiterten Zweig in Listenreihenfolge, `race` gewinnt das
+  Kind, das zuerst fertig ist, und beendet die übrigen. Wirft ein Skript,
+  nachdem es Kinder gestartet hat, werden sie beendet (Modus `cancel`).
+- **`kill --version` setzt die Version außer Dienst.** Eine neue Instanz auf
+  ihr ist ein Konflikt; sonst würde ein späterer Auslöser genau die Version
+  starten, die man gerade angehalten hat.
+- **`continueAsNew` trägt Daten nur im Zustand**, nie als Nutzertext: Was ein
+  Agent geliefert hat, würde sonst als von einem Menschen geschrieben gelten und
+  die Prüfung auf fremde Ziele umgehen. Die Simulation endet an der
+  Fortsetzung; sie ist als Aufruf mit Argument sichtbar, wird aber nicht als
+  zweite Instanz gefahren.
+- **Aufrufgrenze:** Ein Workflow darf höchstens 500 gegatete Aufrufe je Lauf
+  machen (eine Definition kann sie senken); `continueAsNew` ist der Weg darüber.
+- **Beobachtung** gilt für jede Definition, nicht nur für Workflows; das
+  Webhook-Ereignis heißt `watched`.
+- **Eigene Funktionen braucht der Host.** Der Standard-Befehl `workflow
+  simulate` kennt `createInvoice`, `zahlungsstatus` und `notify` nicht; das
+  Beispiel bringt einen Befehl mit, der sie anmeldet.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -653,7 +712,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
 | **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
 | **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
-| **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
+| **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
 | **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |

@@ -127,6 +127,99 @@ fails the agent instead of delivering either version. An irreversible function
 that is not an Effect keeps running inline, at-least-once, and is logged once
 as such. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
 
+## Workflows
+
+A workflow is a JavaScript program a person wrote, run durably by the same loop
+as an agent ([ADR-0027](../docs/adr/0027-a-workflow-is-a-program-run-of-the-agent-loop.md)):
+the model is never asked what to do next. It waits for people and for other
+agents without holding a process, survives a restart, and goes through the same
+gate as everything else. A judgment inside it is delegated to an agent. The lead
+example, with eight scenarios, is
+[`examples/rechnungsfreigabe`](examples/rechnungsfreigabe/README.md).
+
+**Definition.** `{"id", "kind": "workflow", "code" | "code_file", "agents": ["klassifizieren@1"],
+"packs", "allow_irreversible", "limits", "watch_count"}`. `agents` names the
+agent definitions the script may call, each pinned to a version (without `@n`,
+the latest at publish). A workflow cannot name another workflow. `code` is at
+most 256 KiB, and `MaxCallsPerScript` defaults to 500 (a definition can lower
+it; `continueAsNew` is the way past it). The input is any JSON and is
+`input` in the script.
+
+**Builtins.** All are synchronous: there is no `await`, and no `call()`.
+
+| Call | Does |
+| --- | --- |
+| `agent(name, input, {budgetMicros?})` | runs a child agent and returns its answer; throws if it fails. With an `output_schema` on the agent the answer is an object |
+| `approve(role, data, {ttl?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
+| `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
+| `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
+| `sleep(ms)`, `ask(...)` | as for agents |
+| `stage(name)` | a named section of the process, in the feed and in the report |
+| `when(label, condition)` | wraps every `if`, `switch` and `?:` test, so the flow can be drawn |
+| `continueAsNew(x)` | `return continueAsNew(x)`: ends this run and starts a fresh one with `x` as `input`, carried in state only |
+| `ms("30d")` | a duration in milliseconds |
+
+Host functions registered by the embedder (`Capabilities`, `Effects`) are
+called by name, directly, and keep their class: a `Write` is gated, an `Effect`
+goes through the outbox. A workflow cannot use the `ai` pack: judgment is an
+agent's.
+
+**Rules.** `scriptcheck.CheckWorkflow` refuses at publish, at draft simulation
+and in `workflow check`: a non-literal first argument of `agent`, `approve`,
+`stage` and `when`; a builtin that is aliased, shadowed, passed as a value or
+reached through `globalThis`; an `agent()` name not in `agents`; `stage()`
+anywhere but a top-level statement; `agent`/`approve` inside a function other
+than the thunk of an `all`/`race`; a branch that is not a single call; an
+`if` whose test is not a `when`; `await`, `async`, generators, `signal`,
+`answer`, `done`, `exit`, `state`. The message names the line and the fix.
+
+**What a wait costs.** A script that waits (an approval, a child, `sleep`) is
+run again from the top when it wakes. Calls before the waiting one come back
+from the call cache, so only code outside gated calls runs twice. A handler
+that has had a side effect must return an error, not throw. See
+[ADR-0028](../docs/adr/0028-children-are-agents-a-parent-waits-on-an-event-suspension.md).
+
+**Output schema.** An agent definition may carry `output_schema`, a documented
+subset (`type`, `properties`, `required`, `items`, `enum`, `minimum`,
+`maximum`; any other keyword is refused at publish). The model is told the
+schema in its system prompt and corrected on a violation; `agent()` throws if
+the answer still does not fit. An agent without one is unchanged.
+
+**Taint.** An address that only a child agent produced, and that no person
+wrote, needs approval before an Effect sends to it, exactly as one read from a
+web page does.
+
+**Watched versions and kill.** The first instances of a new version are
+watched (`watch_count`, default 20): their events carry `watched` and the
+version, the `watched` webhook event reports start, completion and every
+failure, and traces are marked. `workflow definition unwatch` ends it by hand;
+`workflow kill --version N [--hard]` stops every running instance of that
+version and retires it, so it starts no more.
+
+**Simulation.** `workflow simulate` and `POST /v1/simulations` run a workflow
+scenario (`workflow: id`, or an inline `definition:` with `kind: workflow`) with
+nothing real behind it. `input:` is any JSON; `agents:` answers each child with
+`returns`/`error` or runs it with scripted `llm:` replies; `answers.approvals`
+is keyed `approve:<role>`; `expect:` takes `stages`, `output` (a JSON subset),
+`agents` and the rest. The clock is virtual, so a 30-day `sleep` costs nothing,
+and a `race` is won by the child that ends first in virtual time. A simulation
+of `continueAsNew` stops at the continuation. The simulator and the engine use
+one decision and delivery code for `all`/`race`/timeouts; a parity test holds
+them together, and `TestRechnungsfreigabeE2E` holds the engine to the
+example's scenario files.
+
+**CLI.** `workflow check --file def.json` (offline), `definition put`,
+`definition unwatch`, `kill --version`, `simulate --definitions DIR --scenario
+FILE|DIR`. A host that registers functions builds its own command with
+`cli.Run` (see `examples/rechnungsfreigabe/cmd/rechnungsfreigabe`): the stock
+binary registers none.
+
+**API.** `PUT /v1/definitions/{id}` takes a workflow with `kind`, `code` and
+`agents`; `POST /v1/agents` starts an instance with `input`; `GET
+/v1/agents?parent=` lists its children; `POST /v1/approvals/{id}` is decided by
+a principal with the role the script named. Migrations 0011 to 0015 add the
+tables.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <token>`, a tenant token or a
@@ -166,6 +259,8 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
 | `GET /v1/approvals?status=` | the tenant's approvals |
 | `POST /v1/approvals/{id}` | `{approve, reason?}`; `409` if already decided or the agent is not waiting for it |
+| `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
+| `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
 | `GET /v1/webhooks` | admin: `{webhooks: [{id, url, events, created_at}]}`, never the secret |
 | `DELETE /v1/webhooks/{id}` | admin: stops it and drops what it had not delivered; `204` |

@@ -1,0 +1,18 @@
+# Scheitert der Agent für das Anschreiben, geht die Rechnung trotzdem mit dem
+# Standardtext hinaus: Das Anschreiben ist nicht wichtig genug, um sie aufzuhalten.
+name: anschreiben_scheitert
+workflow: rechnungsfreigabe
+input:
+  auftrag: "Müller GmbH bestellt Wartung für 4200 EUR, Rechnung an buchhaltung@mueller.example"
+agents:
+  klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 4200, email: "buchhaltung@mueller.example" } }
+  anschreiben: { error: "das Modell ist nicht erreichbar" }
+functions:
+  zahlungsstatus: { returns: { bezahlt: true } }
+expect:
+  status: completed
+  output: { status: bezahlt, rechnung: R-0001 }
+  effects:
+    - { call: notify, target: "buchhaltung@mueller.example", count: 1 }
+  agents:
+    - { name: anschreiben, status: failed }

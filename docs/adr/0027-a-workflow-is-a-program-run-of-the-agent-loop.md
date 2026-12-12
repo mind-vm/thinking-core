@@ -1,12 +1,12 @@
 # ADR-0027: A workflow is a program run of the agent loop
 
-- **Status:** Exploring
-- **Confidence:** Low — the core mechanism is tested and mutation-checked; no workflow engine runs on it yet
+- **Status:** Working
+- **Confidence:** Medium — the mechanism carries the workflow engine end to end (definitions, children, approvals, all/race, simulation) and the lead example runs on it against Postgres with real processes; no tenant has run one under real load yet
 - **Decided:** 2026-12-12
 - **Last reviewed:** 2026-12-12
 - **Consumers:** the workflow engine ([ADR-0020](0020-workflow-engine-as-its-own-module.md)),
-  once it runs workflow definitions; any host that wants a run whose script it
-  writes itself.
+  which runs every workflow definition as one; any host that wants a run whose
+  script it writes itself.
 
 ## Context
 
@@ -69,6 +69,15 @@ comes from.
 the log from the loop with no second runtime. No prompt changes: the golden
 file is byte-identical.
 
+**What shipped on it.** The engine wraps a workflow's code and starts it as a
+program run; `agent()` starts a child agent and waits on an event suspension
+([ADR-0028](0028-children-are-agents-a-parent-waits-on-an-event-suspension.md));
+`approve(role)`, `all`, `race`, `sleep` and `continueAsNew` are builtins over
+the same suspension; the simulator runs the same wrapped script. No default
+prompt moved. `continueAsNew` starts a fresh run whose only carrier is the
+state, never a user step, so data an agent produced cannot be laundered into
+text a person wrote.
+
 **Costs.** A program run that fails before its script is stored is over, not
 retried; the host starts a new one. A later agent-style run in the same
 session would rehydrate the program run's steps as history, so hosts keep
@@ -91,3 +100,5 @@ exist.
 ## Revisions
 
 - 2026-12-12 — Written with the core change (Phase 2.3, PR1).
+- 2026-12-12 — Working: the workflow engine, the simulator and the lead example
+  (`workflow/examples/rechnungsfreigabe`) run on it (Phase 2.3, PR3a to PR9).

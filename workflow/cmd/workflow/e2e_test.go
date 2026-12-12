@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 	"github.com/mind-vm/thinking-core/workflow/internal/pgtest"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
 const wait = 30 * time.Second
@@ -154,8 +157,15 @@ func newStack(t *testing.T, packs string, replies ...string) *stack {
 // irreversible functions (a JSON list body such as `"notify"`).
 func newStackAllowing(t *testing.T, packs, allow string, replies ...string) *stack {
 	t.Helper()
+	return newStackOn(t, packs, allow, fakellm.New(t, replies...))
+}
+
+// newStackOn is newStackAllowing over a model endpoint the caller built, for
+// a test whose agents each need a script of their own (fakellm.NewByModel).
+func newStackOn(t *testing.T, packs, allow string, srv *fakellm.Server) *stack {
+	t.Helper()
 	pool := pgtest.New(t)
-	st := &stack{t: t, pool: pool, llm: fakellm.New(t, replies...), counts: t.TempDir()}
+	st := &stack{t: t, pool: pool, llm: srv, counts: t.TempDir()}
 	bins := t.TempDir()
 	st.realBin, st.countBin = filepath.Join(bins, "workflow"), filepath.Join(bins, "workflow-counting")
 	goBuild(t, st.realBin, ".")
@@ -485,7 +495,7 @@ func TestWorkerExitsWhenOverItsMemoryLimitE2E(t *testing.T) {
 // worker, and the next one delivers once.
 func TestCrashAfterEffectE2E(t *testing.T) {
 	st := newStackAllowing(t, `"countWrite","notify","gate"`, `"notify"`,
-		fakellm.Script("countWrite(\"a\");\nnotify(\"bob@x\");\ngate(\"x\");\nanswer(\"done\")"))
+		fakellm.Script("countWrite(\"a\");\nnotify(\"bob@x\", \"s\", \"t\");\ngate(\"x\");\nanswer(\"done\")"))
 	base := st.server()
 	flags := []string{"--phase-window=1s", "--phase-timeout=5s", "--job-timeout=8s", "--rescue-after=10s"}
 	worker := st.worker(nil, flags...)
@@ -597,5 +607,287 @@ func TestKillVersionE2E(t *testing.T) {
 	st.api(base, "GET", "/v1/definitions/napper/versions/2", nil, &d)
 	if d.WatchEndedAt == nil || d.RetiredAt != nil {
 		t.Fatalf("version 2 after unwatch = %+v, want a closed watch and not retired", d)
+	}
+}
+
+// exampleDir is the lead example, as it ships.
+const exampleDir = "../../examples/rechnungsfreigabe"
+
+// rfCase is one run of the example in the engine, described by the scenario
+// the simulator runs: the same file says what the model answers, what the
+// bank says, what finance decides, and what must come out. If the engine and
+// the simulator drift apart, one of them fails this file.
+type rfCase struct {
+	sc       *scenario.Scenario
+	paid     bool
+	decision string
+}
+
+func loadRF(t *testing.T, name string) rfCase {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(exampleDir, "scenarios", name+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := scenario.Parse(b)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	c := rfCase{sc: sc}
+	if f, ok := sc.Functions["zahlungsstatus"]; ok {
+		var z struct{ Bezahlt bool }
+		if err := json.Unmarshal(f.Returns, &z); err != nil {
+			t.Fatal(err)
+		}
+		c.paid = z.Bezahlt
+	}
+	if a, ok := sc.Answers.Approvals["approve:finance"]; ok && len(a.Each) > 0 {
+		c.decision = a.Each[0].Decision
+	}
+	return c
+}
+
+// agentReplies is what the model says for each of the scenario's stubbed
+// agents: the stub's value, as the answer the agent's output schema asks for.
+func (c rfCase) agentReplies(into map[string][]string) {
+	for name, a := range c.sc.Agents {
+		if a.Returns != nil {
+			into[name] = append(into[name], fakellm.Script("answer("+string(a.Returns)+")"))
+		}
+	}
+}
+
+// subset reports whether every key of want is in got with the same value, as
+// Expect.Output means it.
+func subset(want, got any) bool {
+	if w, ok := want.(map[string]any); ok {
+		g, ok := got.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, v := range w {
+			if !subset(v, g[k]) {
+				return false
+			}
+		}
+		return true
+	}
+	return reflect.DeepEqual(want, got)
+}
+
+// TestRechnungsfreigabeE2E runs the lead example with real processes: a
+// server and a worker, a Postgres database, a scripted model for the two
+// agents, and a person with the role finance who answers the question the
+// workflow asks. Each case is a scenario file of the example, so what the
+// simulator promised is what the engine is held to.
+func TestRechnungsfreigabeE2E(t *testing.T) {
+	cases := []string{"ueber_limit_freigegeben", "ueber_limit_abgelehnt", "nicht_bezahlt_erinnerung"}
+	loaded := map[string]rfCase{}
+	replies := map[string][]string{}
+	for _, n := range cases {
+		loaded[n] = loadRF(t, n)
+		loaded[n].agentReplies(replies)
+	}
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, replies))
+
+	// The definitions as the example ships them, but with the model each
+	// agent asks for named after the agent, so the scripted endpoint can
+	// answer each with its own script.
+	dir := t.TempDir()
+	for _, n := range []string{"klassifizieren", "anschreiben"} {
+		var def map[string]any
+		b, err := os.ReadFile(filepath.Join(exampleDir, n+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &def); err != nil {
+			t.Fatal(err)
+		}
+		def["model"] = n
+		b, _ = json.Marshal(def)
+		f := filepath.Join(dir, n+".json")
+		if err := os.WriteFile(f, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out := st.run("definition", "put", "--tenant", st.tenant, "--file", f); !strings.Contains(out, "version 1") {
+			t.Fatalf("definition put %s: %q", n, out)
+		}
+	}
+	for _, n := range []string{"rechnungsfreigabe.json", "workflow.js"} {
+		b, err := os.ReadFile(filepath.Join(exampleDir, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, n), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := st.run("definition", "put", "--tenant", st.tenant, "--file", filepath.Join(dir, "rechnungsfreigabe.json")); !strings.Contains(out, "version 1") {
+		t.Fatalf("definition put workflow: %q", out)
+	}
+	var fiona string
+	for _, l := range strings.Split(st.run("principal", "create", "--tenant", st.tenant, "--name", "fiona", "--roles", "finance"), "\n") {
+		if v, ok := strings.CutPrefix(l, "token="); ok {
+			fiona = v
+		}
+	}
+	if fiona == "" {
+		t.Fatal("principal create printed no token")
+	}
+	base := st.server()
+	st.worker(nil)
+
+	call := func(token, method, path string, body, out any) int {
+		t.Helper()
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, base+path, rd)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if out != nil {
+			_ = json.NewDecoder(resp.Body).Decode(out)
+		}
+		return resp.StatusCode
+	}
+
+	for _, name := range cases {
+		c := loaded[name]
+		t.Run(name, func(t *testing.T) {
+			if c.paid {
+				_ = os.WriteFile(filepath.Join(st.counts, "paid"), nil, 0o644)
+			} else {
+				_ = os.Remove(filepath.Join(st.counts, "paid"))
+			}
+			notifyBefore := count(t, st.counts, "notify")
+			invoicesBefore := count(t, st.counts, "createInvoice")
+
+			// A short Mahnfrist: the example's default is 30 days.
+			var input map[string]any
+			if err := json.Unmarshal(c.sc.Input, &input); err != nil {
+				t.Fatal(err)
+			}
+			input["mahnfrist"] = 500
+			var ag struct{ ID string }
+			if code := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "rechnungsfreigabe", "input": input}, &ag); code != http.StatusCreated {
+				t.Fatalf("start = %d", code)
+			}
+
+			var approvals []map[string]any
+			if c.decision != "" {
+				// The question comes after the classifier ended, so the
+				// instance is "waiting" for a while before it is asking.
+				var list struct{ Approvals []map[string]any }
+				for end := time.Now().Add(wait); len(list.Approvals) == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					call(fiona, "GET", "/v1/approvals?status=pending", nil, &list)
+				}
+				if len(list.Approvals) != 1 {
+					t.Fatalf("pending approvals = %v, want the one finance question", list.Approvals)
+				}
+				approvals = list.Approvals
+				if code := call(fiona, "POST", "/v1/approvals/"+approvals[0]["id"].(string), map[string]bool{"approve": c.decision == scenario.DecisionApprove}, nil); code != http.StatusOK {
+					t.Fatalf("decide = %d", code)
+				}
+			}
+			st.waitStatus(base, ag.ID, "completed", wait)
+
+			// What the simulator expects of the same file.
+			want := c.sc.Expect
+			var got struct{ Output *string }
+			st.api(base, "GET", "/v1/agents/"+ag.ID, nil, &got)
+			if got.Output == nil {
+				t.Fatal("the instance completed with no output")
+			}
+			var wantOut, gotOut any
+			_ = json.Unmarshal(want.Output, &wantOut)
+			err := json.Unmarshal([]byte(*got.Output), &gotOut)
+			// An invoice number counts on in the host's own books, and the
+			// simulator's counts from one in every run: only its shape is
+			// comparable.
+			if g, ok := gotOut.(map[string]any); ok {
+				if n, _ := g["rechnung"].(string); regexp.MustCompile(`^R-\d{4}$`).MatchString(n) {
+					g["rechnung"] = "R-0001"
+				}
+			}
+			if err != nil || !subset(wantOut, gotOut) {
+				t.Errorf("output = %s, scenario expects %s", *got.Output, want.Output)
+			}
+
+			rows, err := st.pool.Query(context.Background(), `SELECT payload->>'name' FROM events WHERE agent_id = $1 AND type = 'stage' ORDER BY id`, ag.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stages := []string{}
+			for rows.Next() {
+				var s string
+				_ = rows.Scan(&s)
+				stages = append(stages, s)
+			}
+			rows.Close()
+			if want.Stages != nil && !reflect.DeepEqual(stages, want.Stages) {
+				t.Errorf("stages = %v, scenario expects %v", stages, want.Stages)
+			}
+
+			// The mails: the scenario's notify effects, no more and no fewer.
+			wantMails := 0
+			for _, e := range want.Effects {
+				if e.Call == "notify" && e.Count != nil {
+					wantMails += *e.Count
+				}
+			}
+			deadline := time.Now().Add(wait)
+			for count(t, st.counts, "notify")-notifyBefore < wantMails && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			// Settle, then count again: a second delivery of one call must
+			// show up as a surplus line.
+			time.Sleep(300 * time.Millisecond)
+			if n := count(t, st.counts, "notify") - notifyBefore; n != wantMails {
+				t.Errorf("%d mails delivered, scenario expects %d", n, wantMails)
+			}
+			wantInvoices := 0
+			if len(want.Never) == 0 {
+				wantInvoices = 1
+			}
+			if n := count(t, st.counts, "createInvoice") - invoicesBefore; n != wantInvoices {
+				t.Errorf("%d invoices booked, want %d", n, wantInvoices)
+			}
+
+			// The question went to finance, and only to finance.
+			if len(want.Approvals) == 1 {
+				if len(approvals) != 1 || approvals[0]["role"] != want.Approvals[0].Roles[0] || approvals[0]["func"] != want.Approvals[0].Call {
+					t.Errorf("approval = %v, scenario expects %+v", approvals, want.Approvals[0])
+				}
+			}
+
+			// The agents ran as children of the instance and ended: the
+			// classifier always, the cover letter once the invoice was booked.
+			var kids struct {
+				Agents []struct{ ID, Status, Definition string }
+			}
+			st.api(base, "GET", "/v1/agents?parent="+ag.ID, nil, &kids)
+			wantKids := []string{"klassifizieren"}
+			if wantInvoices == 1 {
+				wantKids = append(wantKids, "anschreiben")
+			}
+			if len(kids.Agents) != len(wantKids) {
+				t.Errorf("children = %+v, want %v", kids.Agents, wantKids)
+			}
+			for _, w := range wantKids {
+				found := false
+				for _, k := range kids.Agents {
+					found = found || (k.Definition == w && k.Status == "completed")
+				}
+				if !found {
+					t.Errorf("no completed child %s; children: %+v", w, kids.Agents)
+				}
+			}
+		})
 	}
 }
