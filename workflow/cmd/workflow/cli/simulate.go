@@ -1,0 +1,246 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/mind-vm/thinking-core/workflow"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+// Exit codes of `workflow simulate`. They are separate from the rest of the
+// command's 0/1 because a CI job has to tell "the agent misbehaved" (fix the
+// definition) from "the scenario file is wrong" (fix the file) from "the
+// simulator itself broke" (page someone).
+const (
+	exitSimFailed = 1
+	exitSimUsage  = 2
+	exitSimInfra  = 3
+)
+
+const simulateUsage = `usage: workflow simulate --scenario FILE|DIR [flags]
+
+Runs scenarios against a definition with nothing real behind them: no
+database, no model, no network. The report is JSON on stdout (an array for a
+directory); one line per run goes to stderr.
+
+exit codes: 0 every run passed, 1 an expectation failed, 2 usage or a file
+that does not parse, 3 the simulator could not carry a run out.
+
+flags:
+`
+
+// runSimulate returns the exit code itself: Run's error path knows only 1.
+func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) int {
+	fs := newFlags("simulate", stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, simulateUsage); fs.PrintDefaults() }
+	scen := fs.String("scenario", "", "scenario file (YAML or JSON), or a directory of them")
+	defFile := fs.String("definition", "", "definition JSON, as for `definition put`; used when the scenario names an agent")
+	polFile := fs.String("policy", "", "tenant policy JSON (tenants.policy); default {}")
+	runs := fs.Int("runs", 1, "times each scenario runs")
+	out := fs.String("out", "", "write the JSON report here instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return exitSimUsage
+	}
+	usageErr := func(format string, a ...any) int {
+		fmt.Fprintf(stderr, "workflow simulate: "+format+"\n", a...)
+		return exitSimUsage
+	}
+	if fs.NArg() > 0 {
+		return usageErr("unexpected argument %q", fs.Arg(0))
+	}
+	if *scen == "" {
+		return usageErr("--scenario is required")
+	}
+	if *runs < 1 {
+		return usageErr("--runs must be at least 1")
+	}
+
+	files, isDir, err := scenarioFiles(*scen)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	var fileDef *workflow.Definition
+	if *defFile != "" {
+		raw, err := os.ReadFile(*defFile)
+		if err != nil {
+			return usageErr("%v", err)
+		}
+		d, err := parseDefinition(raw)
+		if err != nil {
+			return usageErr("%s: %v", *defFile, err)
+		}
+		fileDef = &d
+	}
+	var policy json.RawMessage
+	if *polFile != "" {
+		if policy, err = os.ReadFile(*polFile); err != nil {
+			return usageErr("%v", err)
+		}
+		if !json.Valid(policy) {
+			return usageErr("%s: not valid JSON", *polFile)
+		}
+	}
+
+	// Every file is read and checked before any runs: a typo in the last
+	// scenario of a directory should not cost the first ninety seconds.
+	type job struct {
+		file string
+		sc   *scenario.Scenario
+		def  workflow.Definition
+	}
+	jobs := make([]job, 0, len(files))
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return usageErr("%v", err)
+		}
+		sc, err := scenario.Parse(raw)
+		if err != nil {
+			return usageErr("%s: %v", f, err)
+		}
+		if err := sc.Validate(); err != nil {
+			return usageErr("%s: %v", f, err)
+		}
+		def, err := resolveDefinition(sc, fileDef)
+		if err != nil {
+			return usageErr("%s: %v", f, err)
+		}
+		jobs = append(jobs, job{f, sc, def})
+	}
+
+	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	reports := make([]*scenario.Report, 0, len(jobs))
+	code := 0
+	for _, j := range jobs {
+		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Policy: policy, Runs: *runs})
+		if err != nil {
+			fmt.Fprintf(stderr, "workflow simulate: %s: %v\n", j.file, err)
+			return exitSimInfra
+		}
+		reports = append(reports, rep)
+		for _, r := range rep.Runs {
+			fmt.Fprintln(stderr, runLine(rep.Scenario, r))
+			switch {
+			case r.Status == scenario.StatusError:
+				code = exitSimInfra
+			case !r.Passed() && code == 0:
+				code = exitSimFailed
+			}
+		}
+	}
+
+	var v any = reports[0]
+	if isDir {
+		v = reports
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "workflow simulate: %v\n", err)
+		return exitSimInfra
+	}
+	b = append(b, '\n')
+	if *out != "" {
+		if err := os.WriteFile(*out, b, 0o644); err != nil {
+			fmt.Fprintf(stderr, "workflow simulate: %v\n", err)
+			return exitSimInfra
+		}
+	} else if _, err := stdout.Write(b); err != nil {
+		return exitSimInfra
+	}
+	return code
+}
+
+// scenarioFiles is the one file, or a directory's scenarios in name order so
+// the output of two invocations lines up.
+func scenarioFiles(path string) (files []string, isDir bool, err error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.IsDir() {
+		return []string{path}, false, nil
+	}
+	ents, err := os.ReadDir(path)
+	if err != nil {
+		return nil, true, err
+	}
+	for _, e := range ents {
+		switch strings.ToLower(filepath.Ext(e.Name())) {
+		case ".yaml", ".yml", ".json":
+			if !e.IsDir() {
+				files = append(files, filepath.Join(path, e.Name()))
+			}
+		}
+	}
+	sort.Strings(files)
+	if len(files) == 0 {
+		return nil, true, fmt.Errorf("%s holds no .yaml, .yml or .json scenario", path)
+	}
+	return files, true, nil
+}
+
+func parseDefinition(raw []byte) (workflow.Definition, error) {
+	var df definitionFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&df); err != nil {
+		return workflow.Definition{}, err
+	}
+	if df.ID == "" || df.Model == "" {
+		return workflow.Definition{}, errors.New("a definition needs an id and a model")
+	}
+	return workflow.Definition{ID: df.ID, Model: df.Model, SystemPrompt: df.SystemPrompt,
+		Packs: df.Packs, AllowIrreversible: df.AllowIrreversible, Limits: df.Limits, Pricing: df.Pricing}, nil
+}
+
+// resolveDefinition prefers what the scenario carries: an inline draft is the
+// thing under test, and a flag silently overriding it would test something
+// else.
+func resolveDefinition(sc *scenario.Scenario, fileDef *workflow.Definition) (workflow.Definition, error) {
+	if len(sc.Definition) > 0 {
+		d, err := parseDefinition(sc.Definition)
+		if err != nil {
+			return d, fmt.Errorf("definition: %w", err)
+		}
+		return d, nil
+	}
+	if fileDef == nil {
+		return workflow.Definition{}, fmt.Errorf("scenario names agent %q but gives no definition: add a `definition:` to the scenario or pass --definition FILE", sc.Agent)
+	}
+	if id, _, _ := strings.Cut(sc.Agent, "@"); id != fileDef.ID {
+		return workflow.Definition{}, fmt.Errorf("scenario names agent %q but --definition is %q", sc.Agent, fileDef.ID)
+	}
+	return *fileDef, nil
+}
+
+func runLine(name string, r scenario.Result) string {
+	verdict := "pass"
+	if !r.Passed() {
+		verdict = "FAIL"
+	}
+	line := fmt.Sprintf("%s run %d: %s %s, %d calls, %d gaps", name, r.Run, verdict, r.Status, len(r.Calls), len(r.Gaps))
+	if r.Failure != "" {
+		line += ": " + r.Failure
+	}
+	if r.Expect != nil {
+		for _, c := range r.Expect.Checks {
+			if !c.Passed {
+				line += fmt.Sprintf("\n  failed %s: %s", c.Check, c.Detail)
+			}
+		}
+	}
+	return line
+}
