@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // QueueEffects is the River queue outbox_effect jobs run in. Its own queue
@@ -242,6 +244,15 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 // deliver calls Deliver under the effect timeout, turning a panic into an
 // error: a receiver's bug must cost one attempt, not the worker.
 func (e *Engine) deliver(ctx context.Context, ef Effect, d Delivery) (err error) {
+	ctx, span := e.tracer.Start(ctx, spanEffectDeliver, trace.WithAttributes(
+		attribute.String("workflow.tenant_id", d.TenantID),
+		attribute.String("workflow.agent_id", d.AgentID),
+		attribute.String("workflow.effect.name", d.Name),
+		attribute.Int("workflow.attempt", d.Attempt),
+	))
+	// Ends after the recover below has turned a panic into err, so the span
+	// reports what the attempt cost; Args are never attributes.
+	defer func() { e.failSpan(span, err); span.End() }()
 	ctx, cancel := context.WithTimeout(ctx, e.opts.EffectTimeout)
 	defer cancel()
 	defer func() {
