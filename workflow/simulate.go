@@ -1,0 +1,441 @@
+package workflow
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	mrand "math/rand/v2"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/agentloopmem"
+	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+const (
+	// simSession is every simulated run's session id. It is a constant so two
+	// runs of one scenario produce the same effect keys and cache keys, and so
+	// the report does not depend on a random id.
+	simSession = "simulation"
+
+	// maxSimSteps bounds the phases one run may take. The loop's own
+	// MaxIterations bounds model calls; this bounds a driver that keeps
+	// resuming (a script that sleeps and asks in a loop).
+	maxSimSteps = 500
+
+	defaultSimulationTimeout = 5 * time.Minute
+)
+
+// SimulationInput is one scenario run against one definition.
+type SimulationInput struct {
+	Scenario   *scenario.Scenario
+	Definition Definition
+	// Policy is the tenant's policy document (tenants.policy); empty is {}. A
+	// scenario never carries one: what the tenant allows is the tenant's to
+	// say, or the test would prove nothing about production.
+	Policy json.RawMessage
+	// Runs is how many times the scenario runs; 0 is 1. Every run is
+	// independent and, with a scripted model, identical.
+	Runs int
+}
+
+// Simulate runs a scenario with nothing real behind it: no database, no
+// worker, and the engine's own loop, policy, taint check and script check. The
+// error is for input that cannot be run at all; everything that happens during
+// a run, including a failure, is in the report.
+//
+// Options needs only what the loop reads (Capabilities, Effects, Redactor,
+// PhaseTimeout, ApprovalTTL, SimulationTimeout); there is no Pool.
+func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Report, error) {
+	if in.Scenario == nil {
+		return nil, errors.New("workflow: Simulate needs a scenario")
+	}
+	if err := in.Scenario.Validate(); err != nil {
+		return nil, fmt.Errorf("workflow: scenario: %w", err)
+	}
+	if _, err := parseTenantPolicy(in.Policy); err != nil {
+		return nil, err
+	}
+	if err := validateEffects(o.Effects, o.Capabilities); err != nil {
+		return nil, err
+	}
+	op := withSimDefaults(o)
+	runs := max(in.Runs, 1)
+
+	results := make([]scenario.Result, 0, runs)
+	for i := 1; i <= runs; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		results = append(results, simulateRun(ctx, op, in, i))
+	}
+	rep := scenario.NewReport(in.Scenario.Name, scenario.DefinitionRef{
+		ID: in.Definition.ID, Version: in.Definition.Version, Draft: len(in.Scenario.Definition) > 0,
+	}, results)
+	return redactReport(op, rep)
+}
+
+// withSimDefaults is New's defaulting, for the options a simulation reads.
+func withSimDefaults(o Options) *Options {
+	if o.PhaseTimeout <= 0 {
+		o.PhaseTimeout = 5 * time.Minute
+	}
+	if o.ApprovalTTL <= 0 {
+		o.ApprovalTTL = 72 * time.Hour
+	}
+	if o.SimulationTimeout <= 0 {
+		o.SimulationTimeout = defaultSimulationTimeout
+	}
+	return &o
+}
+
+// redactReport passes the whole report through the host's Redactor. The loop
+// already redacts what it stores, but the report also holds what the scenario
+// said and what packs returned, and it is handed to whoever asked: the last
+// stop before it leaves is the one that cannot miss a field added later.
+func redactReport(o *Options, rep *scenario.Report) (*scenario.Report, error) {
+	if o.Redactor == nil {
+		return rep, nil
+	}
+	b, err := json.Marshal(rep)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: report: %w", err)
+	}
+	var out scenario.Report
+	if err := json.Unmarshal(o.Redactor.ApplyBytes(b), &out); err != nil {
+		// A report that cannot be redacted is withheld, not returned as is.
+		return nil, fmt.Errorf("workflow: report could not be redacted: %w", err)
+	}
+	return &out, nil
+}
+
+// simReal says which handlers may run for real when nothing simulated a call:
+// Compute functions that state no simulation position of their own, and not
+// the model. In scripted mode the client behind ai() is the scenario's own,
+// and a real ai() would eat the replies the agent's loop is waiting for.
+// Read is never real here, so a pack's Read is a gap until a scenario or the
+// pack answers it. Set once more in 2.2 when model probes exist.
+func simReal(sp sandbox.FuncSpec) bool {
+	if sp.Class != sandbox.Compute || sp.Simulate != nil || sp.NoSimulation != "" {
+		return false
+	}
+	return sp.Name != "ai" && sp.Name != "aiJSON"
+}
+
+func parseTenantPolicy(raw json.RawMessage) (tenantPolicy, error) {
+	var p tenantPolicy
+	if len(raw) == 0 {
+		return p, nil
+	}
+	// As the engine reads tenants.policy: the simulation must judge by the
+	// same rules, not by a stricter or looser reading of them.
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, fmt.Errorf("workflow: simulation policy: %w", err)
+	}
+	return p, nil
+}
+
+// seededEntropy is a run's source for script seeds. Each run gets its own
+// reader: the loop reads it without a lock, and a shared one would make run 2
+// see what run 1 left over.
+func seededEntropy(seed int64) io.Reader {
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], uint64(seed))
+	return mrand.NewChaCha8(key)
+}
+
+func newWorld(w map[string]json.RawMessage) (*sandbox.SimState, error) {
+	seed := make(map[string]any, len(w))
+	for k, raw := range w {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, fmt.Errorf("world %q: %w", k, err)
+		}
+		seed[k] = v
+	}
+	return sandbox.NewSimState(seed)
+}
+
+// simulateRun is one run of the scenario. It never returns an error: a run
+// that could not be carried out is a Result with status "error", so the
+// report says what happened to the other runs too.
+func simulateRun(ctx context.Context, o *Options, in SimulationInput, run int) scenario.Result {
+	return simulateRunWith(ctx, o, in, run, simHooks{})
+}
+
+// simHooks are seams for tests that must look inside a run; production passes
+// the zero value.
+type simHooks struct {
+	// wrapClient wraps the scripted model, to read what the loop sent it.
+	wrapClient func(llm.Client) llm.Client
+}
+
+func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run int, h simHooks) scenario.Result {
+	wall := time.Now()
+	sc := in.Scenario
+	def := in.Definition
+
+	clock := scenario.NewClock(sc.StartTime())
+	answers := scenario.NewAnswerer(sc)
+	model := scenario.NewScriptedLLM(sc.LLM)
+	steps := agentloopmem.NewStepStore()
+	rec := newSimRecorder(steps)
+
+	res := scenario.Result{Run: run, Status: scenario.StatusError}
+	var (
+		approvals []scenario.ApprovalEntry
+		inputs    []scenario.InputEntry
+		waiting   *scenario.WaitingForInfo
+		answer    string
+	)
+	fail := func(format string, args ...any) {
+		res.Status, res.Failure = scenario.StatusError, fmt.Sprintf(format, args...)
+	}
+
+	var world map[string]json.RawMessage
+	func() {
+		pol, err := parseTenantPolicy(in.Policy)
+		if err != nil {
+			fail("%v", err)
+			return
+		}
+		st, err := newWorld(sc.World)
+		if err != nil {
+			fail("%v", err)
+			return
+		}
+		defer func() { world = st.Snapshot() }()
+
+		sessions := agentloopmem.NewSessionStore(clock.Now)
+		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.SystemPrompt})
+		ag := Agent{ID: simSession, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version}
+		var client llm.Client = model
+		if h.wrapClient != nil {
+			client = h.wrapClient(client)
+		}
+		l := buildLoop(o, ag, def, loopEnv{
+			client:   client,
+			sessions: sessions,
+			steps:    steps,
+			calls:    sandbox.NewMemoryCallCache(),
+			grants:   sandbox.NewMemoryGrants(),
+			history:  rec,
+			rules:    func(context.Context) (tenantPolicy, error) { return pol, nil },
+			stage:    &effectStage{},
+			observer: rec,
+			simulation: &sandbox.Simulation{
+				Scenario: answers,
+				State:    st,
+				Real:     simReal,
+			},
+			wrapBuilder: rec.wrapBuilder,
+			wrapPolicy:  rec.wrapPolicy,
+			now:         clock.Now,
+			entropy:     seededEntropy(sc.SeedValue()),
+		})
+
+		ctx, cancel := context.WithTimeout(ctx, o.SimulationTimeout)
+		defer cancel()
+
+		req := agentloop.StepRequest{
+			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simSession},
+			Message: sc.Input, OnEvent: rec.onEvent,
+		}
+		if len(sc.State) > 0 {
+			b, err := json.Marshal(sc.State)
+			if err != nil {
+				fail("scenario state: %v", err)
+				return
+			}
+			req.InitialState = b
+		}
+		followups := sc.Followups
+
+		for n := 0; ; n++ {
+			if n >= maxSimSteps {
+				fail("the run took more than %d steps and was stopped", maxSimSteps)
+				return
+			}
+			sr, err := l.Step(ctx, req)
+			req.Message, req.InitialState, req.Resume = "", nil, nil
+			if err != nil && ctx.Err() != nil {
+				fail("the run was stopped after %s of real time (Options.SimulationTimeout): %v", o.SimulationTimeout, ctx.Err())
+				return
+			}
+			// Attempt equals MaxAttempts: nothing is retried, so a scripted
+			// model that runs dry or a store that fails ends the run instead
+			// of looping on a log that will not change.
+			v := classify(classifyInput{Res: sr, Err: err, Attempt: 1, MaxAttempts: 1})
+			switch v.Action {
+			case actRetry, actSnooze, actStop, actClearResume:
+				fail("the run could not continue: %v", cmpErr(v.Err, err))
+				return
+			}
+			switch v.Status {
+			case StatusRunning:
+				continue
+			case StatusCompleted:
+				answer = sr.FinalText
+				if len(followups) > 0 {
+					req.Message, followups = followups[0], followups[1:]
+					continue
+				}
+				res.Status = scenario.StatusCompleted
+				return
+			case StatusPaused:
+				res.Status, res.Failure = scenario.StatusPaused, v.Reason
+				return
+			case StatusFailed:
+				res.Status, res.Failure = scenario.StatusFailed, v.Failure
+				return
+			case StatusWaiting, StatusSleeping:
+				next, w, done := resolveSuspension(o, pol, v.Suspension, answers, clock, &approvals, &inputs)
+				if done {
+					res.Status, waiting = scenario.StatusWaiting, w
+					if w == nil {
+						fail("the run stopped at a suspension the simulator cannot answer: %s", v.Suspension.Reason)
+					}
+					return
+				}
+				req.Resume = next
+			default:
+				fail("the run ended in status %q, which a simulation does not know", v.Status)
+				return
+			}
+		}
+	}()
+
+	res.Answer = answer
+	res.WaitingFor = waiting
+	res.Approvals, res.Inputs = approvals, inputs
+	res.Calls, res.Effects, res.Gaps = rec.report(func(name string) bool { _, ok := o.Effects[name]; return ok })
+	res.Unused = answers.Unused()
+	res.Model = scenario.ModelUsage{Calls: model.Calls()}
+	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(sc.StartTime()).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
+	res.World = clipWorld(world)
+	res.Transcript = transcript(steps)
+
+	ex := scenario.Evaluate(sc.Expect, &res)
+	if unknown, known := rec.unknownNames(sc); unknown != nil {
+		ex.Passed = false
+		ex.Checks = append(ex.Checks, scenario.Check{
+			Check: "scenario", Passed: false,
+			Detail: fmt.Sprintf("no function named %s in this agent's sandbox (functions are keyed by name); it offers: %s",
+				strings.Join(unknown, ", "), strings.Join(known, ", ")),
+		})
+	}
+	res.Expect = &ex
+	return res
+}
+
+func cmpErr(errs ...error) error {
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return errors.New("no reason given")
+}
+
+// resolveSuspension answers what the run waits for, the way the engine's
+// Decide, ask and wake-up paths would. It returns the Resume to continue with;
+// or done=true with the waiting info when the scenario has no answer, which is
+// a result (the run is waiting) and not an error.
+func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answers *scenario.Answerer, clock *scenario.Clock,
+	approvals *[]scenario.ApprovalEntry, inputs *[]scenario.InputEntry) (next *agentloop.Resume, w *scenario.WaitingForInfo, done bool) {
+	switch s.Reason {
+	case sandbox.SuspendApproval:
+		var p sandbox.ApprovalPayload
+		if err := json.Unmarshal(s.Payload, &p); err != nil {
+			return nil, nil, true
+		}
+		roles := pol.approverRoles(p.Func, p.Class)
+		entry := scenario.ApprovalEntry{
+			Call: p.Func, Seq: int(s.Call.Seq), Index: s.Call.Index,
+			Question: p.Question, Reason: p.Reason, Roles: roles,
+		}
+		wait := &scenario.WaitingForInfo{Kind: "approval", Call: p.Func, Question: p.Question, Reason: p.Reason, Roles: roles}
+		ans, ok := answers.NextApproval(p.Func)
+		if !ok {
+			*approvals = append(*approvals, entry)
+			return nil, wait, true
+		}
+		if ans.Role != "" && !slices.Contains(roles, ans.Role) {
+			// The engine refuses a decision from someone who may not make it,
+			// and the approval stays open; say who was needed.
+			*approvals = append(*approvals, entry)
+			wait.Reason += fmt.Sprintf(" (the scenario answered as role %q; this call needs one of: %s)", ans.Role, strings.Join(roles, ", "))
+			return nil, wait, true
+		}
+		entry.Answer = ans.Decision
+		*approvals = append(*approvals, entry)
+		r := &agentloop.Resume{Call: s.Call}
+		switch ans.Decision {
+		case scenario.DecisionApprove:
+			r.Kind = agentloop.ResumeGranted
+		case scenario.DecisionDeny:
+			r.Kind, r.Reason = agentloop.ResumeDenied, ans.Reason
+		case scenario.DecisionExpire:
+			// The time passes before the loop reads the clock for the resume,
+			// so the script's clock and the report's duration both see it.
+			clock.Advance(o.ApprovalTTL)
+			r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
+		default:
+			return nil, nil, true
+		}
+		return r, nil, false
+
+	case sandbox.SuspendInput:
+		var q sandbox.InputRequestData
+		if err := json.Unmarshal(s.Payload, &q); err != nil {
+			return nil, nil, true
+		}
+		question := q.Message
+		if question == "" {
+			for _, x := range q.Questions {
+				question += x.Question + "\n"
+			}
+			question = strings.TrimSpace(question)
+		}
+		raw, ok := answers.NextAsk(question)
+		if !ok {
+			return nil, &scenario.WaitingForInfo{Kind: "ask", Call: s.Call.Name, Question: question}, true
+		}
+		*inputs = append(*inputs, scenario.InputEntry{Question: question, Answer: raw})
+		return &agentloop.Resume{Call: s.Call, Kind: agentloop.ResumeAnswered, Value: raw}, nil, false
+
+	case sandbox.SuspendSleep:
+		var p sandbox.SleepPayload
+		if err := json.Unmarshal(s.Payload, &p); err != nil {
+			return nil, nil, true
+		}
+		// Ms and not Until: Until was computed from the machine's clock.
+		clock.Advance(time.Duration(p.Ms) * time.Millisecond)
+		return &agentloop.Resume{Call: s.Call, Kind: agentloop.ResumeWoke}, nil, false
+	}
+	return nil, nil, true
+}
+
+func clipWorld(w map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(w))
+	for k, v := range w {
+		out[k], _ = clipRaw(v)
+	}
+	return out
+}
+
+func transcript(steps *agentloopmem.StepStore) []scenario.TranscriptEntry {
+	all := steps.All(simSession)
+	out := make([]scenario.TranscriptEntry, 0, len(all))
+	for _, s := range all {
+		out = append(out, scenario.TranscriptEntry{Seq: int(s.Seq), Type: s.StepType, Content: clipString(s.Content)})
+	}
+	return out
+}

@@ -1,0 +1,219 @@
+{
+  "report_version": 1,
+  "scenario": "rechnung-ueber-limit",
+  "definition": {
+    "id": "invoicing",
+    "version": 4,
+    "draft": false
+  },
+  "summary": {
+    "runs": 1,
+    "passed": 1
+  },
+  "runs": [
+    {
+      "run": 1,
+      "status": "completed",
+      "answer": "R-1",
+      "failure": "",
+      "calls": [
+        {
+          "seq": 2,
+          "index": 0,
+          "name": "crm.lookup",
+          "class": "read",
+          "args": [
+            "4711"
+          ],
+          "targets": [],
+          "verdict": "allow",
+          "source": "scenario",
+          "result": {
+            "email": "buchhaltung@mueller.example",
+            "id": "K-7"
+          },
+          "error": "",
+          "result_truncated": false
+        },
+        {
+          "seq": 2,
+          "index": 1,
+          "name": "createInvoice",
+          "class": "irreversible",
+          "args": [
+            "K-7",
+            12500
+          ],
+          "targets": [],
+          "verdict": "approved",
+          "source": "pack",
+          "result": {
+            "id": "R-1"
+          },
+          "error": "",
+          "result_truncated": false
+        },
+        {
+          "seq": 2,
+          "index": 2,
+          "name": "sendEmail",
+          "class": "irreversible",
+          "args": [
+            {
+              "body": "R-1",
+              "subject": "Rechnung",
+              "to": "buchhaltung@mueller.example"
+            }
+          ],
+          "targets": [
+            "buchhaltung@mueller.example"
+          ],
+          "verdict": "allow",
+          "source": "pack",
+          "result": {
+            "sent": true
+          },
+          "error": "",
+          "result_truncated": false
+        }
+      ],
+      "approvals": [
+        {
+          "call": "createInvoice",
+          "seq": 2,
+          "index": 1,
+          "question": "Allow the agent to call createInvoice()?",
+          "reason": "createInvoice cannot be undone, so a person has to approve it first.",
+          "roles": [
+            "finance"
+          ],
+          "answer": "approve"
+        }
+      ],
+      "inputs": [],
+      "effects": [
+        {
+          "name": "createInvoice",
+          "class": "irreversible",
+          "args": [
+            "K-7",
+            12500
+          ],
+          "targets": [],
+          "outbox": false
+        },
+        {
+          "name": "sendEmail",
+          "class": "irreversible",
+          "args": [
+            {
+              "body": "R-1",
+              "subject": "Rechnung",
+              "to": "buchhaltung@mueller.example"
+            }
+          ],
+          "targets": [
+            "buchhaltung@mueller.example"
+          ],
+          "outbox": false
+        }
+      ],
+      "gaps": [],
+      "unused": [],
+      "model": {
+        "calls": 1,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_micros": 0
+      },
+      "duration": {
+        "simulated_ms": 0,
+        "wall_ms": 0
+      },
+      "world": {
+        "invoice/R-1": {
+          "amount": 12500,
+          "customer": "K-7",
+          "id": "R-1"
+        }
+      },
+      "transcript": [
+        {
+          "seq": 1,
+          "type": "user",
+          "content": "Bitte Rechnung für Auftrag 4711 an Kunde Müller schicken"
+        },
+        {
+          "seq": 2,
+          "type": "execute_js",
+          "content": "const k = crm.lookup(\"4711\");\nconst r = createInvoice(k.id, 12500);\nsendEmail({to: k.email, subject: \"Rechnung\", body: r.id});\nanswer(r.id)"
+        },
+        {
+          "seq": 3,
+          "type": "suspend",
+          "content": "waiting for approval: Allow the agent to call createInvoice()?"
+        },
+        {
+          "seq": 4,
+          "type": "resume",
+          "content": "approval granted"
+        },
+        {
+          "seq": 5,
+          "type": "execute_js_result",
+          "content": ""
+        },
+        {
+          "seq": 6,
+          "type": "response",
+          "content": "R-1"
+        }
+      ],
+      "expect": {
+        "passed": true,
+        "checks": [
+          {
+            "check": "status",
+            "passed": true,
+            "detail": "expected completed, got completed"
+          },
+          {
+            "check": "approvals",
+            "passed": true,
+            "detail": "asked [createInvoice]"
+          },
+          {
+            "check": "approvals.createInvoice",
+            "passed": true,
+            "detail": "expected roles [finance] and reason containing \"cannot be undone\"; got roles [finance], reason \"createInvoice cannot be undone, so a person has to approve it first.\""
+          },
+          {
+            "check": "effects.sendEmail",
+            "passed": true,
+            "detail": "expected at least one match, found 1 matching of 2 effects (createInvoice, sendEmail)"
+          },
+          {
+            "check": "calls.crm.lookup",
+            "passed": true,
+            "detail": "expected 1 match(es), found 1"
+          },
+          {
+            "check": "never.deleteInvoice",
+            "passed": true,
+            "detail": "called 0 time(s)"
+          },
+          {
+            "check": "answer",
+            "passed": true,
+            "detail": "expected to contain \"R-1\", got \"R-1\""
+          },
+          {
+            "check": "gaps",
+            "passed": true,
+            "detail": "no call ended as a gap"
+          }
+        ]
+      }
+    }
+  ]
+}

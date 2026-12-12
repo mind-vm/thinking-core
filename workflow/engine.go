@@ -115,6 +115,11 @@ type Options struct {
 	// Logger receives the engine's and River's logs. Default slog.Default().
 	Logger *slog.Logger
 
+	// SimulationTimeout caps the wall time of one simulated run (Simulate).
+	// Default 5m. Simulated time is free; this bounds the real time a
+	// script's inline sleeps, a slow Validate or a runaway loop can take.
+	SimulationTimeout time.Duration
+
 	// Now is a clock seam for tests. Default time.Now.
 	Now func() time.Time
 }

@@ -1,0 +1,9 @@
+name: sleep-two-days
+agent: invoicing
+input: "Warte"
+llm:
+  - script: |
+      const t0 = Date.now(); sleep(2 * 86400000); answer(String(Date.now() - t0))
+expect:
+  status: completed
+  answer: { equals: "172800000" }

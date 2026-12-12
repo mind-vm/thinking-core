@@ -1,0 +1,10 @@
+name: effect-receipt
+agent: mailer
+input: "Send"
+llm:
+  - script: |
+      const r = mailEffect("a@b.test"); answer(r.status + ":" + r.id)
+expect:
+  status: completed
+  answer: { equals: "queued:simulation:2:0" }
+  effects: [ { call: mailEffect, count: 1 } ]

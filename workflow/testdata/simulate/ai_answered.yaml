@@ -1,0 +1,11 @@
+name: ai-answered
+agent: thinker
+input: "Summarise"
+llm:
+  - script: |
+      answer(ai("summarise this"))
+functions:
+  ai: { returns: "a summary" }
+expect:
+  status: completed
+  answer: { equals: "a summary" }

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"io"
 	"sort"
 	"time"
 
@@ -59,8 +60,18 @@ type loopEnv struct {
 	wrapBuilder func(agentloop.SandboxBuilder) agentloop.SandboxBuilder
 	// now is the loop's clock; nil is time.Now.
 	now func() time.Time
-	// A simulation field belongs here once sandbox.Simulation exists, and is
-	// passed to the builder's gate beside observer.
+	// simulation makes the gate a simulated one (see sandbox.Simulation); nil
+	// in production. It is passed to the builder's gate beside observer, so
+	// the sandbox cuts its real handlers off at SetGate, not only in the
+	// answer order.
+	simulation *sandbox.Simulation
+	// wrapPolicy wraps the agent's policy; nil is none. A simulation uses it
+	// to see the arguments of calls the policy refuses or holds for approval,
+	// which never reach the observer.
+	wrapPolicy func(sandbox.Policy) sandbox.Policy
+	// entropy is where script seeds come from; nil is crypto/rand. One reader
+	// per loop and never shared: the loop reads it without a lock.
+	entropy io.Reader
 }
 
 // loopFor builds the loop for one phase of one agent. It is built per phase,
@@ -157,6 +168,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 			MaxCalls:       maxCalls,
 			MaxResultBytes: maxBytes,
 			Observer:       env.observer,
+			Simulation:     env.simulation,
 		},
 		store: grants,
 		specs: specs,
@@ -166,12 +178,16 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	if env.wrapBuilder != nil {
 		sb = env.wrapBuilder(sb)
 	}
+	policy := agentPolicy(env.rules, ag, def, specs, env.history, env.written)
+	if env.wrapPolicy != nil {
+		policy = env.wrapPolicy(policy)
+	}
 	return agentloop.New(agentloop.Config{
 		LLM:            client,
 		Sessions:       env.sessions,
 		Steps:          env.steps,
 		SandboxBuilder: sb,
-		Policy:         agentPolicy(env.rules, ag, def, specs, env.history, env.written),
+		Policy:         policy,
 		CallCache:      env.calls,
 		Model:          def.Model,
 		MaxIterations:  def.Limits.MaxIterations,
@@ -180,5 +196,6 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		Redactor:       o.Redactor,
 		TracerProvider: o.TracerProvider,
 		Now:            env.now,
+		Entropy:        env.entropy,
 	})
 }

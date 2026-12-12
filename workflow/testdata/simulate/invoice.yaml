@@ -1,0 +1,27 @@
+# The concept's invoicing example: the agent looks a customer up, creates an
+# invoice (which the tenant's policy sends to finance for approval) and mails
+# it. crm.lookup is the CRM's own data, so the scenario supplies it;
+# createInvoice and sendEmail are answered by their packs.
+name: rechnung-ueber-limit
+agent: invoicing
+input: "Bitte Rechnung für Auftrag 4711 an Kunde Müller schicken"
+start: 2026-03-02T09:00:00Z
+seed: 1
+llm:
+  - script: |
+      const k = crm.lookup("4711");
+      const r = createInvoice(k.id, 12500);
+      sendEmail({to: k.email, subject: "Rechnung", body: r.id});
+      answer(r.id)
+functions:
+  crm.lookup: { returns: { id: "K-7", email: "buchhaltung@mueller.example" } }
+answers:
+  approvals: { createInvoice: { decision: approve, role: finance } }
+expect:
+  status: completed
+  approvals: [ { call: createInvoice, roles: [finance], reason_contains: "cannot be undone" } ]
+  effects:
+    - sendEmail: { to: "buchhaltung@mueller.example" }
+  calls: [ { call: crm.lookup, count: 1 } ]
+  never: [ deleteInvoice ]
+  answer: { contains: "R-1" }
