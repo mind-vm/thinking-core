@@ -36,7 +36,7 @@ func TestReportGolden(t *testing.T) {
 		Unused:     []string{"answers.approvals.deleteInvoice"},
 		Model:      ModelUsage{Calls: 2},
 		Duration:   Duration{SimulatedMs: 172800000, WallMs: 41},
-		World:      map[string]string{"workspace/notes.md": "hello"},
+		World:      map[string]json.RawMessage{"workspace/notes.md": json.RawMessage(`"hello"`)},
 		Transcript: []TranscriptEntry{{Seq: 1, Type: "user", Content: "Bitte Rechnung senden"}},
 		Expect: &ExpectResult{Passed: false, Checks: []Check{
 			{Check: "gaps", Passed: false, Detail: "[exec] had no answer"},

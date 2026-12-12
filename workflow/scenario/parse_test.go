@@ -23,6 +23,9 @@ llm:
   - text: "prose reply"
 world:
   workspace/notes.md: "hello"
+  invoices/R-9: { id: R-9, amount: 12500, paid: false }
+  counter: 3
+  gone: null
 functions:
   crm.lookup:    { returns: { id: "K-7" } }
   nothing:       { returns: null }
@@ -271,5 +274,29 @@ func TestValidateReportsEveryProblem(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
+	}
+}
+
+// The world seeds the packs' simulated state, which holds records as well as
+// file text, so a value is any JSON; null must survive as null.
+func TestParseWorldHoldsAnyJSON(t *testing.T) {
+	s, err := Parse([]byte(fullYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"workspace/notes.md": `"hello"`,
+		"invoices/R-9":       `{"amount":12500,"id":"R-9","paid":false}`,
+		"counter":            `3`,
+		"gone":               `null`,
+	}
+	for k, v := range want {
+		got, ok := s.World[k]
+		if !ok || string(got) != v {
+			t.Errorf("world[%s] = %s (present %v), want %s", k, got, ok, v)
+		}
+	}
+	if _, ok := s.World["absent"]; ok {
+		t.Error("absent key present")
 	}
 }

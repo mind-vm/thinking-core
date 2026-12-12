@@ -40,22 +40,22 @@ type Summary struct {
 // Result is one run. Status is completed, waiting, failed, paused, or error
 // for a run the driver itself could not carry out.
 type Result struct {
-	Run        int               `json:"run"`
-	Status     string            `json:"status"`
-	WaitingFor *WaitingForInfo   `json:"waiting_for,omitempty"`
-	Answer     string            `json:"answer"`
-	Failure    string            `json:"failure"`
-	Calls      []CallEntry       `json:"calls"`
-	Approvals  []ApprovalEntry   `json:"approvals"`
-	Inputs     []InputEntry      `json:"inputs"`
-	Effects    []EffectEntry     `json:"effects"`
-	Gaps       []Gap             `json:"gaps"`
-	Unused     []string          `json:"unused"`
-	Model      ModelUsage        `json:"model"`
-	Duration   Duration          `json:"duration"`
-	World      map[string]string `json:"world"`
-	Transcript []TranscriptEntry `json:"transcript"`
-	Expect     *ExpectResult     `json:"expect,omitempty"`
+	Run        int                        `json:"run"`
+	Status     string                     `json:"status"`
+	WaitingFor *WaitingForInfo            `json:"waiting_for,omitempty"`
+	Answer     string                     `json:"answer"`
+	Failure    string                     `json:"failure"`
+	Calls      []CallEntry                `json:"calls"`
+	Approvals  []ApprovalEntry            `json:"approvals"`
+	Inputs     []InputEntry               `json:"inputs"`
+	Effects    []EffectEntry              `json:"effects"`
+	Gaps       []Gap                      `json:"gaps"`
+	Unused     []string                   `json:"unused"`
+	Model      ModelUsage                 `json:"model"`
+	Duration   Duration                   `json:"duration"`
+	World      map[string]json.RawMessage `json:"world"`
+	Transcript []TranscriptEntry          `json:"transcript"`
+	Expect     *ExpectResult              `json:"expect,omitempty"`
 }
 
 // WaitingForInfo says what a waiting run is blocked on: Kind is approval, ask
@@ -221,7 +221,7 @@ func (r *Result) normalize() {
 		r.Unused = []string{}
 	}
 	if r.World == nil {
-		r.World = map[string]string{}
+		r.World = map[string]json.RawMessage{}
 	}
 	if r.Transcript == nil {
 		r.Transcript = []TranscriptEntry{}

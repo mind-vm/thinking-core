@@ -4,6 +4,18 @@
 // scenario lives elsewhere, so the format can be parsed, validated and its
 // expectations evaluated by anything that holds a Report, including a
 // pre-commit hook.
+//
+// Semantics the driver must follow when it runs a scenario, and that Evaluate
+// already applies:
+//   - Evaluate works on one run (Result), not the whole Report; a nil Expect
+//     still runs the automatic gaps check.
+//   - expect.approvals is the exact set of calls approval was asked for;
+//     expect.effects is containment (extras allowed, [] means none);
+//     expect.calls and expect.never count every call whatever its verdict.
+//   - Whether functions: and answers: keys name real functions is not checked
+//     here: only the driver knows the sandbox, so it fails a "scenario" check
+//     for typos.
+//   - world: values are any JSON, seeding the simulated state.
 package scenario
 
 import (
@@ -55,14 +67,14 @@ type Scenario struct {
 	State      map[string]any  `json:"state,omitempty"`
 	// Start and Seed are pointers so "absent" is distinguishable from a
 	// deliberate zero; use StartTime and SeedValue.
-	Start     *time.Time            `json:"start,omitempty"`
-	Seed      *int64                `json:"seed,omitempty"`
-	Model     string                `json:"model,omitempty"`
-	LLM       []LLMReply            `json:"llm,omitempty"`
-	World     map[string]string     `json:"world,omitempty"`
-	Functions map[string]FuncAnswer `json:"functions,omitempty"`
-	Answers   Answers               `json:"answers,omitempty"`
-	Expect    *Expect               `json:"expect,omitempty"`
+	Start     *time.Time                 `json:"start,omitempty"`
+	Seed      *int64                     `json:"seed,omitempty"`
+	Model     string                     `json:"model,omitempty"`
+	LLM       []LLMReply                 `json:"llm,omitempty"`
+	World     map[string]json.RawMessage `json:"world,omitempty"`
+	Functions map[string]FuncAnswer      `json:"functions,omitempty"`
+	Answers   Answers                    `json:"answers,omitempty"`
+	Expect    *Expect                    `json:"expect,omitempty"`
 }
 
 // StartTime is the virtual clock's start.
