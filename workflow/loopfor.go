@@ -204,7 +204,18 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	}
 	policy := agentPolicy(env.rules, ag, def, specs, env.history, env.written)
 	if workflow {
-		policy = workflowPolicy(policy, o.Effects, specs)
+		// Only the Effects this definition enabled: those are the ones whose
+		// function the engine built from the Effect. A name registered but not
+		// enabled may be bound by a host capability to a direct call, and
+		// exempting it by name would let that call through as if delivered
+		// after the commit.
+		own := map[string]Effect{}
+		for _, n := range enabled {
+			if ef, ok := o.Effects[n]; ok {
+				own[n] = ef
+			}
+		}
+		policy = workflowPolicy(policy, own, specs)
 	}
 	if env.wrapPolicy != nil {
 		policy = env.wrapPolicy(policy)

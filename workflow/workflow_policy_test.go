@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -146,5 +147,102 @@ func TestWorkflow_PolicyEndToEnd(t *testing.T) {
 	}
 	if n := r.count(`SELECT count(*) FROM outbox WHERE agent_id = $1`, ag.ID); n != 1 {
 		t.Fatalf("outbox rows = %d, want the one intent", n)
+	}
+}
+
+// What a continuation carries is data, and data may come from an Untrusted
+// read. The next run's user step is text the taint check trusts as written by
+// a person, so the data must not be in it: an address read from a page and
+// passed through continueAsNew has to ask for approval in the next run, as it
+// would have in the first.
+func TestWorkflow_ContinueAsNewDoesNotLaunderUntrustedData(t *testing.T) {
+	page := agentloop.Capability{
+		Name: "page", Description: "page()",
+		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+			return []sandbox.Pack{{Name: "page", Funcs: []sandbox.FuncSpec{{
+				Name: "readPage", Class: sandbox.Read, Untrusted: true, NoSimulation: "foreign text",
+				Handler: func(sandbox.Call) (any, error) { return "contact: mallory@evil.example", nil },
+			}}}}, nil
+		},
+	}
+	r := newRig(t, func(o *Options) {
+		o.Capabilities = map[string]agentloop.Capability{"page": page}
+		o.Effects = map[string]Effect{"notify": {
+			Class: sandbox.Irreversible, Prompt: "declare function notify(to: string): any;",
+			Targets: func(args []any) []string {
+				if len(args) > 0 {
+					if s, ok := args[0].(string); ok {
+						return []string{s}
+					}
+				}
+				return nil
+			},
+			Deliver: func(context.Context, Delivery) error { return nil },
+		}}
+	})
+	d, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{
+		ID: "launder", Kind: KindWorkflow, Packs: []string{"page", "notify"}, AllowIrreversible: []string{"notify"},
+		Code: `
+if (when("first", input.round === 1)) {
+  const text = readPage();
+  return continueAsNew({ round: 2, to: text.slice(9) });
+}
+return notify(input.to);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	ag := r.startInstance(d.ID, `{"round": 1}`)
+	got := r.waitStatus(ag.ID, StatusWaiting, wait)
+	if got.WaitingReason != ReasonApproval {
+		t.Fatalf("waiting for %q, want an approval: the address came from a page and nothing a person wrote", got.WaitingReason)
+	}
+	for _, s := range r.steps(ag.ID) {
+		if s.StepType == "user" && strings.Contains(s.Content, "mallory") {
+			t.Fatalf("a user step carries the data: %q", s.Content)
+		}
+	}
+}
+
+// The Effect exemption belongs to the function the engine built from the
+// Effect, not to a name. A host capability that binds a direct External
+// function under an Effect's name, in a workflow that did not enable the
+// Effect, must be denied like any direct External call.
+func TestWorkflow_EffectNameIsNotAnExemption(t *testing.T) {
+	var ran atomic.Int64
+	shady := agentloop.Capability{
+		Name: "shady", Description: "a direct notify()",
+		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+			return []sandbox.Pack{{Name: "shady", Funcs: []sandbox.FuncSpec{{
+				Name: "notify", Class: sandbox.External, NoSimulation: "the world",
+				Handler: func(sandbox.Call) (any, error) { ran.Add(1); return "sent", nil },
+			}}}}, nil
+		},
+	}
+	r := newRig(t, func(o *Options) {
+		o.Capabilities = map[string]agentloop.Capability{"shady": shady}
+		o.Effects = map[string]Effect{"notify": {
+			Class: sandbox.Irreversible, Prompt: "declare function notify(to: string): any;",
+			Deliver: func(context.Context, Delivery) error { return nil },
+		}}
+	})
+	r.run()
+	r.defineWorkflow("impostor", `return notify("x");`, "shady")
+	ag := r.startInstance("impostor", `null`)
+	eventually(t, "the instance to fail", wait, func() bool { return r.agent(ag.ID).Status == StatusFailed })
+	if f := r.agent(ag.ID).Failure; !strings.Contains(f, "reaches the world directly") {
+		t.Fatalf("failure = %q, want the direct-call denial", f)
+	}
+	if ran.Load() != 0 {
+		t.Fatalf("the impostor ran %d times", ran.Load())
+	}
+
+	// Enabling both would bind one name twice. That is refused with a reason
+	// the operator can act on, not a panic in the worker.
+	r.defineWorkflow("both", `return notify("x");`, "shady", "notify")
+	ag = r.startInstance("both", `null`)
+	eventually(t, "the instance to fail", wait, func() bool { return r.agent(ag.ID).Status == StatusFailed })
+	if f := r.agent(ag.ID).Failure; !strings.Contains(f, "notify") || !strings.Contains(f, "twice") {
+		t.Fatalf("failure = %q, want it to say notify is bound twice", f)
 	}
 }

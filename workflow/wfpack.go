@@ -44,6 +44,13 @@ const defaultWorkflowMaxCalls = 500
 // is stored as the run's first message and as state.
 const maxContinueBytes = 256 << 10
 
+// continuationBody is the user step of a continued run. It carries no data on
+// purpose: the taint check reads every user step as text a person wrote, and
+// the next input is whatever the script computed, which may be an address from
+// a page. The data travels in state.input, which the wrapper reads, and which
+// the check does not trust.
+const continuationBody = "(continued)"
+
 type stagedStage struct {
 	Seq   int64
 	Index int

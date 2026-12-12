@@ -60,6 +60,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	if err := in.Scenario.Validate(); err != nil {
 		return nil, fmt.Errorf("workflow: scenario: %w", err)
 	}
+	if in.Definition.Kind == KindWorkflow {
+		return nil, fmt.Errorf("workflow: definition: %s", errWorkflowSimulation)
+	}
 	if _, err := parseTenantPolicy(in.Policy); err != nil {
 		return nil, err
 	}

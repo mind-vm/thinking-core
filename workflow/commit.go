@@ -102,7 +102,7 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	cont := s.Effects.stagedContinue()
 	if s.Flush && s.Answered && cont != nil {
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
-			s.Agent.ID, string(cont.Input), `{"input":`+string(cont.Input)+`}`); err != nil {
+			s.Agent.ID, continuationBody, `{"input":`+string(cont.Input)+`}`); err != nil {
 			return fmt.Errorf("workflow: insert continuation: %w", err)
 		}
 	}
@@ -125,6 +125,13 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	}
 
 	if s.Flush {
+		if !s.Answered {
+			// A continuation takes effect only when the run ends with an
+			// answer. A phase that waits first (a sleep after the request)
+			// would otherwise leave the record that says the call ran, and the
+			// phase that does answer would skip the handler and never stage it.
+			s.Phase.DropPuts(func(name string) bool { return name == "wf.continueAsNew" })
+		}
 		if err := s.Phase.Flush(ctx, tx); err != nil {
 			return err
 		}

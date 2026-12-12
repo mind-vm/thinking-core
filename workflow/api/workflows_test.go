@@ -79,3 +79,19 @@ func TestWorkflowOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// A stored workflow named by a scenario must not be simulated as an agent:
+// the snapshot would drop its kind and code, and the scripted model would
+// "run" a definition that never asks a model.
+func TestSimulationRefusesAStoredWorkflow(t *testing.T) {
+	e := newEnv(t, false, 0)
+	var put map[string]any
+	if code := e.call(e.tokenA, "PUT", "/v1/definitions/wf", map[string]any{"kind": "workflow", "code": "return 1;"}, &put); code != http.StatusCreated {
+		t.Fatalf("PUT = %d %v", code, put)
+	}
+	var out map[string]any
+	code := e.call(e.tokenA, "POST", "/v1/simulations", map[string]any{"scenario_yaml": strings.Replace(pongYAML, "agent: d", "agent: wf", 1)}, &out)
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "cannot be simulated yet") {
+		t.Fatalf("POST = %d %v, want 400 saying a workflow cannot be simulated yet", code, out)
+	}
+}

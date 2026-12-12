@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -107,8 +108,21 @@ type phaseBuilder struct {
 	specs *specIndex
 }
 
-func (b *phaseBuilder) Build(ctx context.Context, sess agentloop.Session, scope agentloop.Scope, onEvent sandbox.OnEvent) (*sandbox.Sandbox, func(), error) {
-	sb, closeFn, err := b.inner.Build(ctx, sess, scope, onEvent)
+// errBoundTwice is a sandbox that cannot be built because two functions share
+// a name. It is the definition's or the host's configuration, so another
+// attempt builds the same sandbox: it fails the agent at once.
+var errBoundTwice = errors.New("workflow: a function is bound twice")
+
+func (b *phaseBuilder) Build(ctx context.Context, sess agentloop.Session, scope agentloop.Scope, onEvent sandbox.OnEvent) (sb *sandbox.Sandbox, closeFn func(), err error) {
+	// The sandbox panics when two functions share a name, which is how a host
+	// capability that binds an Effect's name shows itself. A panic here would
+	// take the worker down; the operator needs the name instead.
+	defer func() {
+		if r := recover(); r != nil {
+			sb, closeFn, err = nil, nil, fmt.Errorf("%w, most likely a capability that uses the name of an Effect enabled beside it: %v", errBoundTwice, r)
+		}
+	}()
+	sb, closeFn, err = b.inner.Build(ctx, sess, scope, onEvent)
 	if err != nil {
 		return nil, nil, fmt.Errorf("workflow: build sandbox: %w", err)
 	}

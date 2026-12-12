@@ -235,21 +235,22 @@ return { finished: n };`)
 			inputs = append(inputs, s.Content)
 		}
 	}
-	if users != 3 || strings.Join(inputs, "|") != `{"n":1}|{"n":2}|{"n":3}` {
-		t.Fatalf("runs = %d with inputs %v, want three, each started with the input the last one passed", users, inputs)
+	if users != 3 || strings.Join(inputs, "|") != `{"n":1}|(continued)|(continued)` {
+		t.Fatalf("runs = %d with user steps %v, want three: the start, then two continuations whose step carries no data (the input travels in state, finished = 3 shows it arrived)", users, inputs)
 	}
 	if n := len(r.eventTypes(ag.ID, "stage")); n != 3 {
 		t.Fatalf("%d stage events, want one per run", n)
 	}
-	// Continuing is not finishing: the instance never reported completed
-	// between runs, and the continued runs left no output behind.
+	// Continuing is not finishing: the instance reports completed once, at
+	// the end of the last run, and never between runs.
+	completed := 0
 	for _, ev := range r.eventTypes(ag.ID, "status") {
-		if ev["to"] == string(StatusCompleted) && ev["from"] != string(StatusRunning) {
-			t.Fatalf("unexpected status event %v", ev)
+		if ev["to"] == string(StatusCompleted) {
+			completed++
 		}
 	}
-	if n := len(r.eventTypes(ag.ID, "status")); n < 2 {
-		t.Fatalf("status events = %d", n)
+	if completed != 1 {
+		t.Fatalf("%d completed status events, want exactly one (an intermediate run reported completed)", completed)
 	}
 }
 
@@ -270,6 +271,27 @@ func TestWorkflow_ContinueAsNewIsDroppedWhenTheRunFails(t *testing.T) {
 	eventually(t, "the instance to fail", wait, func() bool { return r.agent(ag.ID).Status == StatusFailed })
 	if n := r.count(`SELECT count(*) FROM agent_inbox WHERE agent_id = $1`, ag.ID); n != 1 {
 		t.Fatalf("inbox rows = %d, want only the start", n)
+	}
+}
+
+// A continuation staged before a wait must survive the wait. The phase that
+// asked for it suspends and does not answer, so its commit must not leave the
+// cache record that says the call ran: the rerun would skip the handler and
+// the continuation would never be staged by the phase that does answer. As
+// with the failure guard, the definition is inserted past CheckWorkflow, which
+// only accepts a continueAsNew that nothing follows.
+func TestWorkflow_ContinueAsNewSurvivesALaterWait(t *testing.T) {
+	r := newRig(t, nil)
+	if _, err := r.pool.Exec(context.Background(),
+		`INSERT INTO definitions (tenant_id, id, version, model, kind, code) VALUES ($1, 'waits', 1, '', 'workflow', $2)`,
+		r.tenant.ID, "if (input.n < 2) { continueAsNew({ n: input.n + 1 }); sleep(1500); }\nreturn input.n;"); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	ag := r.startInstance("waits", `{"n": 1}`)
+	got := r.waitStatus(ag.ID, StatusCompleted, wait)
+	if got.Output == nil || *got.Output != "2" {
+		t.Fatalf("output = %v, want \"2\": the run that continued must have run with n = 2", got.Output)
 	}
 }
 
