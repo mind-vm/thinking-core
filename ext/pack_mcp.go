@@ -194,6 +194,9 @@ func (m *mcpServer) spec(bridge string, t mcpTool) sandbox.FuncSpec {
 		Name:   name,
 		Global: bridge + "." + t.fn,
 		Class:  class,
+		// A tool's reply is whatever the remote server (or the data behind
+		// it) says, whether or not the tool only reads.
+		Untrusted: true,
 		Validate: func(c sandbox.Call) error {
 			if c.Arg(0) != nil && c.Map(0) == nil {
 				return fmt.Errorf("%s: the argument must be one object, e.g. %s({ ... })", t.fn, t.fn)

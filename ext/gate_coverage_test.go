@@ -117,3 +117,40 @@ func (fakeToolSession) ListTools(context.Context) ([]ext.MCPTool, error) {
 func (fakeToolSession) CallTool(context.Context, string, map[string]any) (ext.MCPResult, error) {
 	return ext.MCPResult{}, nil
 }
+
+// Untrusted tells a host which results carry text a third party wrote. A Read
+// that returns foreign text (search, an MCP tool) is invisible to the class
+// alone, so this pins it by name; and every External function of the ext
+// packs reaches off the host, so what comes back is foreign too.
+func TestForeignTextFunctionsAreUntrusted(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	mcpPack, err := ext.MCPPack(context.Background(), "gh", fakeToolSession{}, ext.MCPConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := sandbox.New(
+		ext.WorkspacePack(context.Background(), root, ext.WorkspaceOptions{}),
+		ext.ExecPack(context.Background(), root, ext.ExecOptions{}),
+		ext.EmailPack(nil),
+		ext.SearchPack(nil),
+		ext.StoresPack(nil),
+		mcpPack,
+	)
+	seen := map[string]bool{}
+	for _, sp := range sb.Specs() {
+		want := sp.Class == sandbox.External || sp.Name == "documentSearch" || strings.HasPrefix(sp.Name, "mcp.gh.")
+		seen[sp.Name] = true
+		if sp.Untrusted != want {
+			t.Errorf("%s: Untrusted = %v, want %v", sp.Name, sp.Untrusted, want)
+		}
+	}
+	for _, n := range []string{"documentSearch", "mcp.gh.create_issue", "mcp.gh.ping"} {
+		if !seen[n] {
+			t.Errorf("%s was not registered, so the check above proved nothing about it", n)
+		}
+	}
+}
