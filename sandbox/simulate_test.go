@@ -526,7 +526,9 @@ func TestCallEventKeySetOnlyGrowsWithASimulation(t *testing.T) {
 		sort.Strings(ks)
 		return ks
 	}
-	base := []string{"bytes", "cached", "class", "error", "index", "ms", "name", "seq", "targets", "verdict"}
+	// line, col and sites came with call sites (Phase 2.3a): additive, and only
+	// for a call made from a script.
+	base := []string{"bytes", "cached", "class", "col", "error", "index", "line", "ms", "name", "seq", "sites", "targets", "verdict"}
 	if got := keys(nil); !reflect.DeepEqual(got, base) {
 		t.Errorf("real keys = %v, want %v", got, base)
 	}

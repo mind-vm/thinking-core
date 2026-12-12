@@ -420,3 +420,39 @@ func TestProgram_ManyWaitsOutgrowTheStepWindow(t *testing.T) {
 		t.Fatalf("end: %+v %v", res, err)
 	}
 }
+
+// callSiteBuilder hands the sandbox's own events to the test, which is where
+// a call's position is reported.
+type callSiteBuilder struct {
+	eventBuilder
+	got *[]sandbox.Event
+}
+
+func (b callSiteBuilder) Build(ctx context.Context, s agentloop.Session, sc agentloop.Scope, onEvent sandbox.OnEvent) (*sandbox.Sandbox, func(), error) {
+	return b.eventBuilder.Build(ctx, s, sc, func(e sandbox.Event) {
+		*b.got = append(*b.got, e)
+		if onEvent != nil {
+			onEvent(e)
+		}
+	})
+}
+
+// A program run's call positions are relative to the stored script, not to
+// whatever the sandbox wraps around it.
+func TestProgram_CallSitesAreRelativeToTheScript(t *testing.T) {
+	r, w := programRig(t)
+	var evs []sandbox.Event
+	r.cfg.SandboxBuilder = callSiteBuilder{eventBuilder{w}, &evs}
+	if _, err := startProgram(t, r, "const a = 1;\n  const t = readThing();\nanswer('x')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Kind == sandbox.EventCall && e.Payload["name"] == "readThing" {
+			if e.Payload["line"] != 2 || e.Payload["col"] != 22 {
+				t.Errorf("line/col = %v/%v, want 2/22", e.Payload["line"], e.Payload["col"])
+			}
+			return
+		}
+	}
+	t.Fatal("no readThing call event")
+}
