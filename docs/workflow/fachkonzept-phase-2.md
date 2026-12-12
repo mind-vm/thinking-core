@@ -520,7 +520,82 @@ ableiten. Deshalb gilt:
   und Struktur als Pflicht: `when` an jeder Verzweigung, keine Aufrufe der
   Welt außerhalb der erlaubten Bausteine.
 
-### 20.5 Bearbeiten im Diagramm
+### 20.5 Darstellung mit Flowit
+
+Gezeichnet wird mit [Flowit](https://github.com/mind-vm/flowit), dem eigenen
+Graph-Editor für Tabler UI (Entscheidung vom 12.12.2026). Gebaut wird die
+Oberfläche später; die Engine liefert von Anfang an, was Flowit ohne
+Zwischenschicht versteht. Was Flowit dafür schon kann:
+- **Dokumentformat FlowJSON (`version: 1`)** mit Knoten, Kanten und Handles,
+  einem JSON-Schema und eigenen Knotentypen;
+- **automatisches Layout**, deterministisch, mit Hinweisen pro Knoten;
+- **Status-Plugin:** `setNodeStatus`, `setStatuses` und Kantenstatus für
+  Hervorhebung, Badges und animierte Kanten, auch im Nur-Lese-Modus;
+- **Run-Protokoll** (`RunMessage`: `node.status`, `edge.status`, `run.end`
+  usw.) mit einem Runner-Plugin, das es per SSE oder WebSocket liest.
+
+**Was die Engine liefert:**
+
+1. **Das Diagramm als FlowJSON in einer Hülle:**
+   `{"meta": {"workflow", "version", "code_hash", "diagram_version"}, "diagram": <FlowJSON>}`.
+   - Die Hülle ist nötig, weil das Schema von Flowit an der Wurzel keine
+     fremden Felder erlaubt.
+   - Die Engine nutzt eigene kleine Typen mit denselben Feldnamen statt das
+     Go-Modul von Flowit; das Repository ist privat und soll keine
+     Abhängigkeit der Engine werden. Ein Test prüft die Ausgabe gegen eine
+     Kopie von `schema/flowit.schema.json`.
+2. **Keine Positionen.** Die Engine lässt `position` leer bzw. auf `{0,0}` und
+   gibt höchstens Layout-Hinweise (`rank`, `order`); Flowit setzt die Knoten.
+   Sollen Kunden Diagramme über die Zeit vergleichen, werden die einmal
+   berechneten Positionen mit der Version gespeichert.
+3. **Feste Knotentypen**, die später je ein eigener Flowit-Knotentyp werden:
+   `stage`, `agent`, `approval`, `branch`, `fork`, `join`, `wait`, `effect`,
+   `end`, `code`. Feste Handle-Namen: `in`, `out`, bei Verzweigungen
+   `when:<Beschriftung>` und `else`, bei Freigaben `approved` und `rejected`.
+   `data.src` verweist auf die Stelle im Code.
+4. **Stabile Knoten-IDs aus der Struktur**, nicht aus Zeilennummern:
+   `<stage>/<art>:<name oder laufende Nummer>`, zum Beispiel
+   `pruefung/approval:finance` oder `pruefung/branch:Betrag über 10 000 €`.
+   IDs dürfen sich ändern, wenn sich der Code ändert. Deshalb trägt jede
+   Instanz den `code_hash` ihrer Version, und eine Live-Ansicht zeigt immer
+   das Diagramm dieser Version, nie das neueste.
+5. **Live-Stand als `RunMessage`-Strom:**
+   `GET /v1/workflows/instances/{id}/flowit` (SSE) übersetzt die Ereignisse
+   der Engine in `node.status` und `edge.status`.
+
+   | Ereignis der Engine | Status in Flowit |
+   | --- | --- |
+   | Schritt läuft | `running` |
+   | Freigabe offen | `running` mit `message: "wartet auf <Rolle>"` |
+   | Freigabe erteilt / abgelehnt | `done` / `error` |
+   | Effect eingeplant / zugestellt / gescheitert | `queued` / `done` / `error` |
+   | Zweig nicht genommen | `skipped` |
+   | noch nicht erreicht | `idle` |
+
+6. **Momentaufnahme für Nachzügler:**
+   `GET /v1/workflows/instances/{id}/flowit-state` liefert
+   `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`.
+   Das ist genau die Form von Flowits `setStatuses`. Flowit hat selbst keine
+   Abfrage des aktuellen Stands; diese Momentaufnahme schließt die Lücke.
+7. **Abdeckung aus Simulationen in derselben Form:**
+   - durchlaufene Knoten: `done` mit `badge: "3×"`;
+   - nie erreichte Knoten: `idle` oder `skipped`.
+
+**Was auf der Seite von Flowit wünschenswert wäre,** aber nicht nötig ist:
+- ein eigener Status „wartet“;
+- echte Gruppenknoten für Abschnitte (`parentId` ist reserviert, aber noch
+  ohne Wirkung);
+- eine Abdeckungsansicht.
+
+Bis dahin werden Abschnitte als eigener Knotentyp oder als Rahmen gezeigt, und
+Warten als `running` mit Nachricht.
+
+**Was jetzt schon vorbereitet wird:** Nur der Vertrag oben. Diagramm und
+Live-Strom entstehen mit Phase 2.3a, weil sie Workflows als Code
+voraussetzen; die Positionsangaben für Aufrufe (Abschnitt 20.4) sind die
+einzige Core-Ergänzung dafür.
+
+### 20.6 Bearbeiten im Diagramm
 
 Später sollen Kunden einfache Änderungen im Diagramm machen können:
 - eine Schwelle ändern,
@@ -556,7 +631,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
 | **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
-| **2.3a Diagramm** | Diagramm aus dem AST (JSON, Mermaid-Export), `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
+| **2.3a Diagramm** | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
 | **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |
 | **2.5 Schattenlauf** | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
