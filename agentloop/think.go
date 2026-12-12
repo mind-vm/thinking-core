@@ -2,11 +2,11 @@ package agentloop
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -61,7 +61,7 @@ func (l *loop) scriptArgs(reply string, sigs []string, tokens CallTokens) json.R
 	a := assistantTurnArgs{Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens}
 	a.ClockMs = l.cfg.Now().UnixMilli()
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err == nil {
+	if _, err := io.ReadFull(l.cfg.Entropy, b[:]); err == nil {
 		a.Seed = binary.LittleEndian.Uint64(b[:])
 	}
 	return l.marshalTurnArgs(a)
