@@ -643,6 +643,15 @@ Zwischenschicht versteht. Was Flowit dafür schon kann:
    IDs dürfen sich ändern, wenn sich der Code ändert. Deshalb trägt jede
    Instanz den `code_hash` ihrer Version, und eine Live-Ansicht zeigt immer
    das Diagramm dieser Version, nie das neueste.
+   Festgelegt ([ADR-0029](../adr/0029-the-diagram-is-derived-from-the-ast-calls-are-located-by-call-site.md)):
+   - Der Name der Stage steht so da, wie er im Code steht. Nur `/`, `:` und
+     `%` werden mit `%` maskiert.
+   - Vor der ersten `stage()` ist der Stage-Teil leer: `/agent:klassifizieren`.
+   - Wiederholt sich ein Name in einer Stage, heißt der Knoten `#2`, `#3`.
+   - Kanten heißen `<Quelle>#<Handle>-><Ziel>`.
+   - Eine Freigabe, auf die gleich ein `when` auf ihr Ergebnis folgt, wird
+     mit diesem zusammengelegt: `approved` und `rejected` sind die beiden
+     Zweige, die Kante trägt die Beschriftung des `when`.
 5. **Live-Stand als `RunMessage`-Strom:**
    `GET /v1/workflows/instances/{id}/flowit` (SSE) übersetzt die Ereignisse
    der Engine in `node.status` und `edge.status`.
@@ -663,7 +672,21 @@ Zwischenschicht versteht. Was Flowit dafür schon kann:
    Abfrage des aktuellen Stands; diese Momentaufnahme schließt die Lücke.
 7. **Abdeckung aus Simulationen in derselben Form:**
    - durchlaufene Knoten: `done` mit `badge: "3×"`;
-   - nie erreichte Knoten: `idle` oder `skipped`.
+   - nie erreichte Knoten: `skipped`, nicht `idle`. In Flowit entfernt `idle`
+     einen Status, es bliebe also nichts zu sehen.
+8. **Zuordnung eines Aufrufs zum Knoten über die Aufrufstelle.**
+   - Der Core meldet pro Aufruf die Stellen (Zeile, Spalte) im Skript,
+     innerste zuerst. Die Ordnungsnummer taugt nicht: Schleifen und genommene
+     Zweige verschieben sie.
+   - Der Generator kennt die Stelle jedes Bausteins im Code. Aufrufe in
+     Hilfsfunktionen landen beim Knoten der äußeren Stelle.
+   - Die Bibliothek des Workflows läuft unter eigenem Namen, ihre Stellen
+     zählen nicht.
+   - `when` bleibt ungegated. Es zu gaten würde die Nummern laufender
+     Instanzen verschieben. Welcher Zweig genommen wurde, folgt aus dem Weg
+     zwischen zwei besuchten Knoten. Ist der Weg nicht eindeutig, bleiben die
+     Knoten `idle`.
+   - Grenze: Module von JS-Packs laufen ebenfalls unter dem leeren Namen.
 
 **Was auf der Seite von Flowit wünschenswert wäre,** aber nicht nötig ist:
 - ein eigener Status „wartet“;
