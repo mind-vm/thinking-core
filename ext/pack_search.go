@@ -39,6 +39,8 @@ declare function documentSearch(query: string, topK?: number): { documentId: str
 		Funcs: []sandbox.FuncSpec{{
 			Name:  "documentSearch",
 			Class: sandbox.Read,
+			// Indexed documents were written by whoever supplied them.
+			Untrusted: true,
 			Validate: func(c sandbox.Call) error {
 				if c.String(0) == "" {
 					return fmt.Errorf("documentSearch: query is required")

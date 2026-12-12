@@ -92,7 +92,11 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 		}
 	}
 	spec := func(name string, class sandbox.Class, validate func(sandbox.Call) error, h func(sandbox.Call) (any, error)) sandbox.FuncSpec {
-		return sandbox.FuncSpec{Name: "browser." + name, Class: class, Validate: validate, Handler: h}
+		// What the page says is whatever its author (or an injected ad)
+		// wrote, so the functions that read it back into the script are
+		// foreign text; interaction functions only return an ack.
+		_, foreign := map[string]bool{"text": true, "value": true, "eval": true}[name]
+		return sandbox.FuncSpec{Name: "browser." + name, Class: class, Untrusted: foreign, Validate: validate, Handler: h}
 	}
 	selector := argSpec{index: 0, name: "selector"}
 	optNum := func(c sandbox.Call, i int) int { return c.Int(i, 0) }

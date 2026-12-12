@@ -541,3 +541,30 @@ func TestChainCombinesVerdicts(t *testing.T) {
 		}
 	}
 }
+
+// Untrusted is how a host that reads results back out of storage (a taint
+// check) learns which functions return text a third party wrote; Specs() is
+// its only door to that, so the flag must survive registration.
+func TestSpecsCarryUntrusted(t *testing.T) {
+	var ran int
+	feed := echo("feed", Read, &ran)
+	feed.Untrusted = true
+	s := gateSandbox(t, nil, feed, echo("local", Read, &ran))
+	got := map[string]bool{}
+	for _, sp := range s.Specs() {
+		got[sp.Name] = sp.Untrusted
+	}
+	if !got["feed"] || got["local"] {
+		t.Fatalf("Untrusted by name = %v, want feed true and local false", got)
+	}
+}
+
+// fetch and the http module are how foreign pages enter a script; the model
+// must not be able to read one without the host being able to tell.
+func TestFetchPackFunctionsAreUntrusted(t *testing.T) {
+	for _, sp := range New(FetchPack(context.Background()), HttpModulePack()).Specs() {
+		if (sp.Name == "fetch" || sp.Name == "http") && !sp.Untrusted {
+			t.Errorf("%s is not Untrusted", sp.Name)
+		}
+	}
+}

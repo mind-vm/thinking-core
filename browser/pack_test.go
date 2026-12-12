@@ -518,3 +518,15 @@ var denyBrowser = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) san
 	}
 	return sandbox.Allow()
 })
+
+// A page is third-party text: the functions that read it back into the
+// script are marked so a host can tell, and the ones that only act are not.
+func TestPack_PageReadsAreUntrusted(t *testing.T) {
+	s := newSandbox(t, &fakeDriver{}, nil)
+	for _, sp := range s.Specs() {
+		want := sp.Name == "browser.text" || sp.Name == "browser.value" || sp.Name == "browser.eval"
+		if sp.Untrusted != want {
+			t.Errorf("%s: Untrusted = %v, want %v", sp.Name, sp.Untrusted, want)
+		}
+	}
+}

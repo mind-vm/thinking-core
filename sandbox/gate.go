@@ -310,6 +310,15 @@ type FuncSpec struct {
 	// so the re-run gets null from it instead of doing it twice.
 	Sensitive bool
 
+	// Untrusted marks a function whose result is text a third party wrote (a
+	// web page, a search hit, an MCP tool's reply), which the model must
+	// treat as data, not instruction. Only the pack knows where foreign text
+	// enters, and a host that inspects stored results later (to see whether a
+	// risky call followed such text) can read the flag from Specs() but could
+	// not infer it from Class: a Read may return foreign text, an External
+	// may not.
+	Untrusted bool
+
 	// Handler runs the call. Returning a goja.Value passes it through
 	// untouched; returning nil is undefined. Return map[string]any and
 	// initialised slices: goja maps a struct by Go field name, not json tag,
