@@ -1,6 +1,6 @@
 # Fachkonzept: Workflow-Engine auf thinking-core
 
-Stand: 11.12.2026 · Status: Entwurf V2
+Stand: 12.12.2026 · Status: Entwurf V2, Phase 1.1 ausgeliefert
 
 Grundlage sind der Entwurf V1 (*Fachkonzept: Agentische Workflow-Engine (Go,
 goja, River)*) und die Analyse in
@@ -44,6 +44,45 @@ Code gilt; die Abschnitte unten sind entsprechend zu lesen.
 - **Limits sind im Core standardmäßig aus.** Die Schranke zählt und begrenzt
   erst, wenn der Host `GateConfig`-Limits setzt; der Core legt keine Zahl fest,
   die eine Engine dann überstimmen müsste.
+
+### Abweichungen, die ausgeliefert wurden (Stand Phase 1.1)
+
+Die Härtung (PR #58–#69) weicht in diesen Punkten bewusst vom Konzept ab. Der
+Code gilt; die Abschnitte 7, 8, 10, 11 und 12 sind entsprechend zu lesen.
+
+- **Taint** (Abschnitt 7): Der Geltungsbereich ist der **gesamte Verlauf des
+  Agents**, nicht die Aktivierung, weil State fremden Text über Aktivierungen
+  trägt (neueste 200 nicht vertrauenswürdige Ergebnisse). Er eskaliert nur
+  freigegebene `irreversible`-Calls zu `Approve`; `external`-Calls werden nicht
+  eskaliert. Antworten auf `ask()` zählen als vertrauenswürdig, denn eine Person
+  hat sie geschrieben. `Sensitive`-Funktionen speichern kein Ergebnis und sind
+  für den Taint unsichtbar. Quellen sind Funktionen mit `FuncSpec.Untrusted`
+  (Core v0.11.0) und `external`-Funktionen.
+- **Grants gelten genau einmal** (Abschnitt 8), nur nicht für Grant-Namen, deren
+  Funktionen alle `external` sind (`fetch`: Hosts, `allowUrls`). Ein Host, der
+  einmal freigegeben ist, bleibt es für den Agent. MCP-Tools sind nicht
+  `external`; jede Nutzung wird neu gefragt.
+- **Webhooks laufen über eine Zeilen-Queue** (`webhook_deliveries`), die in der
+  Transaktion des Events entsteht, nicht über River. Die Zeile *ist* die
+  Queue; ein Job bräuchte zusätzlich einen Queue-Platz, eine Retry-Policy und
+  einen Rescue-Pfad für ein kurzes, idempotentes POST.
+- **Effects** (`Options.Effects`) sind die Outbox-API (Abschnitt 7,
+  [ADR-0024](../adr/0024-outbox-for-effects.md)). Inline-`irreversible`-Funktionen
+  aus Host-Packs bleiben at-least-once; die Engine warnt einmal pro Funktion.
+  Ein Script, das bei der Wiederholung einen anderen Call an der Stelle eines
+  schon committeten Effects macht (*diverged*), lässt den Agent scheitern.
+- **Rollen:** `X-Actor` gilt nur mit dem Tenant-Token (aufgezeichnet als
+  `tenant:<actor>`); Principals mit Rollen entscheiden über Freigaben
+  (`tenants.policy.approvers`, erste passende Regel, sonst Rolle `approver`).
+  Der Endpunkt für Nachrichten ist nur für den Admin offen. Das Go-API ist
+  gebrochen: `Decision.By` wurde zu `Decision.Actor`.
+- **Absturzschutz:** `agents.unfinished_phases` zählt Phasen, in denen ein
+  Worker starb; über `Options.MaxCrashes` (3) scheitert der Agent mit Grund.
+  Ein Speicher-Watchdog beendet den Worker bei 90 % des Limits mit Status 3
+  (Abschnitt 6). Worker und Server sind getrennte Dienste in `deploy/`.
+- **Ein Trace pro Aktivierung** ist umgesetzt, die Trace-ID steht in
+  `agents.trace_id` (Abschnitt 12). Ein AST-Check (`workflow/scriptcheck`) läuft
+  vor jedem Handeln (Abschnitt 4.5).
 
 Die Non-Goals aus V1 bleiben: keine DSL, kein Code von Kunden, keine
 MicroVMs, kein Message-Bus, keine Echtzeit zwischen Agents, kein
@@ -352,9 +391,12 @@ offen ist (Abschnitt 4.4).
 | Züge pro Aktivierung | `MaxIterations` | 20 |
 
 goja hat kein Heap-Limit pro Runtime
-([ADR-0007](../adr/0007-goja-synchronous-runtime.md)). V1: `GOMEMLIMIT` auf
-80 % des Containers, ein Watchdog startet ab 90 % RSS neu, River vergibt die
-Phase neu. V1.1: separater Worker-Prozess mit cgroup `memory.max`.
+([ADR-0007](../adr/0007-goja-synchronous-runtime.md)). Ausgeliefert
+(Phase 1.1): Der Worker liest `memory.max` aus der cgroup (oder
+`--memory-limit`), setzt das weiche Go-Limit auf 80 % und beendet sich bei 90 %
+mit Status 3; die Restart-Policy des Containers bringt ihn zurück, River
+vergibt die Phase neu. Ein Script, das den Worker jedes Mal tötet, scheitert
+nach `MaxCrashes` Versuchen. Ein Prozess pro Script bleibt Phase 2.
 
 ### Sobek statt goja?
 
@@ -408,9 +450,11 @@ Für die Engine heißt das:
 1. Funktion für diese Definition freigegeben?
 2. Tenant-Scope der referenzierten Datensätze
 3. Allowlist der Ziele (`Targets`) für `external` und `irreversible`
-4. Taint: Stammt ein Ziel aus einer Rückgabe eines `read`- oder
-   `external`-Calls mit fremdem Inhalt (Mail, Web, Dokument) in dieser
-   Aktivierung? Dann `Approve`. Teilstring-Heuristik, keine Garantie.
+4. Taint: Stammt ein Ziel eines freigegebenen `irreversible`-Calls aus der
+   Rückgabe einer `Untrusted`- oder `external`-Funktion (Mail, Web, Dokument)
+   im Verlauf des Agents, und steht es in nichts, was eine Person
+   geschrieben hat? Dann `Approve`. Teilstring-Heuristik, keine Garantie;
+   Abweichungen siehe Abschnitt 0.
 5. Budget für Kosten und Anzahl
 6. Klasse `irreversible`: `Approve`
 
@@ -425,7 +469,16 @@ pro Funktion gibt es in V1 nicht; die Schranke prüft Typen über den Handler.
 | `read`, `compute` | direkt | aus dem Cache (`pack_calls`) |
 | `write` (eigene Tabellen) | in der Phasen-Transaktion | Transaktion lief nicht oder vollständig |
 | `external` mit benötigtem Ergebnis | direkt, mit Idempotency Key | aus dem Cache, falls committet; sonst erneut mit demselben Key |
-| `external` ohne benötigtes Ergebnis, `irreversible` | als Outbox-Job in der Phasen-Transaktion; das Script erhält eine Quittung | Outbox dedupliziert über den Key |
+| `external` ohne benötigtes Ergebnis, `irreversible` als **Effect** (`Options.Effects`) | Absicht in der Phasen-Transaktion (Tabelle `outbox`), Zustellung danach durch `outbox_effect`; das Script erhält eine Quittung `{id, status: "queued"}` | Zeile existiert nur, wenn die Phase committet hat; at-least-once mit festem Key `agentID:seq:index`, der Empfänger dedupliziert |
+| `irreversible` aus einem Host-Pack, kein Effect | direkt im Handler | at-least-once: Ein Absturz zwischen Handler und Commit führt ihn erneut aus (Warnung, einmal pro Funktion) |
+
+Der Cache-Eintrag der Quittung wird erst mit der Phase geschrieben
+(`Phase.DeferPuts`); sonst überlebte er einen Rollback, die Wiederholung bekäme
+die Quittung aus dem Cache, und die Absicht ginge verloren. Der Sweep reiht
+Zeilen neu ein, deren Job verloren ging. Macht ein Script bei der Wiederholung
+an der Stelle eines committeten Effects einen anderen Call, scheitert der Agent.
+Ein harter Kill bricht wartende Zustellungen ab, kann aber eine laufende nicht
+zurückholen.
 
 ---
 
@@ -440,11 +493,20 @@ Injection. Was sich ändert:
   erfüllt.
 - **Grants sind strukturiert** (Funktion plus Hash der Argumente) statt an den
   Text der Rückfrage gebunden wie heute in `agentloopsql/grants.go`. Ein Grant
-  gilt genau einmal.
+  gilt genau einmal; der freigegebene Call selbst besteht jede Wiederholung
+  seines Scripts über `Call.Resolved()`. Ausnahme: Grant-Namen, deren
+  Funktionen alle `external` sind (Hosts).
 - **`eval` und `Function` fehlen zur Laufzeit**; der AST-Check kommt
   zusätzlich.
-- Ein Testkorpus mit Injection-Versuchen (`ext/pack_corpus_test.go` als
-  Anfang) läuft in der CI gegen die Engine-Policy.
+- Ein Testkorpus mit Injection-Versuchen (`workflow/corpus_test.go`,
+  `workflow/testdata/injection/`, dazu `ext/pack_corpus_test.go`) läuft in der
+  CI gegen die Engine-Policy.
+- **Rollen statt eines gemeinsamen Tokens:** Das Tenant-Token ist Admin.
+  Principals mit eigenem Token (nur der Hash wird gespeichert) lesen, streamen,
+  entscheiden Freigaben und beantworten `ask()`; Start, Nachrichten, Pause,
+  Resume, Kill und Definitionen sind für sie `403`.
+- **Webhooks** sind mit HMAC signiert; der Standard-Client verbindet sich nicht
+  mit Loopback, privaten oder Link-Local-Adressen und folgt keinen Redirects.
 
 ---
 
@@ -461,7 +523,10 @@ Injection. Was sich ändert:
 | `grants` | agent_id, fn, args_hash, granted_by, used_at | Freigaben |
 | `approvals` | id, agent_id, script_seq, fn, args, targets, status, decided_by, reason, expires_at | Anfragen an Menschen |
 | `events` | id, agent_id, seq, type, payload | Betriebsereignisse (Budget, Statuswechsel); Grundlage für SSE |
-| `blobs` | id, tenant_id, sha256, size, ref | Inhalte über 64 KB |
+| `blobs` | id, tenant_id, sha256, size, ref | Inhalte über 64 KB (**nicht ausgeliefert**) |
+| `outbox` | id, agent_id, script_seq, call_index, name, args, idem_key (unique), status, attempts | Absicht eines Effects, mit der Phase committet (Phase 1.1) |
+| `principals` | id, tenant_id, name, token_hash, roles[], revoked_at | Personen mit Rollen (Phase 1.1) |
+| `webhooks`, `webhook_deliveries` | url, secret, events[]; je Event und Webhook eine Zeile mit Status und nächstem Versuch | Webhook-Queue (Phase 1.1) |
 
 River-Jobs: `agent_phase`, `outbox_effect`, `approval_expire`, `agent_cleanup`.
 Ein Timer ist ein `agent_phase` mit `ScheduledAt`.
@@ -480,7 +545,10 @@ Contract-Assertion entsteht vor der Implementierung.
    dem Script und der Begründung des Agents (letzter Denken-Text). Dazu kommen
    ein Agent-Status `waiting` und ein Job `approval_expire` (Standard 72 h).
 3. Benachrichtigung (Webhook, UI). Wer entscheiden darf, steht in der
-   Tenant-Policy.
+   Tenant-Policy (`approvers`: Funktionen oder Klassen auf Rollen; erste
+   passende Regel, ohne Treffer die Rolle `approver`). Fehlt die Rolle,
+   antwortet die API mit `403` und die Freigabe bleibt offen. Betragsgrenzen
+   und Vier-Augen sind nicht umgesetzt.
 4. Entscheidung per API, in einer Transaktion:
    - **Genehmigt:** Grant speichern, Fortsetzung wie in Abschnitt 5. Das
      gespeicherte Script läuft erneut; Calls vor dem Suspend kommen aus dem
@@ -502,12 +570,16 @@ Wie in V1, mit diesen Änderungen:
 | `POST` | `/agents/{id}/input` | Antwort auf ein `ask()` (Agent im Status `waiting`, Grund `input`) |
 | `GET` | `/agents/{id}/steps?after=seq` | Step-Log; ersetzt `/states/{round}` |
 | `GET` | `/agents/{id}/stream` | SSE im Event-Format von `agentrun`, gespeist aus `LISTEN/NOTIFY` |
-| `POST` | `/agents/{id}/replay?seq=` | Einen Step lokal noch einmal ausführen, mit Pack-Calls aus `pack_calls` |
+| `POST` | `/agents/{id}/replay?seq=` | Einen Step lokal noch einmal ausführen, mit Pack-Calls aus `pack_calls` (**nicht ausgeliefert**) |
+| `POST/GET/DELETE` | `/webhooks` | signierte Webhooks je Tenant, nur Admin (ausgeliefert, Phase 1.1) |
 
 Pause, Resume, Kill (weich und hart), Kill pro Tenant, Freigaben und
 versionierte Definitionen bleiben wie in V1. Für einen harten Kill führt der
 Worker eine Registry `agent_id → cancel` und bricht den Context ab; das
 `sandbox` unterbricht goja daraufhin heute schon.
+
+Ausgeliefert ist die Rollenprüfung: Admin (Tenant-Token) und Principals mit
+Rollen, siehe Abschnitt 0. `POST /agents/{id}/messages` ist nur für den Admin.
 
 `agentloop serve` bleibt die kleine Variante: ein Tenant, SQLite, ohne Postgres.
 Beide sprechen dasselbe Event-Format.
@@ -523,9 +595,13 @@ Beide sprechen dasselbe Event-Format.
 - **Fairness** ergibt sich zum großen Teil aus dem Phasen-Modell: Jobs sind
   kurz, Agents wechseln sich ab. Dazu kommen Queues pro Tarif und ein Limiter
   für gleichzeitige Phasen pro Tenant (Snooze bei Überschreitung).
-- **Traces:** ein Trace pro Aktivierung, ein Span pro Phase, darunter die
-  vorhandenen Spans des Core (`turn`, `llm_call`, `execute_js`) und ein Span
-  pro Pack-Call aus der Schranke.
+- **Traces** (ausgeliefert, `Options.TracerProvider`): ein Trace pro
+  Aktivierung, die ID steht in `agents.trace_id`, damit jeder Prozess denselben
+  Trace fortsetzt. Ein Span `workflow.phase` pro Phase, darunter die Spans des
+  Core (`agentloop.*`), `workflow.pack_call` pro Call aus der Schranke und
+  `workflow.commit`; Zustellungen (`workflow.effect_deliver`,
+  `workflow.webhook_deliver`) haben eigene Spans. Fehler und Ziele laufen durch
+  den `Redactor`, Argumente und Ergebnisse sind nie Attribute.
 - **Replay** ist eine direkte Folge von „Kontext = f(Steps, State)“: Steps bis
   `seq` laden, die Phase ausführen, Pack-Calls aus `pack_calls` liefern.
 - **Evals:** `eval` und `bench` laufen gegen `Loop.Run`, also denselben
@@ -549,7 +625,7 @@ vergibt River sie neu; das Phasen-Modell hält diese Wartezeit kurz.
 | --- | --- | --- |
 | **0 – Core-Umbau** (**erledigt**, PR #39–#45 und #46) | Step-Log mit `seq`; Korrekturen als Steps; `Loop.Step` und `Run` als Treiber; State aus dem `SessionStore`; Schranke mit Klassen; Policy mit drei Ergebnissen; Suspend; `ScriptCheck`; `Date.now`/`Math.random` festhalten; alle Packs umgestellt | CLI, `serve` und `eval` laufen auf dem neuen Core, Bench-Ergebnisse unverändert |
 | **1 – Engine-Kern** (**erledigt**, PR #48–#56) | `workflow/`: Postgres-Stores (Contract zuerst), `agent_phase`-Worker mit einer Transaktion pro Phase, Lifecycle, Epoch, Freigaben, Timer, Kill, Budget, API, SSE | ein Agent wartet drei Tage auf eine Freigabe und arbeitet danach korrekt weiter |
-| **1.1 – Härtung** | Outbox, Taint-Heuristik, Injection-Korpus in CI, Worker als eigener Prozess mit cgroup, Watchdog | mehrere Kunden auf einer Instanz |
+| **1.1 – Härtung** (**erledigt**, PR #58–#69) | Outbox (`Options.Effects`), Taint-Heuristik (`FuncSpec.Untrusted`), einmalige Grants, AST-Check, Principals mit Rollen, Webhooks, Absturzschutz und Speicher-Watchdog, Worker als eigener Dienst, Trace pro Aktivierung, Injection-Korpus in CI (Abweichungen: Abschnitt 0) | mehrere Kunden auf einer Instanz |
 | **2 – Isolation** | zweiter Executor hinter `SandboxBuilder` (QJS/wazero oder wasmtime) mit Speicherlimit; Sobek-Entscheidung nach Abschnitt 6 | nicht vertrauenswürdige Tenants |
 | **3 – Skalierung** | NATS für Events, River Pro für Fairness, falls nötig | `LISTEN/NOTIFY` trägt nicht mehr |
 
@@ -558,6 +634,13 @@ Phase 0 ist ausgeliefert: #39 (`Seq`, State über Runs), #40 (`Loop.Step`),
 pro Step), #44 und #45 (Suspend im Sandbox und im Loop), #46 (CLI auf dem
 Suspend-Pfad, Docs, ADRs 0020–0023). Das Prüfkriterium unten wurde nicht
 erneut als Bench-Lauf gemessen; die Goldens des Prompts sind unverändert.
+
+Phase 1.1 ist ausgeliefert (#58–#69). **Bewusst
+zurückgestellt:** Nachrichten mitten in einem Lauf (braucht einen Step im
+Prompt des Core und einen Bench-Lauf), `FuncSpec.Replayed`, Betragsgrenzen und
+Vier-Augen-Freigabe, ein Prozess pro Script mit cgroup pro Phase (Phase 2),
+`blobs`, `/replay`, Aufbewahrung und Aufräumen, Queues pro Tarif, Token-Bucket
+pro Provider.
 
 Phase 0 ist unabhängig von der Engine wertvoll. Sie räumt zwei bekannte Fallen
 weg (die Wiederholung von `StepIndex` und eine Policy, die jeder Pack selbst
@@ -577,6 +660,7 @@ aufrufen muss) und macht `ask()` auf allen Oberflächen gleich.
 | 0021 | Der Loop als Zustandsmaschine; Phase als wiederholbare Einheit; Kontext = f(Steps, State) | berührt 0006, 0010, 0012 |
 | 0022 | Zentrale Schranke für Pack-Calls mit Klassen; Policy mit drei Ergebnissen; strukturierte Grants | ersetzt Teile von 0008 |
 | 0023 | Suspend als einziger Mechanismus für Warten | berührt 0007 |
+| 0024 | Outbox für Effects: zugestellt genau dann, wenn die Phase committet hat | berührt 0023 |
 
 ## 16. Offene Fragen
 
@@ -587,4 +671,4 @@ aufrufen muss) und macht `ask()` auf allen Oberflächen gleich.
 | 3 | Wie lange gilt ein Cache-Eintrag in `pack_calls` für `read`? | nur innerhalb desselben Script-Steps; ein neues Script liest frisch |
 | 4 | Welcher LLM-Provider ist Standard, welcher Fallback? | offen |
 | 5 | Aufbewahrung von Prompts und Steps | abhängig von Datenschutz und Verträgen |
-| 6 | Wer darf Freigaben erteilen, mit welchen Betragsgrenzen? | Rollenmodell in der Tenant-Policy |
+| 6 | Wer darf Freigaben erteilen, mit welchen Betragsgrenzen? | Rollenmodell in der Tenant-Policy; Rollen ausgeliefert, Betragsgrenzen offen |

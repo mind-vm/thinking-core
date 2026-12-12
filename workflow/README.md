@@ -7,7 +7,7 @@ A durable workflow engine for agent runs, built on
 
 Status: early. `pgstore` is the Postgres implementation of the core's store
 seams (step log, sessions, grants, call cache), with a buffered `Phase` the
-engine will flush in its own commit transaction. `migrate` applies River's schema and this module's;
+engine flushes in its own commit transaction. `migrate` applies River's schema and this module's;
 `internal/pgtest` gives each test its own migrated database;
 `internal/fakellm` is a scripted OpenAI-wire endpoint for driving the loop
 without an API key.
@@ -119,13 +119,18 @@ The script gets a receipt `{id, status: "queued"}`, never the outcome. The
 gate (validate, policy, approval) applies as for any call. Delivery is
 at-least-once with a fixed `Key` (`agent:seq:index`), retried with backoff up
 to `MaxAttempts`; `workflow.Permanent(err)` fails it at once. A hard kill
-cancels what is still pending, a soft kill lets it go. An irreversible
-function that is not an Effect is logged once as such.
+cancels what is still pending (it cannot recall a delivery already in flight),
+a soft kill lets it go. The sweep re-offers rows whose job was lost. A script
+that re-runs with a different call where an effect was already committed
+fails the agent instead of delivering either version. An irreversible function
+that is not an Effect keeps running inline, at-least-once, and is logged once
+as such. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
 
 ## HTTP API
 
-Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or
-unknown token is `401` with `WWW-Authenticate`. A route acts for that tenant
+Every `/v1` route needs `Authorization: Bearer <token>`, a tenant token or a
+principal's; a missing, unknown or revoked token is `401` with
+`WWW-Authenticate`. A route acts for that tenant
 only: another tenant's agent, approval or input is `404`, exactly like one
 that does not exist. The tenant token is the admin credential. `X-Actor` names
 the person behind an admin call and is stored as `tenant:<actor>` in
@@ -195,14 +200,15 @@ ends, and the next run starts a new one. Each phase is a `workflow.phase`
 span (`workflow.agent_id`, `workflow.tenant_id`, `workflow.phase` think/act,
 `workflow.outcome`) with the loop's own spans (`agentloop.llm_call`, ...),
 one `workflow.pack_call` per gated call (name, class, verdict, cached, ms) and
-a `workflow.commit` beneath it. Deliveries (`workflow.webhook_deliver`) are
-traces of their own. Errors and call targets pass through the `Redactor`;
+a `workflow.commit` beneath it. Deliveries (`workflow.effect_deliver`,
+`workflow.webhook_deliver`) are traces of their own. Errors and call targets pass through the `Redactor`;
 arguments and results are never attributes. Without a provider nothing is
 recorded or stored.
 
 ## Tests
 
-They need Postgres and skip without it:
+They need Postgres and skip without it locally; CI runs them against one and
+fails on any skip:
 
 ```sh
 docker run -d --name thinking-core-workflow-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:17
