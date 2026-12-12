@@ -635,7 +635,9 @@ Zwischenschicht versteht. Was Flowit dafür schon kann:
 3. **Feste Knotentypen**, die später je ein eigener Flowit-Knotentyp werden:
    `stage`, `agent`, `approval`, `branch`, `fork`, `join`, `wait`, `effect`,
    `end`, `code`. Feste Handle-Namen: `in`, `out`, bei Verzweigungen
-   `when:<Beschriftung>` und `else`, bei Freigaben `approved` und `rejected`.
+   `when:<Beschriftung>` und `else`, bei Freigaben `approved` und `rejected`,
+   `error` von jedem Schritt in einem `try` mit gefülltem `catch` zum `catch`.
+   In IDs werden nur `/`, `:`, `%`, `#` und Steuerzeichen prozentkodiert.
    `data.src` verweist auf die Stelle im Code.
 4. **Stabile Knoten-IDs aus der Struktur**, nicht aus Zeilennummern:
    `<stage>/<art>:<name oder laufende Nummer>`, zum Beispiel

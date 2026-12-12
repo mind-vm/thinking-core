@@ -1,21 +1,39 @@
 package diagram
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
-// idEscaper escapes only what the ID format itself uses: "%" first, then the
-// separators "/" and ":". Everything else, umlauts and spaces included, is
-// kept as written so an ID reads like the thing it names.
-var idEscaper = strings.NewReplacer("%", "%25", "/", "%2F", ":", "%3A")
+// escapeID escapes only what the ID format itself uses: "%" (the escape), the
+// separators "/" and ":", and "#" (which starts the "#2" repeat suffix, so a
+// label "x#2" must not read as the second "x"), plus control characters and
+// the line separators, which would break a line-based reader. Everything
+// else, umlauts and spaces included, is kept as written so an ID reads like
+// the thing it names.
+func escapeID(s string) string {
+	var sb strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '%' || r == '/' || r == ':' || r == '#' || unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+			for _, c := range []byte(string(r)) {
+				fmt.Fprintf(&sb, "%%%02X", c)
+			}
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
 
 // nodeID is "<stage>/<kind>:<name>". The ID comes from the structure, never a
 // line number: a comment, a blank line or a new step in another stage must not
 // rename the nodes of a stage that did not change. A repeat of the same
 // (stage, kind, name) gets "#2", "#3" in order of appearance.
 func (b *builder) nodeID(kind, name string) string {
-	base := idEscaper.Replace(b.stage) + "/" + kind + ":" + idEscaper.Replace(name)
+	base := escapeID(b.stage) + "/" + kind + ":" + escapeID(name)
 	b.ids[base]++
 	if n := b.ids[base]; n > 1 {
 		return base + "#" + strconv.Itoa(n)

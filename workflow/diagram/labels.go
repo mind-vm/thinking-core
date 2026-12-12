@@ -45,3 +45,10 @@ func mermaidEdgeLabel(sourceType, handle, label string) string {
 	}
 	return ""
 }
+
+// warnShadow says why a call that looks like a pack function is drawn as
+// processing: the script defines the name itself, so the call is the script's
+// own helper and not the gated function.
+func warnShadow(line int, name string) string {
+	return fmt.Sprintf("Zeile %d: %q ist im Skript selbst definiert und verdeckt die gleichnamige Funktion; Aufrufe werden als Verarbeitung gezeigt.", line, name)
+}

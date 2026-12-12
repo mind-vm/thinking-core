@@ -13,7 +13,7 @@ import (
 // column of its rule table and its lead example (read out of its test file,
 // so a rule added there is covered here without a copy), plus the shipped
 // example.
-func corpus(t *testing.T) map[string]string {
+func corpus(t testing.TB) map[string]string {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "../scriptcheck/workflow_test.go", nil, 0)
@@ -58,13 +58,13 @@ func corpus(t *testing.T) map[string]string {
 
 var sourceHandles = map[string]func(h string) bool{
 	kindStage:    func(h string) bool { return h == "out" },
-	kindAgent:    func(h string) bool { return h == "out" },
-	kindCode:     func(h string) bool { return h == "out" },
-	kindEffect:   func(h string) bool { return h == "out" },
-	kindWait:     func(h string) bool { return h == "out" },
+	kindAgent:    func(h string) bool { return h == "out" || h == "error" },
+	kindCode:     func(h string) bool { return h == "out" || h == "error" },
+	kindEffect:   func(h string) bool { return h == "out" || h == "error" },
+	kindWait:     func(h string) bool { return h == "out" || h == "error" },
 	kindFork:     func(h string) bool { return h == "out" },
-	kindJoin:     func(h string) bool { return h == "out" },
-	kindApproval: func(h string) bool { return h == "approved" || h == "rejected" },
+	kindJoin:     func(h string) bool { return h == "out" || h == "error" },
+	kindApproval: func(h string) bool { return h == "approved" || h == "rejected" || h == "error" },
 	kindBranch:   func(h string) bool { return h == "else" || strings.HasPrefix(h, "when:") },
 	kindEnd:      func(string) bool { return false },
 }
@@ -108,7 +108,7 @@ func TestCorpusProperties(t *testing.T) {
 				if !sourceHandles[s.Type](e.SourceHandle) || e.TargetHandle != "in" {
 					t.Errorf("edge %s uses a handle %s does not have", e.ID, s.Type)
 				}
-				if e.Label != "" && !strings.HasPrefix(e.SourceHandle, "when:") && s.Type != kindApproval {
+				if e.Label != "" && !strings.HasPrefix(e.SourceHandle, "when:") && e.SourceHandle != "error" && s.Type != kindApproval {
 					t.Errorf("edge %s has a label but no condition", e.ID)
 				}
 			}

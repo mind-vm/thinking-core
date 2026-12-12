@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/file"
@@ -39,7 +41,7 @@ func Generate(code string, o Options) (g *Graph, err error) {
 	b := &builder{
 		g:    &Graph{Branches: map[string][]Arm{}},
 		prog: prog, src: prog.File.Source(), base: prog.File.Base(), opt: o,
-		ids: map[string]int{}, ords: map[string]int{}, byID: map[string]*Node{},
+		ids: map[string]int{}, ords: map[string]int{}, byID: map[string]*Node{}, local: map[string]bool{},
 	}
 	b.codeEnd = body.RightBrace - 1
 	b.prepass(body)
@@ -60,10 +62,39 @@ type end struct {
 	handle, label string
 }
 
-// scope is the innermost loop or switch, what break and continue refer to.
+// scope is what break and continue refer to: a loop, a switch, or a labelled
+// block (which only a labelled break can leave).
 type scope struct {
-	loop          bool
+	loop, block   bool
+	label         string
 	breaks, conts []end
+}
+
+// Catch modes of a try.
+const (
+	catchNone        = iota // try/finally only
+	catchTransparent        // an empty catch: the script goes on whatever happens
+	catchReal               // a catch that does something
+)
+
+// tryCtx is a try the builder is inside of. A throw inside its body goes to
+// the catch (or past the try when the catch is transparent), and a return or
+// throw that must run a finally waits in pending until the finally is drawn,
+// so the finally is drawn once, before the end.
+type tryCtx struct {
+	mode       int
+	hasFinally bool
+	inBody     bool
+	throws     []end
+	pending    []pendingExit
+}
+
+type pendingExit struct {
+	ends  []end
+	st    ast.Statement
+	arg   ast.Expression
+	cont  *ast.CallExpression
+	throw bool
 }
 
 // runAcc collects consecutive statements that call something the diagram has
@@ -93,7 +124,16 @@ type builder struct {
 	cur    []end
 	order  int
 	scopes []*scope
+	tries  []*tryCtx
 	run    *runAcc
+
+	// pendingLabel is the label of the statement about to be built, taken by
+	// the loop or switch that follows it.
+	pendingLabel string
+	// local holds every name the script declares itself. A declaration named
+	// like a pack or effect function hides it, so the call is the script's
+	// own helper and not the gated function.
+	local map[string]bool
 }
 
 func (b *builder) dead() bool { return len(b.cur) == 0 && len(b.g.Nodes) > 0 }
@@ -167,6 +207,26 @@ func (b *builder) prepass(body *ast.BlockStatement) {
 						thunk[a] = true
 					}
 				}
+			}
+		}
+		return true
+	})
+	walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
+		var name string
+		switch x := n.(type) {
+		case *ast.Binding:
+			if id, ok := x.Target.(*ast.Identifier); ok {
+				name = id.Name.String()
+			}
+		case *ast.FunctionLiteral:
+			if x.Name != nil {
+				name = x.Name.Name.String()
+			}
+		}
+		if name != "" && !b.local[name] {
+			b.local[name] = true
+			if b.opt.Effects[name] || b.opt.Packs[name] {
+				b.g.Warnings = append(b.g.Warnings, warnShadow(b.pos(n.Idx0()).Line, name))
 			}
 		}
 		return true
@@ -256,6 +316,9 @@ type snapshot struct {
 	ids, ords                           map[string]int
 	run                                 *runAcc
 	order, scopes, sig                  int
+	scopeLens                           [][2]int
+	tries                               int
+	tryLens                             [][2]int
 }
 
 func copyCounts(m map[string]int) map[string]int {
@@ -273,8 +336,19 @@ func (b *builder) snap() snapshot {
 		r.calls = append([]string(nil), r.calls...)
 		run = &r
 	}
-	return snapshot{len(b.g.Nodes), len(b.g.Edges), len(b.g.anchors), len(b.g.codes), len(b.g.Warnings),
-		append([]end(nil), b.cur...), copyCounts(b.ids), copyCounts(b.ords), run, b.order, len(b.scopes), b.sig}
+	s := snapshot{nodes: len(b.g.Nodes), edges: len(b.g.Edges), anchors: len(b.g.anchors), codes: len(b.g.codes), warns: len(b.g.Warnings),
+		cur: append([]end(nil), b.cur...), ids: copyCounts(b.ids), ords: copyCounts(b.ords), run: run,
+		order: b.order, scopes: len(b.scopes), sig: b.sig, tries: len(b.tries)}
+	// What a probe adds to the break, continue, throw and pending lists of
+	// the scopes around it must go too, or an edge from a node that no
+	// longer exists is left behind.
+	for _, sc := range b.scopes {
+		s.scopeLens = append(s.scopeLens, [2]int{len(sc.breaks), len(sc.conts)})
+	}
+	for _, tc := range b.tries {
+		s.tryLens = append(s.tryLens, [2]int{len(tc.throws), len(tc.pending)})
+	}
+	return s
 }
 
 func (b *builder) restore(s snapshot) {
@@ -284,7 +358,14 @@ func (b *builder) restore(s snapshot) {
 	}
 	b.g.Nodes, b.g.Edges = b.g.Nodes[:s.nodes], b.g.Edges[:s.edges]
 	b.g.anchors, b.g.codes, b.g.Warnings = b.g.anchors[:s.anchors], b.g.codes[:s.codes], b.g.Warnings[:s.warns]
-	b.cur, b.ids, b.ords, b.run, b.order, b.scopes, b.sig = s.cur, s.ids, s.ords, s.run, s.order, b.scopes[:s.scopes], s.sig
+	b.cur, b.ids, b.ords, b.run, b.order, b.sig = s.cur, s.ids, s.ords, s.run, s.order, s.sig
+	b.scopes, b.tries = b.scopes[:s.scopes], b.tries[:s.tries]
+	for i, l := range s.scopeLens {
+		b.scopes[i].breaks, b.scopes[i].conts = b.scopes[i].breaks[:l[0]], b.scopes[i].conts[:l[1]]
+	}
+	for i, l := range s.tryLens {
+		b.tries[i].throws, b.tries[i].pending = b.tries[i].throws[:l[0]], b.tries[i].pending[:l[1]]
+	}
 }
 
 // draws reports whether f would add a node, and leaves no trace.
@@ -313,6 +394,9 @@ func (b *builder) kindOf(c *ast.CallExpression) string {
 	case "":
 		return ""
 	default:
+		if b.local[name] {
+			return ""
+		}
 		if b.opt.Effects[name] {
 			return kindEffect
 		}
@@ -403,7 +487,7 @@ func (b *builder) stmt(st ast.Statement) {
 		b.flush()
 		b.stmts(s.List)
 	case *ast.LabelledStatement:
-		b.stmt(s.Statement)
+		b.labelled(s)
 	case *ast.IfStatement:
 		b.ifStmt(s)
 	case *ast.SwitchStatement:
@@ -415,8 +499,12 @@ func (b *builder) stmt(st ast.Statement) {
 	case *ast.ForStatement:
 		b.loop(s, s.Test, s.Body, false, s.Idx0(), s.Body.Idx0(), b.loopName(s.Test))
 	case *ast.ForOfStatement:
+		b.flush()
+		b.condition(s.Source)
 		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), s.Into.Idx1())+" of "+b.text(s.Source.Idx0(), s.Source.Idx1())))
 	case *ast.ForInStatement:
+		b.flush()
+		b.condition(s.Source)
 		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), s.Into.Idx1())+" in "+b.text(s.Source.Idx0(), s.Source.Idx1())))
 	case *ast.TryStatement:
 		b.tryStmt(s)
@@ -474,21 +562,36 @@ func (b *builder) simple(st ast.Statement) *Node {
 		}
 		return b.nestedCode(st.Idx0(), st.Idx1(), names)
 	default:
-		var names []string
-		for _, c := range callsIn(st) {
+		b.plain(st)
+	}
+	return nil
+}
+
+// plainNames lists what a statement calls that the diagram has no box for.
+// Besides call expressions that is `new f()` and a tagged template, which
+// the runtime calls like any function: left out, a gated call in one would
+// have no box to land in.
+func (b *builder) plainNames(n any) []string {
+	var names []string
+	walkAST(reflect.ValueOf(n), func(x ast.Node) bool {
+		if isFunc(x) {
+			return false
+		}
+		switch c := x.(type) {
+		case *ast.CallExpression:
 			if countable(c) {
 				names = append(names, b.calleeText(c))
 			}
-		}
-		if len(names) > 0 {
-			if b.run == nil {
-				b.run = &runAcc{first: st}
+		case *ast.NewExpression:
+			names = append(names, b.nodeText(c.Callee))
+		case *ast.TemplateLiteral:
+			if c.Tag != nil {
+				names = append(names, b.nodeText(c.Tag))
 			}
-			b.run.last = st
-			b.run.calls = appendUnique(b.run.calls, names...)
 		}
-	}
-	return nil
+		return true
+	})
+	return names
 }
 
 func appendUnique(list []string, add ...string) []string {
@@ -637,9 +740,51 @@ func (b *builder) condition(e ast.Expression) {
 
 // ifStart finds the `if` keyword by looking back from the test: goja never
 // fills IfStatement.If, so its Idx0 is 0 and would put the node at line 0.
+// The candidate must be followed by nothing but comments, white space and the
+// one "(": a plain search for "if" lands in `if /* verify if */ (...)`.
 func (b *builder) ifStart(s *ast.IfStatement) file.Idx {
-	head := b.src[:int(s.Test.Idx0())-b.base]
-	return file.Idx(strings.LastIndex(head, "if") + b.base)
+	end := int(s.Test.Idx0()) - b.base
+	for i := end; i >= 2; i-- {
+		i = strings.LastIndex(b.src[:i], "if")
+		if i < 0 {
+			break
+		}
+		if i > 0 {
+			if r, _ := utf8.DecodeLastRuneInString(b.src[:i]); unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' {
+				continue
+			}
+		}
+		if strings.TrimSpace(stripComments(b.src[i+2:end])) == "(" {
+			return file.Idx(i + b.base)
+		}
+	}
+	return s.Test.Idx0()
+}
+
+// stripComments removes /* */ and // comments from a stretch of source that
+// holds no strings.
+func stripComments(s string) string {
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case strings.HasPrefix(s[i:], "/*"):
+			j := strings.Index(s[i+2:], "*/")
+			if j < 0 {
+				return s
+			}
+			i += j + 3
+			sb.WriteByte(' ')
+		case strings.HasPrefix(s[i:], "//"):
+			j := strings.IndexByte(s[i:], '\n')
+			if j < 0 {
+				return sb.String()
+			}
+			i += j
+		default:
+			sb.WriteByte(s[i])
+		}
+	}
+	return sb.String()
 }
 
 func (b *builder) ifStmt(s *ast.IfStatement) {
@@ -745,8 +890,20 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 	} else {
 		b.condition(cond)
 	}
+	for _, cs := range s.Body {
+		if cs.Test != nil {
+			b.condition(cs.Test)
+		}
+	}
 	n := b.newNode(kindBranch, label, label, s.Idx0(), s.Discriminant.Idx1(), map[string]any{"kind": "switch"})
 	b.codeSpan(s.Discriminant.Idx0(), s.Discriminant.Idx1(), n)
+	// A call in a case test runs when the switch is entered, so it belongs to
+	// the branch box.
+	for _, cs := range s.Body {
+		if cs.Test != nil && len(b.plainNames(cs.Test)) > 0 {
+			b.codeSpan(cs.Test.Idx0(), cs.Test.Idx1(), n)
+		}
+	}
 
 	var arms []Arm
 	hasDefault := false
@@ -767,7 +924,7 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 	arms = append(arms, Arm{Handle: "else"})
 	b.g.Branches[n.ID] = arms
 
-	sc := &scope{}
+	sc := &scope{label: b.takeLabel()}
 	b.scopes = append(b.scopes, sc)
 	var carry []end
 	for i, cs := range s.Body {
@@ -785,34 +942,48 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 }
 
 // loop draws a loop as a branch whose "when" arm is the body and whose "else"
-// arm leaves; the end of the body (and every continue) goes back to the
-// branch. A loop whose body draws nothing is not drawn: a counting loop in
-// plain code is processing, and a box with an arrow into itself says nothing.
+// arm leaves; the end of the body (and every continue) goes back to the head
+// of the loop, which is the branch, or the box for a waiting call in its
+// condition when there is one (the condition runs again each time). A loop
+// with nothing in it a customer cares about, neither a step in the body nor
+// one in the condition, is not drawn: a counting loop in plain code is
+// processing, and a box with an arrow into itself says nothing.
 func (b *builder) loop(st ast.Statement, test ast.Expression, body ast.Statement, doWhile bool, from, headEnd file.Idx, name string) {
 	pre := b.snap()
 	b.flush()
-	sc := &scope{loop: true}
+	sc := &scope{loop: true, label: b.takeLabel()}
 	b.scopes = append(b.scopes, sc)
-	var n *Node
+	var n, head *Node
+	var condSig bool
 	mk := func() {
+		m0, s0 := len(b.g.Nodes), b.sig
 		b.condition(test)
+		condSig = b.sig > s0
 		n = b.newNode(kindBranch, name, name, from, headEnd, map[string]any{"kind": "loop", "loop": loopKind(st)})
 		b.codeSpan(from, headEnd, n)
 		b.g.Branches[n.ID] = []Arm{{Handle: "when:" + name, Label: name}, {Handle: "else"}}
+		head = n
+		if len(b.g.Nodes)-1 > m0 {
+			head = b.g.Nodes[m0]
+		}
 	}
-	var bodyNodes int
-	var first *Node
-	var sig0 int
+	// Body significance is measured around the body alone: the branch node
+	// itself always counts as a node and would make every loop look drawn.
+	var sig0, bodySig int
 	if doWhile {
 		sig0 = b.sig
 		start := len(b.g.Nodes)
 		b.withOrder(0, func() { b.block(body) })
-		bodyNodes = len(b.g.Nodes) - start
-		if bodyNodes > 0 {
+		bodySig = b.sig - sig0
+		var first *Node
+		if len(b.g.Nodes) > start {
 			first = b.g.Nodes[start]
 		}
 		b.cur = append(b.cur, sc.conts...)
 		mk()
+		if first == nil && head != n {
+			first = head
+		}
 		if first != nil {
 			b.addEdge(end{node: n, handle: "when:" + name}, first, true)
 		}
@@ -820,17 +991,16 @@ func (b *builder) loop(st ast.Statement, test ast.Expression, body ast.Statement
 		mk()
 		sig0 = b.sig
 		b.cur = []end{{node: n, handle: "when:" + name}}
-		start := len(b.g.Nodes)
 		b.withOrder(0, func() { b.block(body) })
-		bodyNodes = len(b.g.Nodes) - start
+		bodySig = b.sig - sig0
 		for _, e := range append(append([]end(nil), b.cur...), sc.conts...) {
-			if e.node != n {
-				b.addEdge(e, n, true)
+			if e.node != head {
+				b.addEdge(e, head, true)
 			}
 		}
 	}
 	b.scopes = b.scopes[:len(b.scopes)-1]
-	if b.sig == sig0 {
+	if !condSig && bodySig == 0 {
 		b.restore(pre)
 		b.plain(st)
 		return
@@ -838,14 +1008,17 @@ func (b *builder) loop(st ast.Statement, test ast.Expression, body ast.Statement
 	b.cur = append([]end{{node: n, handle: "else"}}, sc.breaks...)
 }
 
+// takeLabel hands the label of the labelled statement being built to the
+// loop or switch that follows it.
+func (b *builder) takeLabel() string {
+	l := b.pendingLabel
+	b.pendingLabel = ""
+	return l
+}
+
 // plain counts a statement the diagram does not draw as processing.
 func (b *builder) plain(st ast.Statement) {
-	var names []string
-	for _, c := range callsIn(st) {
-		if countable(c) {
-			names = append(names, b.calleeText(c))
-		}
-	}
+	names := b.plainNames(st)
 	if len(names) == 0 {
 		return
 	}
@@ -870,15 +1043,21 @@ func loopKind(st ast.Statement) string {
 	return "for-in"
 }
 
+// branchStmt sends the open ends to where break or continue leads: the
+// innermost loop or switch, or, with a label, the statement of that name.
 func (b *builder) branchStmt(s *ast.BranchStatement) {
 	b.flush()
+	label := ""
 	if s.Label != nil {
-		b.g.Warnings = append(b.g.Warnings, fmt.Sprintf("Zeile %d: break/continue mit Sprungmarke wird wie ohne Sprungmarke gezeichnet.", b.pos(s.Idx0()).Line))
+		label = s.Label.Name.String()
 	}
 	for i := len(b.scopes) - 1; i >= 0; i-- {
 		sc := b.scopes[i]
+		if label != "" && sc.label != label {
+			continue
+		}
 		switch {
-		case s.Token == token.BREAK:
+		case s.Token == token.BREAK && (label != "" || !sc.block):
 			sc.breaks = append(sc.breaks, b.cur...)
 		case s.Token == token.CONTINUE && sc.loop:
 			sc.conts = append(sc.conts, b.cur...)
@@ -890,32 +1069,135 @@ func (b *builder) branchStmt(s *ast.BranchStatement) {
 	}
 }
 
+// labelled builds `name: statement`. A loop or switch takes the label for its
+// own scope; any other statement becomes a block that `break name` leaves.
+func (b *builder) labelled(s *ast.LabelledStatement) {
+	label := s.Label.Name.String()
+	switch s.Statement.(type) {
+	case *ast.WhileStatement, *ast.DoWhileStatement, *ast.ForStatement, *ast.ForOfStatement, *ast.ForInStatement, *ast.SwitchStatement:
+		b.pendingLabel = label
+		b.stmt(s.Statement)
+		b.pendingLabel = ""
+		return
+	}
+	b.flush()
+	sc := &scope{block: true, label: label}
+	b.scopes = append(b.scopes, sc)
+	b.stmt(s.Statement)
+	b.flush()
+	b.scopes = b.scopes[:len(b.scopes)-1]
+	b.cur = append(b.cur, sc.breaks...)
+}
+
+// tryStmt draws a try. An empty catch is a script that says "go on whatever
+// happens": nothing to show, the try body is part of the line. A catch that
+// does something (draws a step, or breaks or continues the loop around it) is
+// a branch "bei Fehler" ahead of the body, and every node that can fail inside
+// the body has an "error" edge to what the catch does, so a path that went
+// from a step into the catch has an edge to follow.
 func (b *builder) tryStmt(s *ast.TryStatement) {
 	b.flush()
-	catches := s.Catch != nil && b.draws(func() { b.stmts(s.Catch.Body.List) })
-	if !catches {
-		// An empty catch is a script that says "go on whatever happens":
-		// nothing to show, so the try body is simply part of the line.
+	real := s.Catch != nil && (b.draws(func() { b.stmts(s.Catch.Body.List) }) || jumps(s.Catch.Body))
+	tc := &tryCtx{hasFinally: s.Finally != nil}
+	switch {
+	case real:
+		tc.mode = catchReal
+	case s.Catch != nil:
+		tc.mode = catchTransparent
+	}
+	b.tries = append(b.tries, tc)
+	if !real {
+		tc.inBody = true
 		b.stmts(s.Body.List)
+		tc.inBody = false
+		b.cur = append(b.cur, tc.throws...)
 	} else {
 		n := b.newNode(kindBranch, labelCatch, labelCatch, s.Idx0(), s.Body.Idx0(), map[string]any{"kind": "try", "catch": true})
 		b.g.Branches[n.ID] = []Arm{{Handle: "when:" + labelCatch, Label: labelCatch}, {Handle: "else"}}
 		b.cur = []end{{node: n, handle: "else"}}
+		start := len(b.g.Nodes)
+		tc.inBody = true
 		b.withOrder(0, func() { b.stmts(s.Body.List) })
+		tc.inBody = false
 		outs := b.cur
-		b.cur = []end{{node: n, handle: "when:" + labelCatch}}
+		catchIn := []end{{node: n, handle: "when:" + labelCatch}}
+		for _, x := range b.g.Nodes[start:] {
+			switch x.Type {
+			case kindAgent, kindApproval, kindEffect, kindCode, kindWait, kindJoin:
+				catchIn = append(catchIn, end{node: x, handle: "error", label: labelCatch})
+			}
+		}
+		b.cur = append(catchIn, tc.throws...)
 		b.withOrder(1, func() { b.stmts(s.Catch.Body.List) })
 		b.cur = append(outs, b.cur...)
 	}
-	if s.Finally != nil && !b.dead() {
+	if s.Finally == nil {
+		b.tries = b.tries[:len(b.tries)-1]
+		return
+	}
+	// The finally runs on every way out of the try, including a return, so it
+	// is drawn once, before the ends those returns lead to.
+	normal := len(b.cur) > 0
+	for _, p := range tc.pending {
+		b.cur = append(b.cur, p.ends...)
+	}
+	if len(b.cur) > 0 {
 		b.stmts(s.Finally.List)
 	}
+	b.tries = b.tries[:len(b.tries)-1]
+	fin := b.cur
+	for _, p := range tc.pending {
+		b.cur = fin
+		b.leave(p)
+	}
+	b.cur = nil
+	if normal {
+		b.cur = fin
+	}
+}
+
+// jumps reports whether a block breaks or continues something: a catch that
+// only does that is not empty, it changes where the script goes.
+func jumps(blk *ast.BlockStatement) bool {
+	found := false
+	walkAST(reflect.ValueOf(blk), func(n ast.Node) bool {
+		if isFunc(n) {
+			return false
+		}
+		if _, ok := n.(*ast.BranchStatement); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// leave ends the run at a return or throw, unless a try around it takes it
+// first: its catch (a throw), or its finally (any exit), which must run
+// before the end.
+func (b *builder) leave(p pendingExit) {
+	for i := len(b.tries) - 1; i >= 0; i-- {
+		tc := b.tries[i]
+		if p.throw && tc.inBody && tc.mode != catchNone {
+			tc.throws = append(tc.throws, b.cur...)
+			b.cur = nil
+			return
+		}
+		if tc.hasFinally {
+			p.ends = b.cur
+			tc.pending = append(tc.pending, p)
+			b.cur = nil
+			return
+		}
+	}
+	b.endNode(p.st, p.arg, p.cont, p.throw)
 }
 
 // ---- ends ----
 
 // exit draws return and throw. A call that waits or acts in the result is
-// drawn first, because it runs first.
+// drawn first, because it runs first; so is a pack function the result is
+// the value of (`return createInvoice(k)`).
 func (b *builder) exit(st ast.Statement, arg ast.Expression, throw bool) {
 	b.flush()
 	var cont *ast.CallExpression
@@ -924,15 +1206,17 @@ func (b *builder) exit(st ast.Statement, arg ast.Expression, throw bool) {
 		if top != nil && calleeName(top) == "continueAsNew" && !throw {
 			cont = top
 		}
-		if names := b.strongNames(arg, cont); len(names) > 0 {
-			if top != nil && cont == nil && strong(b.kindOf(top)) && len(names) == 1 {
-				b.step(top, b.kindOf(top), arg.Idx0(), arg.Idx1())
-			} else {
-				b.nestedCode(arg.Idx0(), arg.Idx1(), names)
-			}
+		names := b.strongNames(arg, cont)
+		switch {
+		case len(names) > 0 && top != nil && cont == nil && strong(b.kindOf(top)) && len(names) == 1:
+			b.step(top, b.kindOf(top), arg.Idx0(), arg.Idx1())
+		case len(names) > 0:
+			b.nestedCode(arg.Idx0(), arg.Idx1(), names)
+		case top != nil && cont == nil && b.kindOf(top) == callPack:
+			b.step(top, callPack, arg.Idx0(), arg.Idx1())
 		}
 	}
-	b.endNode(st, arg, cont, throw)
+	b.leave(pendingExit{st: st, arg: arg, cont: cont, throw: throw})
 }
 
 func (b *builder) endNode(st ast.Statement, arg ast.Expression, cont *ast.CallExpression, throw bool) {

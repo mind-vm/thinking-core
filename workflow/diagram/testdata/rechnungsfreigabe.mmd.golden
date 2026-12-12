@@ -39,10 +39,10 @@ flowchart TD
     n19(("Ende"))
     n1 --> n2
     n2 --> n3
-    n3 -->|über Limit| n4
-    n4 -->|nicht freigegeben| n5
-    n4 -->|freigegeben| n6
-    n3 -->|sonst| n6
+    n3 -->|"über Limit"| n4
+    n4 -->|"nicht freigegeben"| n5
+    n4 -->|"freigegeben"| n6
+    n3 -->|"sonst"| n6
     n6 --> n7
     n7 --> n8
     n8 --> n9
@@ -53,6 +53,6 @@ flowchart TD
     n13 --> n14
     n14 --> n15
     n15 --> n16
-    n16 -->|bezahlt| n17
-    n16 -->|sonst| n18
+    n16 -->|"bezahlt"| n17
+    n16 -->|"sonst"| n18
     n18 --> n19

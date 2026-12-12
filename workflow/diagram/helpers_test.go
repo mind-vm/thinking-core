@@ -30,6 +30,9 @@ func gen(t *testing.T, code string) *Graph {
 	if err != nil {
 		t.Fatalf("Generate: %v\n%s", err, code)
 	}
+	if bad := invariants(g); len(bad) > 0 {
+		t.Fatalf("graph invariants broken: %v\n%s", bad, code)
+	}
 	return g
 }
 
@@ -96,7 +99,7 @@ func codeHash(code string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func readFile(t *testing.T, p string) []byte {
+func readFile(t testing.TB, p string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -105,14 +108,14 @@ func readFile(t *testing.T, p string) []byte {
 	return b
 }
 
-func lead(t *testing.T) string {
+func lead(t testing.TB) string {
 	return string(readFile(t, filepath.Join("..", "examples", "rechnungsfreigabe", "workflow.js")))
 }
 
 var schema *jsonschema.Schema
 
 // flowitSchema compiles the copy of Flowit's schema once.
-func flowitSchema(t *testing.T) *jsonschema.Schema {
+func flowitSchema(t testing.TB) *jsonschema.Schema {
 	t.Helper()
 	if schema != nil {
 		return schema
@@ -134,7 +137,7 @@ func flowitSchema(t *testing.T) *jsonschema.Schema {
 }
 
 // validate checks a document, as JSON bytes, against Flowit's schema.
-func validate(t *testing.T, raw []byte) error {
+func validate(t testing.TB, raw []byte) error {
 	t.Helper()
 	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {

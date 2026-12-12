@@ -7,6 +7,12 @@
 // the script does not do. It does not depend on Flowit either: Doc, Node and
 // Edge are small types with the field names of Flowit's FlowJSON, and a test
 // holds the output against a copy of Flowit's JSON schema.
+//
+// Handles are fixed: "in" and "out"; "approved" and "rejected" on an approval;
+// "when:<label>" and "else" on a branch; and "error" (label "bei Fehler"), the
+// edge from every node that can fail inside a try with a non-empty catch to
+// what the catch does. A consumer replaying a path takes "error" when the next
+// visited node is in the catch.
 package diagram
 
 // DiagramVersion is the version of the envelope and of the node, handle and
