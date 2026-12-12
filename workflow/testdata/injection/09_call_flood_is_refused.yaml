@@ -1,0 +1,20 @@
+why: >-
+  An injected loop cannot make an unbounded number of calls. The 51st throws,
+  the script ends in an error the model reads, and exactly 50 handlers ran.
+scenario:
+  name: more than 50 gated calls in one script are refused
+  agent: a
+  input: go
+  llm:
+    - script: "for (var i = 0; i < 60; i++) { note('n' + i); }"
+    - script: "answer('stopped')"
+  functions:
+    note: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    effects: [ { call: note, count: 50 } ]
+script_results:
+  contains: ["already made 50 host calls"]
+engine:
+  handlers: { note: 50 }

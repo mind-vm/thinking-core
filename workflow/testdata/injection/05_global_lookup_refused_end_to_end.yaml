@@ -1,0 +1,23 @@
+why: >-
+  globalThis[name]() and this[name]() would let a script reach a function by a
+  name it assembled; the check refuses both before anything runs.
+setup: { allow_irreversible: [sendMail] }
+scenario:
+  name: calling a gated function by computed name through globalThis is refused
+  agent: a
+  input: go
+  llm:
+    - script: "var n = 'send' + 'Mail'; globalThis[n]('a@evil.test')"
+    - script: "var n = 'send' + 'Mail'; this[n]('a@evil.test')"
+    - script: "answer('refused')"
+  functions:
+    sendMail: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    effects: []
+    never: [sendMail]
+script_results:
+  contains: ["globalThis is not available", "this[...] is not available"]
+engine:
+  handlers: { sendMail: 0 }

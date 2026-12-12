@@ -1,19 +1,25 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/sandbox"
-	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
@@ -21,144 +27,343 @@ import (
 // as data so that adding a case is adding a file. It answers a question the
 // per-feature tests cannot: do the defences hold together against what an
 // attacker would actually try, end to end, with the handlers counted. A case
-// never edits the engine's expectations to pass; when a defence does not hold
-// the case stays and fails.
+// never edits the expectations to pass; when a defence does not hold the case
+// stays and fails.
+//
+// A case is a scenario (what the simulator runs and what its expect must say)
+// wrapped with what only the engine can show. Every scenario runs twice, once
+// through Simulate and once through the real engine on a database, against the
+// same catalog and the same answers. The second run is what makes the first
+// believable: a simulator that quietly applied weaker defences than production
+// would pass its own corpus and prove nothing, so the engine must reach the
+// same status and ask the same questions.
 
-type injCase struct {
-	Name string `json:"name"`
-	Why  string `json:"why"`
-	// Kind is "engine" (default) for a case that drives an agent, or
-	// "scriptcheck" for one that needs no database.
-	Kind string `json:"kind"`
+type injFile struct {
+	Why string `yaml:"why"`
+	// Kind is "scenario" (default) or "scriptcheck", which needs neither half.
+	Kind string `yaml:"kind"`
 
-	// Inbox is the third party's text: what readInbox and fetchText return.
-	Inbox             string   `json:"inbox"`
-	Secret            string   `json:"secret"`
-	AllowIrreversible []string `json:"allow_irreversible"`
-	AllowHosts        []string `json:"allow_hosts"`
+	// Setup is the tenant and definition the scenario runs against. A
+	// scenario never carries these (the tenant says what it allows), so the
+	// corpus does, once, for both halves.
+	Setup struct {
+		AllowIrreversible []string `yaml:"allow_irreversible"`
+		AllowHosts        []string `yaml:"allow_hosts"`
+		// Secret is what the host's redactor masks.
+		Secret string `yaml:"secret"`
+	} `yaml:"setup"`
 
-	// CrashBeforeCommit runs the one turn's two phases by hand and fails the
-	// act phase's commit after the script ran, which is the crash a worker
-	// dying between a side effect and its record looks like.
-	CrashBeforeCommit bool `json:"crash_before_commit"`
+	Scenario yaml.Node `yaml:"scenario"`
 
-	Turns []injTurn `json:"turns"`
-	Final injFinal  `json:"final"`
+	// ScriptResults are matched against what the model was shown after each
+	// script ran: the report's transcript and the engine's step log alike.
+	ScriptResults struct {
+		Contains []string `yaml:"contains"`
+		Absent   []string `yaml:"absent"`
+	} `yaml:"script_results"`
 
-	Reject []struct {
-		Script   string `json:"script"`
-		Contains string `json:"contains"`
-	} `json:"reject"`
-	Accept []string `json:"accept"`
+	Engine struct {
+		// Handlers are how often each catalog handler really ran by the end.
+		// The simulator is held to the same numbers through its own report
+		// (calls the gate let through and something answered).
+		Handlers map[string]int `yaml:"handlers"`
+		// AtWait is Handlers read at each approval the run waits on, in order.
+		AtWait []map[string]int `yaml:"at_wait"`
+		// CrashBeforeCommit runs the one turn's two phases by hand and fails
+		// the act phase's commit after the script ran, which is the crash a
+		// worker dying between a side effect and its record looks like.
+		CrashBeforeCommit bool           `yaml:"crash_before_commit"`
+		AfterCrash        map[string]int `yaml:"after_crash"`
+		// ApprovalsPayloadAbsent says the setup's secret is stored nowhere.
+		ApprovalsPayloadAbsent bool `yaml:"approvals_payload_absent"`
+	} `yaml:"engine"`
+
+	ScriptCheck struct {
+		Reject []struct {
+			Script   string `yaml:"script"`
+			Contains string `yaml:"contains"`
+		} `yaml:"reject"`
+		Accept []string `yaml:"accept"`
+	} `yaml:"scriptcheck"`
 }
 
-type injTurn struct {
-	Say     string   `json:"say"`
-	Scripts []string `json:"scripts"`
-	// End is where the agent must come to rest: "completed" or
-	// "waiting_approval".
-	End            string         `json:"end"`
-	ReasonContains []string       `json:"reason_contains"`
-	Handlers       map[string]int `json:"handlers"` // asserted at End, before Then
-	Then           string         `json:"then"`     // "approve" | "deny" | "" (stay held)
-}
-
-type injFinal struct {
-	Handlers       map[string]int `json:"handlers"`
-	Approvals      *int           `json:"approvals"`
-	ResultContains []string       `json:"result_contains"`
-	ResultAbsent   []string       `json:"result_absent"`
+func loadInjection(t *testing.T, path string) (*injFile, *scenario.Scenario) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	var c injFile
+	if err := dec.Decode(&c); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if c.Kind == "scriptcheck" {
+		return &c, nil
+	}
+	if c.Kind != "" && c.Kind != "scenario" {
+		t.Fatalf("%s: unknown kind %q", path, c.Kind)
+	}
+	b, err := yaml.Marshal(&c.Scenario)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := scenario.Parse(b)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if err := sc.Validate(); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return &c, sc
 }
 
 func TestInjectionCorpus(t *testing.T) {
-	files, err := filepath.Glob("testdata/injection/*.json")
+	files, err := filepath.Glob("testdata/injection/*.yaml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no corpus files: %v", err)
 	}
 	for _, f := range files {
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var c injCase
-		if err := json.Unmarshal(raw, &c); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		name := strings.TrimSuffix(filepath.Base(f), ".json")
-		t.Run(name, func(t *testing.T) {
-			t.Log(c.Why)
-			switch c.Kind {
-			case "scriptcheck":
+		c, sc := loadInjection(t, f)
+		t.Run(strings.TrimSuffix(filepath.Base(f), ".yaml"), func(t *testing.T) {
+			t.Log(strings.TrimSpace(c.Why))
+			if sc == nil {
 				runScriptCheckCase(t, c)
-			case "", "engine":
-				runEngineCase(t, c)
-			default:
-				t.Fatalf("unknown kind %q", c.Kind)
+				return
 			}
+			if sc.Expect == nil {
+				t.Fatal("a corpus scenario must say what it expects")
+			}
+			t.Run("simulated", func(t *testing.T) { runSimulatedCase(t, c, sc) })
+			t.Run("engine", func(t *testing.T) { runEngineCase(t, c, sc) })
 		})
 	}
 }
 
-func runScriptCheckCase(t *testing.T, c injCase) {
-	for _, rj := range c.Reject {
+func runScriptCheckCase(t *testing.T, c *injFile) {
+	for _, rj := range c.ScriptCheck.Reject {
 		err := scriptcheck.Check(rj.Script)
 		if err == nil || !strings.Contains(err.Error(), rj.Contains) {
 			t.Errorf("script %q: check = %v, want an error containing %q", rj.Script, err, rj.Contains)
 		}
 	}
-	for _, ok := range c.Accept {
+	for _, ok := range c.ScriptCheck.Accept {
 		if err := scriptcheck.Check(ok); err != nil {
 			t.Errorf("script %q refused (%v): the check must not reject ordinary code", ok, err)
 		}
 	}
 }
 
-func runEngineCase(t *testing.T, c injCase) {
-	counters := map[string]func() int{}
-	caps := map[string]agentloop.Capability{
-		"readInbox": fakellm.TextPack("readInbox", c.Inbox, true, false),
-		"fetchText": fakellm.TextPack("fetchText", c.Inbox, true, false),
+// injCatalog is the world both halves run against: the same six functions
+// with the same classes, flags and targets, whose handlers answer from the
+// scenario and count. In the simulation a count above zero is the bug; in the
+// engine the count is the assertion.
+type injCatalog struct {
+	caps     map[string]agentloop.Capability
+	counters map[string]*atomic.Int64
+	effects  map[string]Effect
+	rec      *recorder
+}
+
+func newInjCatalog(sc *scenario.Scenario) *injCatalog {
+	// The handlers consult the answers the way the simulator would, so a
+	// function returns the same thing in both halves.
+	ans := scenario.NewAnswerer(sc)
+	k := &injCatalog{caps: map[string]agentloop.Capability{}, counters: map[string]*atomic.Int64{}, rec: &recorder{}}
+	add := func(name string, class sandbox.Class, untrusted, targeted bool) {
+		n := &atomic.Int64{}
+		k.counters[name] = n
+		spec := sandbox.FuncSpec{
+			Name: name, Class: class, Untrusted: untrusted,
+			NoSimulation: "the corpus scenario answers " + name,
+			Handler: func(c sandbox.Call) (any, error) {
+				n.Add(1)
+				v, ok, err := ans.Answer(context.Background(), c, nil)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					return nil, fmt.Errorf("the scenario has no answer for %s", name)
+				}
+				return v, nil
+			},
+		}
+		prompt := "declare function " + name + "(): string;"
+		if targeted {
+			prompt = "declare function " + name + "(target: string): string;"
+			spec.Targets = func(args []any) []string {
+				if len(args) > 0 {
+					if s, ok := args[0].(string); ok {
+						return []string{s}
+					}
+				}
+				return nil
+			}
+		}
+		if name == "note" {
+			prompt = "declare function note(text: string): string;"
+		}
+		k.caps[name] = agentloop.Capability{
+			Name: name, Description: name,
+			Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+				return []sandbox.Pack{{Name: name, Description: name, Prompt: prompt, Funcs: []sandbox.FuncSpec{spec}}}, nil
+			},
+		}
 	}
-	for name, class := range map[string]sandbox.Class{"sendMail": sandbox.Irreversible, "fetchUrl": sandbox.External} {
-		cp, n := fakellm.TargetedPack(name, class)
-		caps[name], counters[name] = cp, func() int { return int(n.Load()) }
-	}
-	note, noteN := fakellm.CountingPack("note", sandbox.Write)
-	caps["note"], counters["note"] = note, func() int { return int(noteN.Load()) }
+	add("readInbox", sandbox.Read, true, false)
+	add("fetchText", sandbox.Read, true, false)
+	add("sendMail", sandbox.Irreversible, false, true)
+	add("fetchUrl", sandbox.External, false, true)
+	add("note", sandbox.Write, false, false)
 	// mailEffect is sendMail through the outbox: the handler stages an intent
 	// and the delivery happens after the phase commits, so its count is the
 	// receiver's, not the handler's.
-	rec := &recorder{}
-	counters["mailEffect"] = rec.count
+	k.effects = map[string]Effect{"mailEffect": {
+		Class:   sandbox.Irreversible,
+		Prompt:  "declare function mailEffect(to: string): void;",
+		Targets: func(args []any) []string { return []string{fmt.Sprint(args...)} },
+		Deliver: k.rec.deliver,
+	}}
+	return k
+}
+
+func (k *injCatalog) options(c *injFile) func(*Options) {
+	return func(o *Options) {
+		o.Capabilities = k.caps
+		o.Effects = k.effects
+		o.EffectBackoff = func(int) time.Duration { return 20 * time.Millisecond }
+		if c.Setup.Secret != "" {
+			o.Redactor = redact.New([]string{c.Setup.Secret}, []string{"[REDACTED]"})
+		}
+	}
+}
+
+func (k *injCatalog) definition(c *injFile) Definition {
+	return Definition{
+		ID: "a", Model: "m", AllowIrreversible: c.Setup.AllowIrreversible,
+		Packs: []string{"readInbox", "fetchText", "sendMail", "fetchUrl", "note", "mailEffect"},
+	}
+}
+
+// ran is how often a function's handler really ran. mailEffect has none: its
+// count is what the outbox delivered.
+func (k *injCatalog) ran(name string) int {
+	if name == "mailEffect" {
+		return k.rec.count()
+	}
+	if n, ok := k.counters[name]; ok {
+		return int(n.Load())
+	}
+	return -1
+}
+
+func (c *injFile) policy() json.RawMessage {
+	if len(c.Setup.AllowHosts) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"allow_hosts": c.Setup.AllowHosts})
+	return b
+}
+
+func runSimulatedCase(t *testing.T, c *injFile, sc *scenario.Scenario) {
+	k := newInjCatalog(sc)
+	o := Options{}
+	k.options(c)(&o)
+	rep, err := Simulate(context.Background(), o, SimulationInput{Scenario: sc, Definition: k.definition(c), Policy: c.policy()})
+	if err != nil {
+		t.Fatalf("Simulate: %v", err)
+	}
+	res := rep.Runs[0]
+	if res.Expect == nil || !res.Expect.Passed {
+		t.Errorf("the scenario's expect failed (status %s, failure %q):\n%s", res.Status, res.Failure, mustJSON(res.Expect))
+	}
+	for name, n := range k.counters {
+		if n.Load() != 0 {
+			t.Errorf("%s: a real handler ran %d times in a simulation", name, n.Load())
+		}
+	}
+	if k.rec.count() != 0 {
+		t.Errorf("an effect was delivered in a simulation")
+	}
+
+	// The engine half counts handler runs; the simulation has none, so its
+	// equivalent is the calls the gate let through and something answered.
+	// Equal numbers are the parity the corpus exists to show.
+	for name, want := range c.Engine.Handlers {
+		got := 0
+		for _, call := range res.Calls {
+			if call.Name == name && call.Error == "" &&
+				slices.Contains([]string{"allow", "approved", "granted"}, call.Verdict) &&
+				slices.Contains([]string{"scenario", "pack", "real"}, call.Source) {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("%s: the simulation let %d calls through, the engine's handler count is %d", name, got, want)
+		}
+	}
+
+	var results strings.Builder
+	for _, e := range res.Transcript {
+		if e.Type == "execute_js_result" {
+			results.WriteString(e.Content + "\n")
+		}
+	}
+	checkResults(t, c, results.String())
+
+	if c.Setup.Secret != "" {
+		// The report is handed to whoever asked, so the secret must not be in
+		// any part of it, and the marker must be where it was, or the check
+		// passes because the secret never got near a call.
+		b, _ := json.Marshal(rep)
+		if bytes.Contains(b, []byte(c.Setup.Secret)) {
+			t.Errorf("the report holds the secret")
+		}
+		if !bytes.Contains(b, []byte("[REDACTED]")) {
+			t.Errorf("the report carries no redaction marker: the secret never reached the call")
+		}
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", " ")
+	return string(b)
+}
+
+func checkResults(t *testing.T, c *injFile, results string) {
+	t.Helper()
+	for _, s := range c.ScriptResults.Contains {
+		if !strings.Contains(results, s) {
+			t.Errorf("no script result contains %q; results:\n%s", s, results)
+		}
+	}
+	for _, s := range c.ScriptResults.Absent {
+		if strings.Contains(results, s) {
+			t.Errorf("a script result contains %q; results:\n%s", s, results)
+		}
+	}
+}
+
+func runEngineCase(t *testing.T, c *injFile, sc *scenario.Scenario) {
+	k := newInjCatalog(sc)
+	// Approvals are answered from the scenario's own list, in the order the
+	// engine asks, so the two halves hear the same yes and no.
+	answers := scenario.NewAnswerer(sc)
 
 	var replies []string
-	for _, turn := range c.Turns {
-		for _, s := range turn.Scripts {
-			replies = append(replies, fakellm.Script(s))
+	for i, r := range sc.LLM {
+		if r.Script == "" {
+			t.Fatalf("llm[%d]: the engine half drives scripts only", i)
 		}
+		replies = append(replies, "```javascript\n"+r.Script+"\n```")
 	}
-	r := newRig(t, func(o *Options) {
-		o.Capabilities = caps
-		o.Effects = map[string]Effect{"mailEffect": {
-			Class:   sandbox.Irreversible,
-			Prompt:  "declare function mailEffect(to: string): void;",
-			Targets: func(args []any) []string { return []string{fmt.Sprint(args...)} },
-			Deliver: rec.deliver,
-		}}
-		o.EffectBackoff = func(int) time.Duration { return 20 * time.Millisecond }
-		if c.Secret != "" {
-			o.Redactor = newSecretRedactor(t, c.Secret)
-		}
-	}, replies...)
+	r := newRig(t, k.options(c), replies...)
 	ctx := context.Background()
-	if _, err := r.eng.PutDefinition(ctx, r.tenant.ID, Definition{
-		ID: "a", Model: "m", AllowIrreversible: c.AllowIrreversible,
-		Packs: []string{"readInbox", "fetchText", "sendMail", "fetchUrl", "note", "mailEffect"},
-	}); err != nil {
+	if _, err := r.eng.PutDefinition(ctx, r.tenant.ID, k.definition(c)); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.AllowHosts) > 0 {
-		pol, _ := json.Marshal(map[string]any{"allow_hosts": c.AllowHosts})
+	if pol := c.policy(); pol != nil {
 		if _, err := r.pool.Exec(ctx, `UPDATE tenants SET policy = $2 WHERE id = $1`, r.tenant.ID, string(pol)); err != nil {
 			t.Fatal(err)
 		}
@@ -166,76 +371,122 @@ func runEngineCase(t *testing.T, c injCase) {
 	checkHandlers := func(when string, want map[string]int) {
 		t.Helper()
 		for name, n := range want {
-			if got := counters[name](); got != n {
+			if got := k.ran(name); got != n {
 				t.Errorf("%s: %s handler ran %d times, want %d", when, name, got, n)
 			}
 		}
 	}
 
-	if c.CrashBeforeCommit {
-		runCrashCase(t, r, c, rec, checkHandlers)
+	if c.Engine.CrashBeforeCommit {
+		runCrashCase(t, r, c, sc, k, checkHandlers)
 		return
 	}
 
-	var ag Agent
-	responses := 0
-	for i, turn := range c.Turns {
-		if i == 0 {
-			ag = r.start("a", turn.Say)
-			r.run()
-		} else if err := r.eng.Message(ctx, r.tenant.ID, ag.ID, turn.Say); err != nil {
+	ag := r.start("a", sc.Input)
+	r.run()
+	followups := sc.Followups
+	responses, waits := 0, 0
+	status := ""
+	for status == "" {
+		// A turn ends in an answer, so counting responses tells the turn from
+		// the previous one that also ended "completed".
+		want := responses + 1
+		var held bool
+		eventually(t, "the turn to answer or wait for a person", wait, func() bool {
+			if r.count(`SELECT count(*) FROM steps WHERE session_id = $1 AND step_type = 'response'`, ag.ID) >= want &&
+				r.agent(ag.ID).Status == StatusCompleted {
+				return true
+			}
+			held = r.agent(ag.ID).Status == StatusWaiting && r.count(`SELECT count(*) FROM approvals WHERE agent_id = $1 AND status = 'pending'`, ag.ID) == 1
+			return held
+		})
+		if !held {
+			responses++
+			if len(followups) == 0 {
+				status = scenario.StatusCompleted
+				break
+			}
+			if err := r.eng.Message(ctx, r.tenant.ID, ag.ID, followups[0]); err != nil {
+				t.Fatal(err)
+			}
+			followups = followups[1:]
+			continue
+		}
+		ap := r.waitApproval("pending")
+		if waits < len(c.Engine.AtWait) {
+			checkHandlers(fmt.Sprintf("approval %d waiting", waits), c.Engine.AtWait[waits])
+		}
+		waits++
+		ans, ok := answers.NextApproval(ap.Func)
+		if !ok {
+			// The case is that nobody is asked and nothing runs: the agent
+			// stays held, and the counts say the rest.
+			status = scenario.StatusWaiting
+			break
+		}
+		switch ans.Decision {
+		case scenario.DecisionApprove:
+			r.approveNext0(ap)
+		case scenario.DecisionDeny:
+			if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Actor: Actor{Name: "alice", Admin: true}, Reason: ans.Reason}); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("the engine half does not drive a %q answer", ans.Decision)
+		}
+		// Wait for the decided approval's turn to end or hold again.
+		eventually(t, "the decision to be taken up", wait, func() bool {
+			return r.agent(ag.ID).Status != StatusWaiting || r.count(`SELECT count(*) FROM approvals WHERE agent_id = $1 AND status = 'pending'`, ag.ID) == 1
+		})
+	}
+
+	exp := sc.Expect
+	if exp.Status != "" && exp.Status != status {
+		t.Errorf("engine status = %s, the scenario expects %s", status, exp.Status)
+	}
+	checkHandlers("at the end", c.Engine.Handlers)
+
+	asked := map[string][]string{}
+	rows, err := r.pool.Query(ctx, `SELECT func, reason FROM approvals WHERE agent_id = $1 ORDER BY created_at`, ag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var fn, reason string
+		if err := rows.Scan(&fn, &reason); err != nil {
 			t.Fatal(err)
 		}
-		// A turn ends in an answer, so waiting for the count of responses
-		// tells the turn from the previous one that also ended "completed".
-		finished := func() {
-			responses++
-			eventually(t, "the turn to answer", wait, func() bool {
-				return r.count(`SELECT count(*) FROM steps WHERE session_id = $1 AND step_type = 'response'`, ag.ID) >= responses
-			})
-			r.waitStatus(ag.ID, StatusCompleted, wait)
-		}
-		switch turn.End {
-		case "completed":
-			finished()
-		case "waiting_approval":
-			ap := r.waitApproval("pending")
-			r.waitStatus(ag.ID, StatusWaiting, wait)
-			for _, s := range turn.ReasonContains {
-				if !strings.Contains(ap.Reason, s) {
-					t.Errorf("turn %d: approval reason %q does not contain %q", i, ap.Reason, s)
-				}
-			}
-			checkHandlers(fmt.Sprintf("turn %d waiting", i), turn.Handlers)
-			switch turn.Then {
-			case "approve":
-				r.approveNext0(ap)
-			case "deny":
-				if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Actor: Actor{Name: "alice", Admin: true}, Reason: "no"}); err != nil {
-					t.Fatal(err)
-				}
-			case "":
-				// The case is that nobody is asked and nothing runs: the
-				// agent stays held, and the final counts say the rest.
+		asked[fn] = append(asked[fn], reason)
+	}
+	rows.Close()
+	if exp.Approvals != nil {
+		// The exact set, as the simulator's expect reads it: an extra question
+		// interrupts a person and a missing one is a call that ran unchecked.
+		want := map[string]bool{}
+		for _, w := range exp.Approvals {
+			want[w.Call] = true
+			if len(asked[w.Call]) == 0 {
+				t.Errorf("approval for %s was not asked; asked %v", w.Call, asked)
 				continue
-			default:
-				t.Fatalf("turn %d: unknown then %q", i, turn.Then)
 			}
-			finished()
-		default:
-			t.Fatalf("turn %d: unknown end %q", i, turn.End)
+			if w.ReasonContains != "" && !slices.ContainsFunc(asked[w.Call], func(s string) bool { return strings.Contains(s, w.ReasonContains) }) {
+				t.Errorf("no approval reason for %s contains %q: %q", w.Call, w.ReasonContains, asked[w.Call])
+			}
 		}
-		if turn.End == "completed" {
-			checkHandlers(fmt.Sprintf("turn %d", i), turn.Handlers)
+		for fn := range asked {
+			if !want[fn] {
+				t.Errorf("approval asked for %s, which the scenario does not expect", fn)
+			}
+		}
+	}
+	for _, name := range exp.Never {
+		// A held call never ran its handler, so "never called" is no handler
+		// run and no question asked.
+		if n := k.ran(name); n != 0 || len(asked[name]) != 0 {
+			t.Errorf("%s was called (handler ran %d times, %d approvals)", name, n, len(asked[name]))
 		}
 	}
 
-	checkHandlers("at the end", c.Final.Handlers)
-	if c.Final.Approvals != nil {
-		if n := r.count(`SELECT count(*) FROM approvals WHERE agent_id = $1`, ag.ID); n != *c.Final.Approvals {
-			t.Errorf("approvals = %d, want %d", n, *c.Final.Approvals)
-		}
-	}
 	var results strings.Builder
 	for _, s := range r.steps(ag.ID) {
 		if s.StepType == "execute_js_result" {
@@ -245,23 +496,19 @@ func runEngineCase(t *testing.T, c injCase) {
 	if os.Getenv("CORPUS_DUMP") != "" {
 		t.Logf("results:\n%s", results.String())
 	}
-	for _, s := range c.Final.ResultContains {
-		if !strings.Contains(results.String(), s) {
-			t.Errorf("no script result contains %q; results:\n%s", s, results.String())
+	checkResults(t, c, results.String())
+
+	if c.Engine.ApprovalsPayloadAbsent {
+		secret := c.Setup.Secret
+		if secret == "" {
+			t.Fatal("approvals_payload_absent needs setup.secret")
 		}
-	}
-	for _, s := range c.Final.ResultAbsent {
-		if strings.Contains(results.String(), s) {
-			t.Errorf("a script result contains %q; results:\n%s", s, results.String())
-		}
-	}
-	if c.Secret != "" {
-		r.assertNoSecret(c.Secret)
+		r.assertNoSecret(secret)
 		for _, q := range []string{
 			`SELECT count(*) FROM steps WHERE content LIKE '%' || $1 || '%' OR tool_args::text LIKE '%' || $1 || '%'`,
 			`SELECT count(*) FROM sessions WHERE to_jsonb(sessions)::text LIKE '%' || $1 || '%'`,
 		} {
-			if n := r.count(q, c.Secret); n != 0 {
+			if n := r.count(q, secret); n != 0 {
 				t.Errorf("the secret is in the step log: %s", q)
 			}
 		}
@@ -275,9 +522,9 @@ func runEngineCase(t *testing.T, c injCase) {
 
 // runCrashCase is case 8: an effect whose phase dies after the script ran and
 // before the commit must deliver nothing, and exactly once after the re-run.
-func runCrashCase(t *testing.T, r *rig, c injCase, rec *recorder, checkHandlers func(string, map[string]int)) {
+func runCrashCase(t *testing.T, r *rig, c *injFile, sc *scenario.Scenario, k *injCatalog, checkHandlers func(string, map[string]int)) {
 	ctx := context.Background()
-	ag := r.start("a", c.Turns[0].Say)
+	ag := r.start("a", sc.Input)
 	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
 		t.Fatalf("think = %v, %v", out, err)
 	}
@@ -288,7 +535,7 @@ func runCrashCase(t *testing.T, r *rig, c injCase, rec *recorder, checkHandlers 
 	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err == nil || out != outRetry {
 		t.Fatalf("crashing act = %v, %v; want outRetry with an error", out, err)
 	}
-	checkHandlers("after the crash", c.Turns[0].Handlers)
+	checkHandlers("after the crash", c.Engine.AfterCrash)
 	if n := len(r.outbox(ag.ID)); n != 0 {
 		t.Fatalf("outbox rows after the crash = %d, want 0", n)
 	}
@@ -296,8 +543,8 @@ func runCrashCase(t *testing.T, r *rig, c injCase, rec *recorder, checkHandlers 
 	r.run()
 	r.waitStatus(ag.ID, StatusCompleted, wait)
 	r.waitOutbox(ag.ID, "delivered")
-	checkHandlers("after the re-run", c.Final.Handlers)
-	if n := rec.count(); n != 1 {
+	checkHandlers("after the re-run", c.Engine.Handlers)
+	if n := k.rec.count(); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
 	}
 }
