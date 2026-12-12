@@ -77,6 +77,15 @@ second identical call in the same script. The exception is a function whose
 grant is a host (every function under its grant name is `External`, as `fetch`
 is), so a host approved once, or by `allowUrls`, stays approved for the agent.
 MCP tools are not `External`, so each use of one is a fresh question.
+||||||| parent of 78a469c (workflow: an AST check rejects eval, Function and prototype reach before a script runs (W2))
+
+**Script check.** Every phase vets a script before it runs
+(`scriptcheck.Check`, parsed in the form the sandbox runs it): `eval`,
+`Function` as a callee, `globalThis`, `.constructor` and `.__proto__` (also as a
+literal computed key) and `this[...]` at the top of a script are refused with a
+`script check:` result that says what to write instead, and nothing of that
+script runs. It is a second line behind the sandbox's own stubs, not a proof:
+a name assembled from pieces still meets the runtime.
 
 ## HTTP API
 

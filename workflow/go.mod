@@ -3,6 +3,7 @@ module github.com/mind-vm/thinking-core/workflow
 go 1.26.0
 
 require (
+	github.com/dop251/goja v0.0.0-20260820211235-95a30dcd3fa5
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mind-vm/thinking-core v0.10.1
 	github.com/riverqueue/river v0.51.2
@@ -15,7 +16,6 @@ require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.5.2 // indirect
-	github.com/dop251/goja v0.0.0-20260820211235-95a30dcd3fa5 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
 	github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3 // indirect
 	github.com/google/uuid v1.6.0 // indirect
