@@ -349,7 +349,7 @@ func TestOutbox_ApprovedEffectIsDeliveredOnce(t *testing.T) {
 	if rec.count() != 0 || len(r.outbox(ag.ID)) != 0 {
 		t.Fatal("nothing may be queued before the approval")
 	}
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
