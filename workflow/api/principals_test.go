@@ -194,3 +194,12 @@ func TestPrincipalAnswersInputAsItself(t *testing.T) {
 	}
 	e.waitStatus(e.tokenA, ag.ID, "completed")
 }
+
+func TestDuplicatePrincipalNameIsReadable(t *testing.T) {
+	e := newEnv(t, false, 0)
+	e.principal("dup")
+	_, _, err := e.eng.CreatePrincipal(context.Background(), e.tenA.ID, "dup", nil)
+	if err == nil || err.Error() != "principal dup already exists in this tenant" {
+		t.Fatalf("err = %v, want the readable duplicate message", err)
+	}
+}

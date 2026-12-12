@@ -17,7 +17,7 @@ import (
 func (r *rig) approveNext() Approval {
 	r.t.Helper()
 	ap := r.waitApproval("pending")
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		r.t.Fatal(err)
 	}
 	return ap
@@ -68,7 +68,7 @@ func TestOneTimeGrant_SameCallTwiceInOneScript(t *testing.T) {
 	if f.sent.Load() != 1 {
 		t.Fatalf("sent = %d while the second call waits, want 1", f.sent.Load())
 	}
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, second.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, second.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
