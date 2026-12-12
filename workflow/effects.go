@@ -150,6 +150,7 @@ type effectStage struct {
 	items  []stagedEffect
 	stages []stagedStage
 	cont   *stagedContinue
+	spawns []stagedSpawn
 }
 
 func (s *effectStage) add(it stagedEffect) {

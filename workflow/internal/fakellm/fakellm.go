@@ -30,6 +30,25 @@ type Server struct {
 	replies []string
 	bodies  [][]byte
 	hung    int // requests held by Hang that ended because the caller left
+
+	// byModel, when set, replaces replies: each request is answered from the
+	// list of the model it names, in that model's own order. used counts how
+	// many of each list were handed out.
+	byModel map[string][]string
+	used    map[string]int
+}
+
+// NewByModel starts a server that answers by the model a request names, so
+// that several agents in one test (a workflow's children) each get their own
+// script however their phases interleave. A request for a model with no list,
+// or past the end of its list, is a 500 for the same reason New's is.
+func NewByModel(t testing.TB, replies map[string][]string) *Server {
+	t.Helper()
+	s := &Server{byModel: replies, used: map[string]int{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(srv.Close)
+	s.URL = srv.URL
+	return s
 }
 
 // New starts a server that returns replies in order and fails every request
@@ -69,12 +88,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	i := len(s.bodies)
 	s.bodies = append(s.bodies, body)
+	replies := s.replies
+	if s.byModel != nil {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &req)
+		replies = s.byModel[req.Model]
+		i = s.used[req.Model]
+		s.used[req.Model]++
+	}
 	s.mu.Unlock()
-	if i >= len(s.replies) {
-		http.Error(w, fmt.Sprintf("fakellm: request %d but the script has %d replies", i+1, len(s.replies)), http.StatusInternalServerError)
+	if i >= len(replies) {
+		http.Error(w, fmt.Sprintf("fakellm: request %d but the script has %d replies", i+1, len(replies)), http.StatusInternalServerError)
 		return
 	}
-	switch s.replies[i] {
+	switch replies[i] {
 	case Fail:
 		http.Error(w, "fakellm: scripted failure", http.StatusInternalServerError)
 		return
@@ -86,7 +115,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": s.replies[i]}}}})
+	chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": replies[i]}}}})
 	stop, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": "stop"}}})
 	fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk, stop)
 }

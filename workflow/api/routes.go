@@ -26,6 +26,7 @@ type agentJSON struct {
 	Suspension        *sandbox.Suspension `json:"suspension,omitempty"`
 	Failure           string              `json:"failure,omitempty"`
 	Kind              string              `json:"kind"`
+	ParentID          string              `json:"parent_id,omitempty"`
 	Stage             string              `json:"stage,omitempty"`
 	Output            *string             `json:"output,omitempty"`
 	Watched           bool                `json:"watched"`
@@ -38,7 +39,7 @@ type agentJSON struct {
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
 		WaitingReason: a.WaitingReason, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
-		Kind: a.Kind, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
+		Kind: a.Kind, ParentID: a.ParentID, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
 		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
@@ -114,7 +115,23 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	list, err := s.eng.Agents(r.Context(), tenantOf(r), workflow.Status(r.URL.Query().Get("status")))
+	var list []workflow.Agent
+	var err error
+	if parent := r.URL.Query().Get("parent"); parent != "" {
+		// The agents a workflow instance started: what its feed names by id.
+		list, err = s.eng.Children(r.Context(), tenantOf(r), parent)
+		if err == nil && r.URL.Query().Get("status") != "" {
+			kept := list[:0]
+			for _, a := range list {
+				if string(a.Status) == r.URL.Query().Get("status") {
+					kept = append(kept, a)
+				}
+			}
+			list = kept
+		}
+	} else {
+		list, err = s.eng.Agents(r.Context(), tenantOf(r), workflow.Status(r.URL.Query().Get("status")))
+	}
 	if err != nil {
 		s.fail(w, err)
 		return

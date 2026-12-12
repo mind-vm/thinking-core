@@ -122,12 +122,11 @@ func TestWorkflow_ThrowFailsWithReason(t *testing.T) {
 	}
 }
 
-// agent() passes the static check, which is the diagram's, but
-// nothing runs them yet; a script that calls one must fail at once with a
-// message that says why and not wait for a child that cannot exist.
+// all() passes the static check, which is the diagram's, but
+// nothing runs it yet; a script that calls one must fail at once with a
+// message that says why and not wait for something that cannot happen.
 func TestWorkflow_NotYetBuiltinsFailClearly(t *testing.T) {
 	for _, tc := range []struct{ name, code, want string }{
-		{"agent", `return agent("clerk", {});`, "agent() is not available"},
 		{"all", `return all([() => agent("clerk", {})]);`, "all() is not available"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,7 +410,7 @@ func TestWorkflow_PutDefinition(t *testing.T) {
 // long as the sandbox, and a sandbox can be reused. __wfBegin is what keeps
 // one run's stage from being the next run's.
 func TestWorkflow_LibraryStateIsResetPerRun(t *testing.T) {
-	sb := sandbox.New(workflowPack(&effectStage{}))
+	sb := sandbox.New(workflowPack(&effectStage{}, wfEnv{}))
 	sb.SetSession(sandbox.Session{ID: "s", Seq: 1})
 	run := func(code string) string {
 		t.Helper()
@@ -431,7 +430,7 @@ func TestWorkflow_LibraryStateIsResetPerRun(t *testing.T) {
 }
 
 func TestWorkflow_MsParsesDurations(t *testing.T) {
-	sb := sandbox.New(workflowPack(&effectStage{}))
+	sb := sandbox.New(workflowPack(&effectStage{}, wfEnv{}))
 	for in, want := range map[string]string{`"30d"`: "2592000000", `"1.5h"`: "5400000", `"500ms"`: "500", `"10s"`: "10000", `"15m"`: "900000", `42`: "42"} {
 		out, err := sb.Execute("log(ms(" + in + "))")
 		if err != nil || !strings.Contains(out, want) {
@@ -446,7 +445,7 @@ func TestWorkflow_MsParsesDurations(t *testing.T) {
 // The workflow pack is held to the rule every pack is: each function has a
 // Class, and states Simulate or NoSimulation.
 func TestWorkflow_PackSimulationGaps(t *testing.T) {
-	sb := sandbox.New(workflowPack(&effectStage{}))
+	sb := sandbox.New(workflowPack(&effectStage{}, wfEnv{}))
 	if gaps := sandbox.SimulationGaps(sb.Specs()); len(gaps) > 0 {
 		t.Fatalf("simulation gaps in the workflow pack: %v", gaps)
 	}

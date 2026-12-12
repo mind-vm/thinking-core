@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -35,7 +40,19 @@ func wrapWorkflow(code string) string { return wfPrefix + code + wfSuffix }
 // wfBuiltins are the gated functions a workflow gets. workflowPolicy lets
 // exactly these through unasked; matching on a "wf." prefix instead would let
 // any host pack that picks such a name inherit the exemption.
-var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true}
+var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true}
+
+// wfStaged are the builtins whose cache record waits for the phase's commit,
+// because what they staged does too. wf.wait is not one of them, on purpose:
+// its result is read by the taint check through the call cache, and a record
+// held back until the commit would not be there when a later call of the same
+// phase asks whether its target came from a child.
+var wfStaged = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true}
+
+// defaultMaxChildren is how many agents one run of a workflow may start. The
+// children are real agents with budgets and jobs, and a script that loops on
+// agent() would otherwise start them until the tenant's cap stopped it.
+const defaultMaxChildren = 20
 
 // wfApprove is the gated function behind approve(). It is not in wfBuiltins:
 // those are allowed unasked and their cache records wait for the phase's
@@ -161,6 +178,56 @@ type stagedContinue struct {
 	Input json.RawMessage
 }
 
+// stagedSpawn is a child agent the script asked for and the commit has not yet
+// started. ID is derived from the call, so it is the same however often the
+// call is staged.
+type stagedSpawn struct {
+	Seq          int64
+	Index        int
+	ID           string
+	Name         string
+	Version      int
+	Input        json.RawMessage
+	BudgetMicros *int64
+	Stage        string
+	Sources      []string
+}
+
+func (s *effectStage) addSpawn(it stagedSpawn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.spawns {
+		if x.Seq == it.Seq && x.Index == it.Index {
+			return
+		}
+	}
+	s.spawns = append(s.spawns, it)
+}
+
+func (s *effectStage) stagedSpawns() []stagedSpawn {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stagedSpawn(nil), s.spawns...)
+}
+
+func (s *effectStage) spawnCount(seq int64) int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, x := range s.spawns {
+		if x.Seq == seq {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *effectStage) addStage(it stagedStage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,14 +269,61 @@ func (s *effectStage) stagedContinue() *stagedContinue {
 
 // workflowCapability is the capability every workflow definition gets, and no
 // agent: a model that could call wf.stage would write events nobody planned.
-func workflowCapability(st *effectStage) agentloop.Capability {
+func workflowCapability(st *effectStage, env wfEnv) agentloop.Capability {
 	return agentloop.Capability{
-		Name: "workflow", Description: "stage(), continueAsNew(), when(), ms(): the workflow vocabulary", AlwaysOn: true,
+		Name: "workflow", Description: "stage(), agent(), continueAsNew(), when(), ms(): the workflow vocabulary", AlwaysOn: true,
 		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
-			return []sandbox.Pack{workflowPack(st)}, nil
+			return []sandbox.Pack{workflowPack(st, env)}, nil
 		},
 	}
 }
+
+// wfEnv is what the workflow's gated functions know about the instance they
+// serve. It is closed over when the capability is built rather than threaded
+// through BuildContext, so the pack stays free of any database.
+type wfEnv struct {
+	// agents are the agent definitions the workflow may start, by the name
+	// the script uses, each at the version pinned when the workflow was
+	// published.
+	agents      map[string]int
+	maxChildren int
+	// children counts the agents already started by the script step seq of
+	// the instance, which is what "one run" is: a run is one script, and a
+	// resume re-runs the same step. Nil counts none.
+	children func(ctx context.Context, parentID string, seq int64) (int, error)
+	// open says whether an agent version may still be started: an error that
+	// names why when it may not. Nil is open.
+	open func(ctx context.Context, name string, version int) error
+	// sources are the functions of this workflow's own sandbox that return
+	// text a third party wrote. They are recorded with each child, which
+	// cannot know them (its sandbox has other packs), so that what the
+	// workflow read and handed on is still a source when the child sends.
+	sources func() []string
+}
+
+// childNamespace makes a child's id a function of the call that started it
+// and nothing else (uuid v5), so a commit that is repeated names the same
+// child instead of starting another.
+var childNamespace = uuid.MustParse("6f1c1d1e-3b0a-5c7e-9a42-7d2f0c8b1a55")
+
+func childID(parentID string, seq int64, index int) string {
+	return uuid.NewSHA1(childNamespace, []byte(fmt.Sprintf("%s:%d:%d", parentID, seq, index))).String()
+}
+
+// waitPayload is the payload of the SuspendEvent a wf.wait raises: which
+// children the instance waits for, and how. It is stored on the agent, and is
+// all the engine needs to decide at commit time whether the wait is over.
+type waitPayload struct {
+	Mode     string   `json:"mode"`
+	Children []string `json:"children"`
+	Stage    string   `json:"stage,omitempty"`
+}
+
+func (p waitPayload) lists(id string) bool { return slices.Contains(p.Children, id) }
+
+// waitModeAll resumes the script when every child has ended. It is the only
+// mode agent() needs; all() and race() add theirs.
+const waitModeAll = "all"
 
 // workflowPack binds wf.stage and wf.continueAsNew and installs the library
 // that is the script's actual surface. Both functions are Write: they change
@@ -221,12 +335,14 @@ func workflowCapability(st *effectStage) agentloop.Capability {
 // dropped leaves neither an event nor a cache entry, and the retry stages
 // again, while a phase that committed is replayed from the cache and stages
 // nothing a second time.
-func workflowPack(st *effectStage) sandbox.Pack {
+func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 	return sandbox.Pack{
 		Name:        "workflow",
 		Description: "Workflow vocabulary",
 		Prompt:      "", // a workflow's author reads the documentation, not a model
 		Funcs: []sandbox.FuncSpec{
+			spawnSpec(st, env),
+			waitSpec(env),
 			{
 				Name:  "wf.stage",
 				Class: sandbox.Write,
@@ -317,6 +433,161 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// spawnSpec is wf.spawn: it stages a child agent and returns its id. Nothing
+// is started here. The child is inserted by the commit of this phase, in the
+// same transaction as the suspension that follows, so a child exists exactly
+// when the parent's record of having asked for it does.
+func spawnSpec(st *effectStage, env wfEnv) sandbox.FuncSpec {
+	return sandbox.FuncSpec{
+		Name:  "wf.spawn",
+		Class: sandbox.Write,
+		Validate: func(c sandbox.Call) error {
+			name, _, _, err := spawnArgs(c, env)
+			if err != nil {
+				return err
+			}
+			// Here and not only at the commit: a refusal there fails the
+			// parent's commit on every attempt, until its job gives up and
+			// fails the whole instance, where here the script can catch it.
+			if env.open != nil {
+				return env.open(c.Context(), name, env.agents[name])
+			}
+			return nil
+		},
+		Handler: func(c sandbox.Call) (any, error) {
+			if c.Session.Seq <= 0 {
+				return nil, fmt.Errorf("agent: cannot be recorded from a step that was not saved; try again")
+			}
+			name, in, budget, err := spawnArgs(c, env)
+			if err != nil {
+				return nil, err
+			}
+			// Per run, not per instance: continueAsNew is the way past the
+			// call cap, and a cap that counted every run would take that
+			// way away again.
+			n := st.spawnCount(c.Session.Seq)
+			if env.children != nil {
+				stored, err := env.children(c.Context(), c.Session.ID, c.Session.Seq)
+				if err != nil {
+					return nil, fmt.Errorf("agent: cannot count the agents this run started: %w", err)
+				}
+				n += stored
+			}
+			if n >= env.maxChildren {
+				return nil, fmt.Errorf("agent: this run has already started %d agents, the most one run may; do the rest after continueAsNew(), in a run of its own", n)
+			}
+			id := childID(c.Session.ID, c.Session.Seq, c.Index)
+			stage, _ := c.Arg(3).(string)
+			var sources []string
+			if env.sources != nil {
+				sources = env.sources()
+			}
+			st.addSpawn(stagedSpawn{Seq: c.Session.Seq, Index: c.Index, ID: id, Name: name, Version: env.agents[name], Input: in, BudgetMicros: budget, Stage: stage, Sources: sources})
+			return id, nil
+		},
+		// A simulation has no children to start; it must say so and let the
+		// scenario answer, never run the engine's own spawn.
+		NoSimulation: "agent() starts a real agent through the engine's queue; a simulation does not start children yet, so a workflow that calls it cannot be simulated",
+	}
+}
+
+// spawnArgs reads agent(name, input, opts) as the lib passes it: name, input,
+// opts (null or {budgetMicros}), stage.
+func spawnArgs(c sandbox.Call, env wfEnv) (name string, input json.RawMessage, budget *int64, err error) {
+	name, ok := c.Arg(0).(string)
+	if _, known := env.agents[name]; !ok || !known {
+		names := make([]string, 0, len(env.agents))
+		for n := range env.agents {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return "", nil, nil, fmt.Errorf("agent: %v is not an agent this workflow declares (it declares: %s)", c.Arg(0), strings.Join(names, ", "))
+	}
+	input, err = json.Marshal(c.Arg(1))
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("agent(%s): the input cannot be sent as JSON: %w", name, err)
+	}
+	if len(input) > maxInputBytes {
+		return "", nil, nil, fmt.Errorf("agent(%s): the input is %d bytes, over the %d an agent can start with; pass what it needs, not everything", name, len(input), maxInputBytes)
+	}
+	if msg, err := inputAsMessage(input); err != nil || msg == "" {
+		return "", nil, nil, fmt.Errorf("agent(%s): an agent needs a first message, and an empty string is none", name)
+	}
+	switch o := c.Arg(2).(type) {
+	case nil:
+	case map[string]any:
+		for k, v := range o {
+			if k != "budgetMicros" {
+				return "", nil, nil, fmt.Errorf("agent(%s): unknown option %q; the only one is budgetMicros", name, k)
+			}
+			f, ok := v.(float64)
+			if !ok || f < 0 || f != math.Trunc(f) || f > math.MaxInt64/2 {
+				return "", nil, nil, fmt.Errorf("agent(%s): budgetMicros must be a whole number of micro-dollars, 0 or more, got %v", name, v)
+			}
+			b := int64(f)
+			budget = &b
+		}
+	default:
+		return "", nil, nil, fmt.Errorf("agent(%s): the third argument is an options object like {budgetMicros: 50000}, got %v", name, c.Arg(2))
+	}
+	return name, input, budget, nil
+}
+
+// waitSpec is wf.wait. Its handler is pure: it suspends unless it was resumed
+// with a delivery. Whether the wait is already over is decided at commit, under
+// the parent's row lock, where it cannot race a child that ends.
+//
+// Untrusted, because what it returns is what other agents wrote, and an agent
+// reads the open web. The taint check then treats an address that appears only
+// in a child's answer the way it treats one that only a page contained.
+func waitSpec(env wfEnv) sandbox.FuncSpec {
+	return sandbox.FuncSpec{
+		Name:      "wf.wait",
+		Class:     sandbox.Write,
+		Untrusted: true,
+		Validate: func(c sandbox.Call) error {
+			_, err := waitArgs(c, env)
+			return err
+		},
+		Handler: func(c sandbox.Call) (any, error) {
+			p, err := waitArgs(c, env)
+			if err != nil {
+				return nil, err
+			}
+			if r, ok := c.Resolved(); ok && r.Kind == "delivered" {
+				var v any
+				if err := json.Unmarshal(r.Value, &v); err != nil {
+					return nil, fmt.Errorf("agent: what the engine delivered cannot be read: %w", err)
+				}
+				return v, nil
+			}
+			return nil, sandbox.Suspend(sandbox.SuspendEvent, p)
+		},
+		NoSimulation: "waiting for agents is the engine's: a simulation does not start children yet, so a workflow that calls agent() cannot be simulated",
+	}
+}
+
+func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
+	mode, _ := c.Arg(0).(string)
+	if mode != waitModeAll {
+		return waitPayload{}, fmt.Errorf("wait: mode must be %q, got %v", waitModeAll, c.Arg(0))
+	}
+	raw, ok := c.Arg(1).([]any)
+	if !ok || len(raw) == 0 || len(raw) > env.maxChildren {
+		return waitPayload{}, fmt.Errorf("wait: expects the ids agent() started, between 1 and %d of them", env.maxChildren)
+	}
+	p := waitPayload{Mode: mode, Children: make([]string, len(raw))}
+	for i, r := range raw {
+		id, ok := r.(string)
+		if !ok || !uuidRe.MatchString(id) {
+			return waitPayload{}, fmt.Errorf("wait: %v is not an agent id", r)
+		}
+		p.Children[i] = id
+	}
+	p.Stage, _ = c.Arg(2).(string)
+	return p, nil
+}
+
 // continueInput is the next run's input as canonical JSON.
 func continueInput(c sandbox.Call) (json.RawMessage, error) {
 	b, err := json.Marshal(c.Arg(0))
@@ -333,10 +604,13 @@ func continueInput(c sandbox.Call) (json.RawMessage, error) {
 // because they reach nothing: they exist so that a diagram can be drawn from
 // the code (when names a branch) and so that a duration reads as one.
 //
-// agent, approve, all and race are named here so that a workflow which calls
-// one fails at once with a message that says why, instead of with
-// "agent is not defined", which reads like a typo. They are implemented in
-// the engine versions that run child agents.
+// all and race are named here so that a workflow which calls one fails at
+// once with a message that says why, instead of with "all is not defined",
+// which reads like a typo. They are implemented in a later engine version.
+//
+// agent() is a spawn and a wait in one call, and throws when the child did not
+// end well: a script that wants to carry on catches it, like any error. The
+// message names the child's own failure, which is text the child wrote.
 const workflowLibJS = `
 (function () {
   var g = globalThis;
@@ -392,9 +666,18 @@ const workflowLibJS = `
     }
   };
 
-  ['agent', 'all', 'race'].forEach(function (name) {
+  g.agent = function (name, input, opts) {
+    var id = wf.spawn(name, input === undefined ? null : input, opts === undefined ? null : opts, current);
+    var r = wf.wait('all', [id], current).results[0];
+    if (!r.ok) {
+      throw new Error('agent(' + JSON.stringify(name) + ') ' + (r.status === 'killed' ? 'was killed' : 'failed') + (r.error ? ': ' + r.error : ''));
+    }
+    return r.value;
+  };
+
+  ['all', 'race'].forEach(function (name) {
     g[name] = function () {
-      throw new Error(name + '() is not available in this version of the engine: child agents are not implemented yet, so this workflow cannot run');
+      throw new Error(name + '() is not available in this version of the engine: all/race are not implemented yet, so this workflow cannot run');
     };
   });
 })();

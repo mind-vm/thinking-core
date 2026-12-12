@@ -1,0 +1,453 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
+)
+
+// Children are agents a workflow instance started with agent(). The instance
+// waits for them by suspending (SuspendEvent) and is woken by whichever
+// transaction makes the wait true.
+//
+// Lock order: a parent's row is locked before any of its children's. A
+// child's own commit, kill, give-up and crash-failure lock the parent first
+// (commitPhaseTx, lockAgent, lockParentOf); a parent's kill and end lock
+// themselves, then their children by id. The bulk kills (KillTenant,
+// KillVersion) take their rows in one order of their own, because a list
+// walked in id order would interleave parents and children of different
+// families (bulkKill).
+//
+// With that order and READ COMMITTED, a child ending while its parent waits
+// has two outcomes, both right: the child's transaction sees the parent
+// already waiting and wakes it, or the parent's commit sees the child already
+// ended and does not wait. Nothing here proves a wake-up cannot be lost by a
+// writer that skips the order; the tests that hold a commit between its two
+// locks (hooks.afterParentLock) and that interleave two bulk kills fail if the
+// order is reversed.
+
+func isEnded(s Status) bool {
+	return s == StatusCompleted || s == StatusFailed || s == StatusKilled
+}
+
+// lockParentOf locks the row of the agent's parent, if it has one, so that the
+// caller's own lock on the agent comes second. It must come before the caller
+// locks the agent itself.
+func lockParentOf(ctx context.Context, tx pgx.Tx, agentID string) error {
+	var locked string
+	err := tx.QueryRow(ctx,
+		`SELECT p.id::text FROM agents c JOIN agents p ON p.id = c.parent_id WHERE c.id = $1 FOR UPDATE OF p`, agentID).Scan(&locked)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("workflow: lock parent: %w", err)
+	}
+	return nil
+}
+
+// countChildren is how many agents the run whose script is step seq has
+// started and committed.
+func (e *Engine) countChildren(ctx context.Context, parentID string, seq int64) (int, error) {
+	var n int
+	err := e.pool.QueryRow(ctx, `SELECT count(*) FROM agents WHERE parent_id = $1 AND parent_seq = $2`, parentID, seq).Scan(&n)
+	return n, err
+}
+
+// startChildren starts the agents a phase staged, in the phase's commit. A
+// child whose row already exists is left alone: the commit is repeated, not
+// the call.
+func (e *Engine) startChildren(ctx context.Context, tx pgx.Tx, parent Agent, spawns []stagedSpawn) error {
+	for _, sp := range spawns {
+		_, created, err := e.startTx(ctx, tx, parent.TenantID, StartSpec{
+			Definition: sp.Name, Version: sp.Version, Input: sp.Input, BudgetMicros: sp.BudgetMicros,
+		}, &childOf{ParentID: parent.ID, Seq: sp.Seq, Index: sp.Index, ID: sp.ID, Sources: sp.Sources})
+		if err != nil {
+			return fmt.Errorf("workflow: start agent %s for %s: %w", sp.Name, parent.ID, err)
+		}
+		if !created {
+			continue
+		}
+		seq := sp.Seq
+		if err := addEvent(ctx, tx, parent.TenantID, parent.ID, &seq, "agent_started", map[string]any{
+			"child_id": sp.ID, "name": sp.Name, "stage": sp.Stage, "index": sp.Index,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// childAnswer is what a parent receives of a child that ended well: its
+// answer as text, or, when its definition declares an output schema, the JSON
+// value that text parses to. An answer that does not fit the schema is an
+// error here, so the script's agent() throws instead of receiving something
+// the author's code was not written for (core accepted it with a warning only
+// after the corrections ran out).
+func childAnswer(def Definition, output *string) (json.RawMessage, error) {
+	text := ""
+	if output != nil {
+		text = *output
+	}
+	v, err := ParseOutput(def, text)
+	if err != nil {
+		return nil, fmt.Errorf("the answer does not match the output schema: %w", err)
+	}
+	return json.Marshal(v)
+}
+
+// evaluateWait reads the children a wait lists and says whether the wait is
+// over, with the value to hand the script if it is. The caller holds the
+// parent's row lock; that, not anything here, is what makes the answer safe to
+// act on.
+//
+// Only rows that are children of this parent count. An id that is not one (a
+// script that called wf.wait by hand) is delivered as a failure instead of
+// reading some other agent's output.
+func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID string, p waitPayload) (bool, json.RawMessage, error) {
+	if p.Mode != waitModeAll {
+		return false, nil, fmt.Errorf("workflow: agent %s waits in mode %q, which this engine does not know", parentID, p.Mode)
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT id::text, definition_id, definition_version, status, coalesce(failure, ''), output FROM agents WHERE parent_id = $1 AND id::text = ANY($2)`,
+		parentID, p.Children)
+	if err != nil {
+		return false, nil, fmt.Errorf("workflow: read children of %s: %w", parentID, err)
+	}
+	type row struct {
+		name, status, failure string
+		version               int
+		output                *string
+	}
+	byID := map[string]row{}
+	for rows.Next() {
+		var id string
+		var r row
+		if err := rows.Scan(&id, &r.name, &r.version, &r.status, &r.failure, &r.output); err != nil {
+			rows.Close()
+			return false, nil, err
+		}
+		byID[id] = r
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, nil, err
+	}
+	results := make([]map[string]any, 0, len(p.Children))
+	for _, id := range p.Children {
+		r, ok := byID[id]
+		if !ok {
+			results = append(results, map[string]any{"id": id, "name": "", "status": string(StatusFailed), "ok": false,
+				"error": "this id is not an agent that this instance started"})
+			continue
+		}
+		if !isEnded(Status(r.status)) {
+			return false, nil, nil
+		}
+		res := map[string]any{"id": id, "name": r.name, "status": r.status}
+		switch Status(r.status) {
+		case StatusCompleted:
+			def, err := loadDefinition(ctx, tx, tenantID, r.name, r.version)
+			var v json.RawMessage
+			if err == nil {
+				v, err = childAnswer(def, r.output)
+			}
+			if err != nil {
+				res["ok"], res["error"] = false, err.Error()
+			} else {
+				res["ok"], res["value"] = true, v
+			}
+		case StatusFailed:
+			res["ok"], res["error"] = false, r.failure
+		default:
+			res["ok"], res["error"] = false, "the agent was killed"
+		}
+		results = append(results, res)
+	}
+	value, err := json.Marshal(map[string]any{"results": results, "timedOut": false})
+	if err != nil {
+		return false, nil, err
+	}
+	return true, value, nil
+}
+
+// waitOf is the wait an agent is suspended in, if it is an event wait.
+func waitOf(ag Agent) (waitPayload, bool) {
+	if ag.Suspension == nil || ag.Suspension.Reason != sandbox.SuspendEvent {
+		return waitPayload{}, false
+	}
+	var p waitPayload
+	if err := json.Unmarshal(ag.Suspension.Payload, &p); err != nil {
+		return waitPayload{}, false
+	}
+	return p, true
+}
+
+// deliveredResume is the answer that ends an event wait.
+func (e *Engine) deliveredResume(call sandbox.CallRef, value json.RawMessage) pendingResume {
+	// Redacted like every stored answer: the script sees the redacted value on
+	// its re-run, never what the child's row holds.
+	return pendingResume{Call: call, Kind: agentloop.ResumeDelivered, Value: e.redactJSON(value)}
+}
+
+// wakeParent runs in the transaction that ended a child (its commit, its kill,
+// the giving up of its job). It writes the child's end on the parent's feed
+// and, if the parent waits for this child and the wait is now over, delivers
+// it. The caller holds the parent's lock (see the order above); this reads the
+// parent's row only after that.
+func (e *Engine) wakeParent(ctx context.Context, tx pgx.Tx, childID string) error {
+	var parentID *string
+	var status, name string
+	err := tx.QueryRow(ctx, `SELECT parent_id::text, status, definition_id FROM agents WHERE id = $1`, childID).Scan(&parentID, &status, &name)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && parentID == nil) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: read child %s: %w", childID, err)
+	}
+	parent, err := loadAgent(ctx, tx, *parentID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if isEnded(parent.Status) {
+		// What the parent's end did to its children is not news to it.
+		return nil
+	}
+	if err := addEvent(ctx, tx, parent.TenantID, parent.ID, nil, "agent_finished", map[string]any{
+		"child_id": childID, "name": name, "status": status,
+	}); err != nil {
+		return err
+	}
+
+	// In a savepoint: a database error in here would abort the child's own
+	// transaction, and the child's end must not depend on what its parent's
+	// wait looks like. The parent is left as it was; the sweep and a person
+	// can still see it waiting.
+	sub, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("workflow: savepoint: %w", err)
+	}
+	if err := e.deliverToParent(ctx, sub, parent, childID); err != nil {
+		e.log.Error("workflow: could not deliver a child's end to its parent; the parent was left waiting",
+			"parent", parent.ID, "child", childID, "error", err)
+		if rerr := sub.Rollback(ctx); rerr != nil {
+			return fmt.Errorf("workflow: roll back savepoint: %w", rerr)
+		}
+		return nil
+	}
+	return sub.Commit(ctx)
+}
+
+// deliverToParent ends the parent's wait if this child was the last thing it
+// waited for.
+func (e *Engine) deliverToParent(ctx context.Context, tx pgx.Tx, parent Agent, childID string) error {
+	waiting := parent.Status == StatusWaiting && parent.WaitingReason == ReasonAgents
+	// A paused parent is not woken, but the answer is kept for its resume.
+	paused := parent.Status == StatusPaused
+	if !waiting && !paused {
+		return nil
+	}
+	p, ok := waitOf(parent)
+	if !ok || !p.lists(childID) || len(parent.PendingResume) > 0 {
+		return nil
+	}
+	done, value, err := e.evaluateWait(ctx, tx, parent.TenantID, parent.ID, p)
+	if err != nil || !done {
+		return err
+	}
+	resume := e.deliveredResume(parent.Suspension.Call, value)
+	if waiting {
+		return e.wake(ctx, tx, parent, resume, "agent "+childID)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE agents SET pending_resume = $2::json, version = version + 1, updated_at = now() WHERE id = $1`,
+		parent.ID, jsonText(resume)); err != nil {
+		return fmt.Errorf("workflow: keep delivery for paused agent: %w", err)
+	}
+	return nil
+}
+
+// killChildren ends the parent's agents that have not ended. A parent that
+// ends or is killed leaves nobody to read what they would return, and they
+// would keep spending its tenant's budget. Their running phases are fenced by
+// the kill's epoch bump and dropped at their commit.
+func (e *Engine) killChildren(ctx context.Context, tx pgx.Tx, parentID string, hard bool) error {
+	rows, err := tx.Query(ctx,
+		`SELECT id::text FROM agents WHERE parent_id = $1 AND status NOT IN ('completed', 'failed', 'killed') ORDER BY id`, parentID)
+	if err != nil {
+		return fmt.Errorf("workflow: find children of %s: %w", parentID, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		child, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, id))
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := e.killTx(ctx, tx, child, hard); err != nil && !errors.Is(err, ErrState) {
+			return err
+		}
+	}
+	return nil
+}
+
+// onEnded is what an agent's end means to the agents around it: its own
+// children are stopped and its parent is told. It runs in the transaction
+// that wrote the end, after the row says so.
+func (e *Engine) onEnded(ctx context.Context, tx pgx.Tx, agentID string, hard bool) error {
+	if err := e.killChildren(ctx, tx, agentID, hard); err != nil {
+		return err
+	}
+	return e.wakeParent(ctx, tx, agentID)
+}
+
+// Children lists the agents a workflow instance started, oldest first. An
+// instance of another tenant is ErrNotFound.
+func (e *Engine) Children(ctx context.Context, tenantID, parentID string) ([]Agent, error) {
+	if err := notFoundIfNotUUID(tenantID, parentID); err != nil {
+		return nil, err
+	}
+	if _, err := e.Get(ctx, tenantID, parentID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT `+agentCols+` FROM agents WHERE tenant_id = $1 AND parent_id = $2 ORDER BY created_at, id LIMIT $3`,
+		tenantID, parentID, maxPage)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list children: %w", err)
+	}
+	defer rows.Close()
+	out := []Agent{}
+	for rows.Next() {
+		a, err := scanAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// agentVersionOpen is nil when the version may be started and otherwise says
+// in the words a script reads why it may not.
+func (e *Engine) agentVersionOpen(ctx context.Context, tenantID, name string, version int) error {
+	var retired bool
+	err := e.pool.QueryRow(ctx,
+		`SELECT retired_at IS NOT NULL FROM definitions WHERE tenant_id = $1 AND id = $2 AND version = $3`,
+		tenantID, name, version).Scan(&retired)
+	if err != nil {
+		return fmt.Errorf("agent: cannot read %s@%d: %w", name, version, err)
+	}
+	if retired {
+		return fmt.Errorf("agent: %s@%d was killed and starts no more agents; publish a new version of the agent and of this workflow", name, version)
+	}
+	return nil
+}
+
+// bulkKill kills the agents in ids, which one transaction has listed from a
+// tenant or a version. Its locks are taken in one order that every bulk kill
+// shares, because lockAgent alone is not enough: it pulls an agent's parent
+// forward, so two lists that each walk their own id order take parents and
+// children in interleaved orders and wait for each other (a kill of a version
+// that lists children, a kill of a tenant that lists parents).
+//
+// The order is: first every agent that is a root or the parent of a target,
+// by id, then the targets that are children and the children of the targets,
+// by id. Children are expanded only after their parents are held, so none can
+// be added behind our back, and a cascade finds every row it needs already
+// locked.
+func (e *Engine) bulkKill(ctx context.Context, tx pgx.Tx, ids []string, hard bool) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text, coalesce(parent_id::text, '') FROM agents WHERE id::text = ANY($1)`, ids)
+	if err != nil {
+		return 0, fmt.Errorf("workflow: find parents: %w", err)
+	}
+	level0 := map[string]bool{}
+	for rows.Next() {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if parent == "" {
+			level0[id] = true
+		} else {
+			level0[parent] = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	first := make([]string, 0, len(level0))
+	for id := range level0 {
+		first = append(first, id)
+	}
+	sort.Strings(first)
+	lock := func(id string) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return fmt.Errorf("workflow: lock %s: %w", id, err)
+		}
+		if e.hooks.afterBulkLock != nil {
+			e.hooks.afterBulkLock(id)
+		}
+		return nil
+	}
+	for _, id := range first {
+		if err := lock(id); err != nil {
+			return 0, err
+		}
+	}
+	crows, err := tx.Query(ctx,
+		`SELECT id::text FROM agents
+		 WHERE (id::text = ANY($1) AND parent_id IS NOT NULL)
+		    OR (parent_id::text = ANY($1) AND status NOT IN ('completed', 'failed', 'killed'))
+		 ORDER BY id`, ids)
+	if err != nil {
+		return 0, fmt.Errorf("workflow: find children: %w", err)
+	}
+	second, err := pgx.CollectRows(crows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range second {
+		if err := lock(id); err != nil {
+			return 0, err
+		}
+	}
+	sorted := append([]string(nil), ids...)
+	sort.Strings(sorted)
+	n := 0
+	for _, id := range sorted {
+		ag, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, id))
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if err := e.killTx(ctx, tx, ag, hard); err != nil {
+			// Another writer finished it between the list and the lock.
+			if errors.Is(err, ErrState) {
+				continue
+			}
+			return 0, err
+		}
+		n++
+	}
+	return n, nil
+}

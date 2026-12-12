@@ -66,8 +66,15 @@ func (e *Engine) withTx(ctx context.Context, f func(tx pgx.Tx) error) error {
 // concurrent changes a matter of who locked first and nothing else; locks on
 // approvals and inputs are only ever taken after it, so two writers cannot
 // wait for each other.
+//
+// A child's parent is locked before the child (see children.go): the end of a
+// child writes to its parent, and a parent's kill writes to its children, so
+// two writers that took the pair in opposite orders would wait for each other.
 func lockAgent(ctx context.Context, tx pgx.Tx, tenantID, agentID string) (Agent, error) {
 	if err := notFoundIfNotUUID(tenantID, agentID); err != nil {
+		return Agent{}, err
+	}
+	if err := lockParentOf(ctx, tx, agentID); err != nil {
 		return Agent{}, err
 	}
 	return scanAgent(tx.QueryRow(ctx,
@@ -269,6 +276,10 @@ func resumeTarget(ag Agent) (Status, time.Time) {
 	switch ag.Suspension.Reason {
 	case sandbox.SuspendApproval, sandbox.SuspendInput:
 		return StatusWaiting, time.Time{}
+	case sandbox.SuspendEvent:
+		// Back in the wait. A child that ended while the agent was paused left
+		// its delivery in pending_resume, which sent it the other way above.
+		return StatusWaiting, time.Time{}
 	case sandbox.SuspendSleep:
 		var p sandbox.SleepPayload
 		if err := json.Unmarshal(ag.Suspension.Payload, &p); err == nil && !p.Until.IsZero() {
@@ -284,8 +295,11 @@ func waitReason(to Status, ag Agent) string {
 	if to != StatusWaiting {
 		return ""
 	}
-	if ag.Suspension.Reason == sandbox.SuspendInput {
+	switch ag.Suspension.Reason {
+	case sandbox.SuspendInput:
 		return ReasonInput
+	case sandbox.SuspendEvent:
+		return ReasonAgents
 	}
 	return ReasonApproval
 }
@@ -308,6 +322,11 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 		return nil
 	}
 	if err := e.move(ctx, tx, ag, change{To: StatusKilled, BumpEpoch: true, Suspension: ag.Suspension}); err != nil {
+		return err
+	}
+	// The agent's own children go with it, and its parent hears it ended: the
+	// agent() that waits for it throws, where a script can catch it.
+	if err := e.onEnded(ctx, tx, ag.ID, hard); err != nil {
 		return err
 	}
 	// Nobody can answer what was waiting for the agent any more; a record
@@ -373,21 +392,8 @@ func (e *Engine) KillTenant(ctx context.Context, tenantID string, hard bool) (in
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			ag, err := lockAgent(ctx, tx, tenantID, id)
-			if err != nil {
-				return err
-			}
-			if err := e.killTx(ctx, tx, ag, hard); err != nil {
-				// Another writer finished it between the list and the lock.
-				if errors.Is(err, ErrState) {
-					continue
-				}
-				return err
-			}
-			n++
-		}
-		return nil
+		n, err = e.bulkKill(ctx, tx, ids, hard)
+		return err
 	})
 	return n, err
 }

@@ -70,6 +70,12 @@ type loopEnv struct {
 	// to see the arguments of calls the policy refuses or holds for approval,
 	// which never reach the observer.
 	wrapPolicy func(sandbox.Policy) sandbox.Policy
+	// children counts the agents a workflow run has started; nil in a
+	// simulation, which starts none.
+	children func(ctx context.Context, parentID string, seq int64) (int, error)
+	// childOpen refuses an agent version that may no longer be started; nil
+	// in a simulation.
+	childOpen func(ctx context.Context, name string, version int) error
 	// entropy is where script seeds come from; nil is crypto/rand. One reader
 	// per loop and never shared: the loop reads it without a lock.
 	entropy io.Reader
@@ -97,19 +103,23 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 	}
 	// The workflow builtins stage into the same buffer, so their records wait
 	// with it too.
-	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok || wfBuiltins[name] })
+	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok || wfStaged[name] })
 	env := loopEnv{
 		client:   e.llmFor(ag, def),
 		sessions: phase,
 		steps:    phase,
 		// Shared with the next phase through the database: a script that
 		// waited is re-run by a different phase, often a different process.
-		calls:   phase.Calls(),
-		grants:  e.store.Grants(),
-		history: e.store,
-		written: phase.Written,
-		rules:   e.tenantRules(ag),
-		stage:   stage,
+		calls:    phase.Calls(),
+		grants:   e.store.Grants(),
+		history:  e.store,
+		written:  phase.Written,
+		rules:    e.tenantRules(ag),
+		stage:    stage,
+		children: e.countChildren,
+		childOpen: func(ctx context.Context, name string, version int) error {
+			return e.agentVersionOpen(ctx, ag.TenantID, name, version)
+		},
 		wrapBuilder: func(b agentloop.SandboxBuilder) agentloop.SandboxBuilder {
 			return warnBuilder{SandboxBuilder: b, e: e}
 		},
@@ -125,6 +135,9 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	// replace one by name. The packs that need an engine (waiting) are not
 	// optional: an agent that cannot suspend would block a worker on sleep()
 	// and on every approval.
+	// Declared first: a workflow's spawn reads it when the script runs, long
+	// after the sandbox filled it.
+	specs := newSpecIndex()
 	caps := map[string]agentloop.Capability{}
 	for _, c := range agentloop.DefaultCapabilities(client, def.Model) {
 		caps[c.Name] = c
@@ -143,7 +156,11 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		// A workflow does not judge; see workflowPolicy. Not building the
 		// pack is the first line, the policy the second.
 		delete(caps, "ai")
-		caps["workflow"] = workflowCapability(env.stage)
+		maxChildren := defaultMaxChildren
+		if n := def.Limits.MaxChildren; n > 0 && n < maxChildren {
+			maxChildren = n
+		}
+		caps["workflow"] = workflowCapability(env.stage, wfEnv{agents: def.Agents, maxChildren: maxChildren, children: env.children, open: env.childOpen, sources: specs.taintSources})
 	}
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,
@@ -179,7 +196,6 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	if n := def.Limits.MaxResultBytes; n > 0 && n < maxBytes {
 		maxBytes = n
 	}
-	specs := newSpecIndex()
 	builder := &phaseBuilder{
 		inner: &agentloop.DefaultSandboxBuilder{
 			Capabilities:        list,

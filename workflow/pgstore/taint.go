@@ -47,10 +47,12 @@ func (s *Store) CallResults(ctx context.Context, session string, names []string,
 
 // HumanTexts returns what a person wrote into a session: its user messages and
 // the answers that ended a wait (ask(), an approver's reason). The taint
-// check trusts an address only if one of these has it.
+// check trusts an address only if one of these has it. Oldest first: a
+// session's first step is its first user message, which the check must be able
+// to tell from the rest (see taintVerdict).
 func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT content FROM steps WHERE session_id = $1 AND step_type IN ('user', 'resume')`, session)
+		`SELECT content FROM steps WHERE session_id = $1 AND step_type IN ('user', 'resume') ORDER BY seq`, session)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: human texts of %s: %w", session, err)
 	}
