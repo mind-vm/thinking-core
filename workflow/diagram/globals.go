@@ -14,6 +14,9 @@ var nonPackGlobals = func() map[string]bool {
 		"input", "wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "sleep", "ms",
 		// The sandbox's own, not behind the gate.
 		"state", "log", "print", "console", "text", "assert", "answer", "parseUrl", "done", "exit",
+		// goja's error type for Go errors, bound by the runtime. The drift test
+		// (globals_test.go) holds this list to the sandbox.
+		"GoError",
 		// ECMAScript.
 		"Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "Date", "RegExp",
 		"JSON", "Promise", "Map", "Set", "WeakMap", "WeakSet", "Proxy", "Reflect", "Intl",
