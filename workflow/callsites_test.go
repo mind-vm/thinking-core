@@ -56,7 +56,6 @@ func posGraph(t *testing.T, code string) *diagram.Graph {
 	t.Helper()
 	g, err := diagram.Generate(code, diagram.Options{
 		Effects: map[string]bool{"mailEffect": true},
-		Packs:   map[string]bool{"crm.lookup": true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +86,7 @@ func TestCallPositions_ShortWorkflowAndNonASCII(t *testing.T) {
 	g := posGraph(t, code)
 	want := map[string][3]any{
 		"wf.stage":   {1, 6, "prüfung/stage:prüfung"},
-		"crm.lookup": {2, 37, "prüfung/code:1"},
+		"crm.lookup": {2, 37, "prüfung/code:crm.lookup"},
 		"mailEffect": {3, 11, "prüfung/effect:mailEffect"},
 	}
 	for _, c := range calls {
