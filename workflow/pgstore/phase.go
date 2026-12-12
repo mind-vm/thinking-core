@@ -23,9 +23,12 @@ import (
 // kill) and be retried without a core change: the loop believes it wrote its
 // error step, and the engine decides it did not.
 //
-// What Phase does not buffer is a call-cache Put. The record says a side
-// effect happened, and it has to survive a rollback, or the retried phase
-// would send the mail again.
+// A call-cache Put is not buffered by default. The record says a side effect
+// happened, and it has to survive a rollback, or the retried phase would send
+// the mail again. DeferPuts is the exception for a record that says the
+// opposite: that an effect is only promised, as an outbox intent is until the
+// phase commits. That record must not outlive an effect that never happened,
+// or the retry is answered from the cache and the promise is lost.
 type Phase struct {
 	s *Store
 
@@ -35,6 +38,10 @@ type Phase struct {
 	final   map[string]agentloop.FinalizeSummary
 	forgets []forget
 	kept    map[forget]map[int]bool // indexes Put after a buffered Forget
+
+	deferPut func(name string) bool
+	puts     []sandbox.CallKey // deferred Puts in arrival order, for Flush
+	putRecs  map[sandbox.CallKey]sandbox.CallRecord
 }
 
 var (
@@ -47,9 +54,18 @@ type forget struct {
 	seq     int64
 }
 
+// DeferPuts holds back every call-cache Put whose function name match accepts
+// until Flush, which writes them in the caller's transaction. Others still
+// commit at once. Call it before the script runs.
+func (p *Phase) DeferPuts(match func(name string) bool) {
+	p.mu.Lock()
+	p.deferPut = match
+	p.mu.Unlock()
+}
+
 // BeginPhase starts a buffered view of the store.
 func (s *Store) BeginPhase() *Phase {
-	return &Phase{s: s, data: map[string]json.RawMessage{}, final: map[string]agentloop.FinalizeSummary{}, kept: map[forget]map[int]bool{}}
+	return &Phase{s: s, data: map[string]json.RawMessage{}, final: map[string]agentloop.FinalizeSummary{}, kept: map[forget]map[int]bool{}, putRecs: map[sandbox.CallKey]sandbox.CallRecord{}}
 }
 
 // Append implements agentloop.StepStore. The Seq is taken from the shared
@@ -195,6 +211,13 @@ func (p *Phase) Flush(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
+	// Puts before forgets: a record put before a Forget is then forgotten, one
+	// put after it is in kept and survives, as when both ran at once.
+	for _, k := range p.puts {
+		if err := putCall(ctx, tx, k, p.putRecs[k]); err != nil {
+			return err
+		}
+	}
 	for _, f := range p.forgets {
 		var keep []int32
 		for idx := range p.kept[f] {
@@ -220,23 +243,49 @@ func (c phaseCalls) Get(ctx context.Context, k sandbox.CallKey) (sandbox.CallRec
 	f := forget{k.Session, k.Seq}
 	c.p.mu.Lock()
 	hidden := c.p.hasForget(f) && !c.p.kept[f][k.Index]
-	c.p.mu.Unlock()
 	if hidden {
+		c.p.mu.Unlock()
 		return sandbox.CallRecord{}, false, nil
 	}
+	if r, ok := c.p.putRecs[k]; ok {
+		c.p.mu.Unlock()
+		return r, true, nil
+	}
+	c.p.mu.Unlock()
 	return getCall(ctx, c.p.s.pool, k)
 }
 
-// Put implements sandbox.CallCache. It is NOT deferred: the record says a side
-// effect happened, and a rolled-back phase did not undo the effect. Held back,
-// the retried phase would find no record and run a Write or Irreversible call
-// a second time.
+// Put implements sandbox.CallCache. Unless DeferPuts claimed the name it is
+// NOT deferred: the record says a side effect happened, and a rolled-back
+// phase did not undo the effect. Held back, the retried phase would find no
+// record and run a Write or Irreversible call a second time.
 func (c phaseCalls) Put(ctx context.Context, k sandbox.CallKey, r sandbox.CallRecord) error {
-	if err := putCall(ctx, c.p.s.pool, k, r); err != nil {
-		return err
+	c.p.mu.Lock()
+	deferred := c.p.deferPut != nil && c.p.deferPut(r.Name)
+	c.p.mu.Unlock()
+	if !deferred {
+		if err := putCall(ctx, c.p.s.pool, k, r); err != nil {
+			return err
+		}
 	}
 	f := forget{k.Session, k.Seq}
 	c.p.mu.Lock()
+	if deferred {
+		if _, ok := c.p.putRecs[k]; !ok {
+			c.p.puts = append(c.p.puts, k)
+		}
+		c.p.putRecs[k] = r
+	} else if _, ok := c.p.putRecs[k]; ok {
+		// The autocommitted record supersedes a held one for the same key;
+		// Flush must not write the older one over it.
+		delete(c.p.putRecs, k)
+		for i, pk := range c.p.puts {
+			if pk == k {
+				c.p.puts = append(c.p.puts[:i], c.p.puts[i+1:]...)
+				break
+			}
+		}
+	}
 	if c.p.hasForget(f) {
 		if c.p.kept[f] == nil {
 			c.p.kept[f] = map[int]bool{}
