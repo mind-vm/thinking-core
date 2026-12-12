@@ -45,7 +45,8 @@ type Simulation struct {
 	// effects would have to be given a fake world per call.
 	State *SimState
 	// Real says which calls may run their real handler when nothing simulated
-	// them. Nil means Compute only. It can only widen to Read: a Write,
+	// them. Nil means Compute functions that declare neither Simulate nor
+	// NoSimulation. It can only widen to Read: a Write,
 	// External or Irreversible handler is never run in a simulation, whatever
 	// Real says, so a mistaken predicate costs a gap instead of a mail.
 	Real func(FuncSpec) bool
@@ -58,8 +59,12 @@ func (sim *Simulation) realAllowed(sp *FuncSpec) bool {
 	if sp.Class != Compute && sp.Class != Read {
 		return false
 	}
+	// A Compute function that states Simulate or NoSimulation is saying its
+	// real run reaches past the sandbox (ai spends money and sends data out),
+	// so the default does not free it; Real must name it.
+	declared := sp.Simulate != nil || sp.NoSimulation != ""
 	if sim.Real == nil {
-		return sp.Class == Compute
+		return sp.Class == Compute && !declared
 	}
 	return sim.Real(*sp)
 }

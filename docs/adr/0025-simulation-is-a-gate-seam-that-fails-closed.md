@@ -32,7 +32,13 @@ one function, or one class, sends a real mail.
   approval and the replay cache all run before it, unchanged.
 - **The real handler can run for Compute, and for Read when `Real` says so;
   never for Write, External or Irreversible.** `Real` is a predicate a host
-  supplies, and a mistaken one costs a gap, not a mail. Nil means Compute only.
+  supplies, and a mistaken one costs a gap, not a mail. Nil means Compute
+  functions that state neither `Simulate` nor `NoSimulation`. A Compute
+  function that states one is saying its real run reaches past the sandbox:
+  `ai` spends money and sends data out, so it declares `NoSimulation` and runs
+  for real only when `Real` names it (a model-probe mode may). `ask` and
+  `sleep` stay real by design: in a suspending host they suspend, the
+  simulation driver answers the suspension, and they reach no world themselves.
 - **The cut-off is at the root, not only in the order.** `SetGate` with a
   Simulation replaces the handler of every function `Real` rejects with a stub
   that refuses, including functions bound later through `Sandbox.Func`. A bug
@@ -48,7 +54,10 @@ one function, or one class, sends a real mail.
 - **The replay cache stays in front.** A simulated result is cached like a
   real one, so a script re-run after an approval is answered from the cache:
   a scenario's counters do not advance twice and a `Simulate` mutates the
-  `SimState` once.
+  `SimState` once. The exception is the cache's own: a Sensitive Read,
+  External or Compute call is never cached, so a re-run asks the scenario and
+  `Simulate` again, and a Sensitive Write replays as nothing. A `Simulate` of
+  a Sensitive function must be idempotent.
 - **Packs state a position.** Every non-Compute function has `Simulate` (it
   owns its semantics: a virtual file system, a mail record) or `NoSimulation`
   with a reason (the answer is the world's own data, which a scenario must
@@ -62,7 +71,8 @@ one function, or one class, sends a real mail.
   refused before the handler stage) only when a Simulation is set; production
   events keep their exact key set.
 - **`agentloop.Config.Entropy`** is the reader a script's seed is drawn from
-  (nil: `crypto/rand`), so N simulated runs see the same `Math.random`.
+  (nil: `crypto/rand`), so N simulated runs see the same `Math.random`. It is
+  read without a lock: one seeded reader per run, never shared.
 - **No prompt changes.** A simulated run's system prompt equals the
   production one; `prompt_golden_test.go` stays byte-identical.
 
