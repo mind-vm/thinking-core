@@ -74,6 +74,10 @@ declare function aiJSON(prompt: string, schema?: unknown): any;`,
 				Name:    "ai",
 				Aliases: []string{"_ai_text"}, // behind require('ai')
 				Class:   Compute,
+				// Compute, yet a real run spends money and sends the prompt
+				// out. Declaring NoSimulation keeps the default Real from
+				// running it in a simulation (see realAllowed).
+				NoSimulation: "a model call spends money and sends data out; the scenario answers ai",
 				Validate: func(c Call) error {
 					if c.String(0) == "" {
 						return fmt.Errorf("ai: prompt is required")
@@ -92,6 +96,8 @@ declare function aiJSON(prompt: string, schema?: unknown): any;`,
 				Name:    "aiJSON",
 				Aliases: []string{"_ai_json"},
 				Class:   Compute,
+				// As ai: Compute by class, outside the sandbox by effect.
+				NoSimulation: "a model call spends money and sends data out; the scenario answers aiJSON",
 				Validate: func(c Call) error {
 					if c.String(0) == "" {
 						return fmt.Errorf("aiJSON: prompt is required")

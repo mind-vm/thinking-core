@@ -44,6 +44,20 @@ knows: its arguments (`Validate`, before anyone is asked, so nobody approves a
 call that was going to fail), where a call is headed (`Targets`), and what one
 yes covers (`GrantName`, `GrantKey`) — see `ext.WorkspacePack` for the shape.
 
+A simulated run (ADR-0025) answers only the handler stage; `Validate`, the
+policy and the approval stay real. So every non-Compute function states exactly
+one of `Simulate` or `NoSimulation` with a concrete reason (`SimulationGaps`
+checks it; run it over your own packs). A `Simulate` never reaches the world:
+no host file, network, clock or process, only the `SimState` it is given. A
+`Validate` that reads the world (a file, a command on the PATH) reads
+`c.Simulated()` instead when that is non-nil. A simulated result is cached like
+a real one, so a `Simulate`'s mutation happens once per call; but a Sensitive
+non-Write call is not cached, so its `Simulate` must be idempotent. A Compute
+function that reaches outside the sandbox (`ai` spends money and sends data
+out) declares `NoSimulation` too: Compute runs real in a simulation by default,
+and the declaration is what takes it off that default. A function that reads
+through a driver (`browser.ask`) is `Read`, not Compute, for the same reason.
+
 A policy's `Approve` reason is for the model: it is the error the script gets
 when nobody can be asked.
 
