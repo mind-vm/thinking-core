@@ -73,6 +73,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
 	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
 	mux.HandleFunc("PUT /v1/definitions/{id}", s.admin(s.putDefinition))
+	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
+	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
+	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))
 	return s.auth(mux)
 }
 

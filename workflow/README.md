@@ -133,6 +133,9 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
 | `GET /v1/approvals?status=` | the tenant's approvals |
 | `POST /v1/approvals/{id}` | `{approve, reason?}`; `409` if already decided or the agent is not waiting for it |
+| `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
+| `GET /v1/webhooks` | admin: `{webhooks: [{id, url, events, created_at}]}`, never the secret |
+| `DELETE /v1/webhooks/{id}` | admin: stops it and drops what it had not delivered; `204` |
 | `GET /healthz` | no token |
 
 **Stream.** Frames are `id: <events.id>`, `event: <type>`, `data: <agentrun.Event JSON>`,
@@ -145,6 +148,21 @@ table, then live events follow, woken by Postgres `LISTEN` on one connection
 per process. A `: heartbeat` comment goes out every 15 s, and each one also
 re-reads the table, so a lost notification costs latency, not an event. The
 stream stays open after the agent finishes; close it from the client.
+
+**Webhooks.** A subscription (`events` from `approval`, `approval_decided`,
+`input`, `status`, `effect_failed`; all when omitted) gets a `POST` per event:
+`{id, type, tenant_id, agent_id, seq, created_at, payload}`, with
+`Webhook-Id` (one per subscriber and event, the same on every retry: dedupe on
+it) and `Webhook-Signature: t=<unix>,v1=<hex>`, where `v1` is HMAC-SHA256 of
+`<t>.<body>` keyed with the secret. Reject a `t` that is far from your clock.
+Any 2xx counts as delivered; anything else is retried after 2 s, 4 s, 8 s ...
+(at most an hour) and given up on after 12 attempts. Delivery is at least
+once, and the rows are written with the event, so an approval that opened is
+always announced. The payload goes through the engine's `Redactor`. The
+default client requires `https`, refuses to connect to loopback, private,
+link-local, CGNAT, multicast and unspecified addresses (checked on the address
+actually dialled, so DNS cannot sidestep it) and follows no redirects; embed
+the engine with `Options.WebhookClient` to change that.
 
 ## Tests
 
