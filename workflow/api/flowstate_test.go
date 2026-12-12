@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -179,5 +180,86 @@ func TestFlowStateOfTheLeadExample(t *testing.T) {
 	e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "klassifizieren", "message": "hi"}, &agent)
 	if _, code := flowState(t, e, tok, agent.ID); code != http.StatusNotFound {
 		t.Errorf("an agent instance = %d, want 404", code)
+	}
+}
+
+// pollState reads the state until ok holds: the picture follows commits that
+// other goroutines make.
+func pollState(t *testing.T, e *env, id string, ok func(flowstate.State) bool) flowstate.State {
+	t.Helper()
+	var st flowstate.State
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		st, _ = flowState(t, e, e.tokenA, id)
+		if ok(st) {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the state never became what the test expects: %+v", st.Nodes)
+		}
+	}
+}
+
+// Review finding 1: the first phase of a run writes agent_started before the
+// steps that name the run, and the feed must still show those children as
+// running, not drop them with the cut at the run's first step.
+func TestFlowStateKeepsWhatTheFirstPhaseWroteBeforeItsSteps(t *testing.T) {
+	e := newEnv(t, true, 0)
+	tok := e.tokenA
+	e.define(tok, "a")
+	e.define(tok, "b")
+	if c := e.call(tok, "PUT", "/v1/definitions/pair", map[string]any{"kind": "workflow", "agents": []string{"a", "b"},
+		"code": `const rs = all([() => agent("a", "x"), () => agent("b", "y")]);
+return { n: rs.length };`}, nil); c != http.StatusCreated {
+		t.Fatalf("PUT = %d", c)
+	}
+	var a struct{ ID string }
+	e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "pair", "input": map[string]any{}}, &a)
+	st := pollState(t, e, a.ID, func(s flowstate.State) bool {
+		return s.Nodes["/agent:a"].Status == flowstate.StatusRunning && s.Nodes["/agent:b"].Status == flowstate.StatusRunning
+	})
+	if st.Nodes["/join:1"].Status != flowstate.StatusRunning {
+		t.Errorf("join = %+v", st.Nodes["/join:1"])
+	}
+	if got := st.Edges["/fork:1#out->/agent:b"]; got != flowstate.EdgeActive {
+		t.Errorf("edge into the second arm = %q, want active", got)
+	}
+	// Every event of the run carries it, the ones written first included.
+	var unstamped int
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM events WHERE agent_id = $1 AND type IN ('agent_started', 'call') AND run_id IS NULL`, a.ID).Scan(&unstamped); err != nil {
+		t.Fatal(err)
+	}
+	if unstamped != 0 {
+		t.Errorf("%d events of the run carry no run_id", unstamped)
+	}
+}
+
+// continueAsNew starts a new run of the same instance: the picture is the
+// new run's, and what the first run did is not on it.
+func TestFlowStateShowsOnlyTheCurrentRunAfterContinueAsNew(t *testing.T) {
+	e := newEnv(t, true, 0)
+	tok := e.tokenA
+	var put map[string]any
+	if c := e.call(tok, "PUT", "/v1/definitions/again", map[string]any{"kind": "workflow",
+		"code": `stage("start");
+if (when("erster Lauf", input.n < 1)) {
+  return continueAsNew({ n: 1 });
+}
+stage("second");
+const ok = approve("finance", {});
+return { ok: ok };`}, &put); c != http.StatusCreated {
+		t.Fatalf("PUT = %d %v", c, put)
+	}
+	var a struct{ ID string }
+	e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "again", "input": map[string]any{"n": 0}}, &a)
+	st := pollState(t, e, a.ID, func(s flowstate.State) bool {
+		return s.Nodes["second/approval:finance"].Status == flowstate.StatusRunning
+	})
+	// The first run ended at the continueAsNew; the second never got there.
+	if got := st.Nodes["start/end:1"].Status; got == flowstate.StatusDone {
+		t.Errorf("the end of the first run = %q, want it not done in this run", got)
+	}
+	if got := st.Nodes["second/stage:second"].Status; got != flowstate.StatusDone {
+		t.Errorf("a stage of this run = %q, want done", got)
 	}
 }

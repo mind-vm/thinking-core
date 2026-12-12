@@ -61,6 +61,7 @@ func replay(g *diagram.Graph, visits []Visit, ended bool) State {
 		r.finish(visits)
 	}
 	r.skip(ended)
+	r.forkArms()
 	for i, id := range r.entries {
 		if r.node[id].Status == StatusRunning {
 			for _, e := range r.in[i] {
@@ -371,4 +372,25 @@ func (r *runner) state() State {
 		st.Edges[id] = s
 	}
 	return st
+}
+
+// forkArms marks the edge from a fork to every arm that ran. A route is found
+// from one source to one target, so the arms after the first are reached from
+// the fork without a route of their own passing over their edge.
+func (r *runner) forkArms() {
+	for _, e := range r.ix.g.Edges {
+		if r.ix.node[e.Source].Type != diagram.KindFork || r.node[e.Source].Status == "" {
+			continue
+		}
+		switch r.node[e.Target].Status {
+		case "", StatusSkipped:
+			continue
+		}
+		if r.edge[e.ID] == "" {
+			r.edge[e.ID] = EdgeDone
+			if r.node[e.Target].Status == StatusRunning {
+				r.edge[e.ID] = EdgeActive
+			}
+		}
+	}
 }

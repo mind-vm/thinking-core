@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mind-vm/thinking-core/workflow/flowstate"
 )
 
@@ -39,7 +41,7 @@ func (e *Engine) FlowState(ctx context.Context, tenantID, id string) (flowstate.
 	if err != nil {
 		return flowstate.State{}, err
 	}
-	events, err := e.flowEvents(ctx, tenantID, ag.ID)
+	events, err := e.flowEvents(ctx, tenantID, ag.ID, ag.RunID)
 	if err != nil {
 		return flowstate.State{}, err
 	}
@@ -49,28 +51,32 @@ func (e *Engine) FlowState(ctx context.Context, tenantID, id string) (flowstate.
 }
 
 // flowEvents reads the events of the instance's current run, oldest first.
-func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID string) ([]flowstate.Event, error) {
-	// Where the current run starts: the first event that carries its run_id.
-	// Events with no run (an approval, an effect) sit after it in the feed.
-	var from *int64
-	err := e.pool.QueryRow(ctx, `
-		SELECT min(id) FROM events WHERE tenant_id = $1 AND agent_id = $2
-		   AND payload->>'run_id' = (SELECT payload->>'run_id' FROM events
-		        WHERE tenant_id = $1 AND agent_id = $2 AND payload->>'run_id' IS NOT NULL ORDER BY id DESC LIMIT 1)`,
-		tenantID, agentID).Scan(&from)
-	if err != nil {
-		return nil, fmt.Errorf("workflow: find the current run: %w", err)
+//
+// Events are stamped with their run when written (events.run_id), so the run
+// is an index lookup. An instance whose current run has no stamped event (all
+// of its feed was written before the column existed) falls back to the
+// payload's run_id: the run starts at the first event that carries it. That
+// can lose the effects and children a run's first phase wrote before its
+// steps, which is the gap the column closes; it is accepted for instances that
+// predate it.
+func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID, runID string) ([]flowstate.Event, error) {
+	var stamped bool
+	if runID != "" {
+		if err := e.pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM events WHERE agent_id = $1 AND run_id = $2)`, agentID, runID).Scan(&stamped); err != nil {
+			return nil, fmt.Errorf("workflow: find the current run: %w", err)
+		}
 	}
-	if from == nil {
-		return nil, nil
+	var rows pgx.Rows
+	var err error
+	if stamped {
+		rows, err = e.pool.Query(ctx, `
+			SELECT seq, type, payload::text, created_at FROM events
+			 WHERE tenant_id = $1 AND agent_id = $2 AND run_id = $3 AND type = ANY($4)
+			 ORDER BY id`, tenantID, agentID, runID, flowEventTypes)
+	} else {
+		rows, err = e.legacyFlowRows(ctx, tenantID, agentID)
 	}
-	rows, err := e.pool.Query(ctx, `
-		SELECT seq, type,
-		       CASE WHEN type = ANY($4) THEN payload::text ELSE json_build_object('run_id', payload->>'run_id')::text END,
-		       created_at FROM events
-		 WHERE tenant_id = $1 AND agent_id = $2 AND id >= $3
-		   AND (type = ANY($4) OR payload->>'run_id' IS NOT NULL)
-		 ORDER BY id`, tenantID, agentID, *from, flowEventTypes)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: read events for the state: %w", err)
 	}
@@ -97,14 +103,19 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID string) ([]fl
 			ApprovalID string   `json:"approval_id"`
 			Status     string   `json:"status"`
 			Stage      string   `json:"stage"`
+			Cause      string   `json:"cause"`
 		}
 		// Content of a step is not needed and may be large; a payload that
 		// does not decode is left out rather than failing the picture.
 		if err := json.Unmarshal([]byte(raw), &p); err != nil && typ == "call" {
 			continue
 		}
+		if stamped {
+			// Every row is the current run's; the fold's own cut is then a no-op.
+			p.RunID = runID
+		}
 		ev.Type, ev.RunID, ev.Name, ev.Verdict, ev.Error = typ, p.RunID, p.Name, p.Verdict, p.Error
-		ev.Sites, ev.Role, ev.ApprovalID, ev.Status, ev.Stage = p.Sites, p.Role, p.ApprovalID, p.Status, p.Stage
+		ev.Sites, ev.Role, ev.ApprovalID, ev.Status, ev.Stage, ev.Cause = p.Sites, p.Role, p.ApprovalID, p.Status, p.Stage, p.Cause
 		if len(ev.Sites) == 0 && p.Line > 0 {
 			ev.Sites = [][2]int{{p.Line, p.Col}}
 		}
@@ -120,4 +131,28 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID string) ([]fl
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// legacyFlowRows is the read for an instance with no stamped events.
+func (e *Engine) legacyFlowRows(ctx context.Context, tenantID, agentID string) (pgx.Rows, error) {
+	var from *int64
+	err := e.pool.QueryRow(ctx, `
+		SELECT min(id) FROM events WHERE tenant_id = $1 AND agent_id = $2
+		   AND payload->>'run_id' = (SELECT payload->>'run_id' FROM events
+		        WHERE tenant_id = $1 AND agent_id = $2 AND payload->>'run_id' IS NOT NULL ORDER BY id DESC LIMIT 1)`,
+		tenantID, agentID).Scan(&from)
+	if err != nil {
+		return nil, err
+	}
+	if from == nil {
+		from = new(int64)
+		*from = 1<<62 - 1
+	}
+	return e.pool.Query(ctx, `
+		SELECT seq, type,
+		       CASE WHEN type = ANY($4) THEN payload::text ELSE json_build_object('run_id', payload->>'run_id')::text END,
+		       created_at FROM events
+		 WHERE tenant_id = $1 AND agent_id = $2 AND id >= $3
+		   AND (type = ANY($4) OR payload->>'run_id' IS NOT NULL)
+		 ORDER BY id`, tenantID, agentID, *from, flowEventTypes)
 }

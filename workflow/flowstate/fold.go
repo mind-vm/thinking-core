@@ -1,6 +1,7 @@
 package flowstate
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ type Event struct {
 	ApprovalID string
 	Status     string // approval_decided, agent_finished
 	Stage      string // wait_timeout
+	// Cause is "cancelled" on an agent_finished when the engine ended the
+	// child itself (a race lost, a timeout) and not a person or a failure.
+	Cause string
 }
 
 // AgentView is the instance as the fold needs to see it: what it is doing
@@ -72,6 +76,7 @@ type call struct {
 	key     key
 	node    string
 	name    string
+	sites   string // where in the code, to tell a repeat of the call from the next pass
 	status  string
 	message string
 }
@@ -157,11 +162,19 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 				id = j
 			}
 		}
-		c := call{key: k, node: id, name: ev.Name}
+		c := call{key: k, node: id, name: ev.Name, sites: fmt.Sprint(ev.Sites)}
 		c.status, c.message = callStatus(ix, id, *ev, cur, started, finished)
+		// A call that failed stays failed whatever else the feed says about
+		// it: an approval granted and then a handler that threw is an error.
+		failed := c.status == StatusError
 		if ap, ok := approvals[k]; ok {
 			if d, done := decided[ap.ApprovalID]; done {
-				c.status, c.message = decision(d)
+				ds, dm := decision(d)
+				if !failed || ev.Error == "" && ds == StatusError {
+					// A refusal's own words are better than the verdict's;
+					// a grant never turns a failed call into a done one.
+					c.status, c.message = ds, dm
+				}
 			} else if ev.Verdict == verdictSuspended {
 				// A call account that already says granted or declined
 				// outranks an approval event with no decision after it:
@@ -169,7 +182,7 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 				c.status, c.message = StatusRunning, waitsForApproval(ix, id, ap)
 			}
 		}
-		if ef, ok := effects[k]; ok && c.status != StatusError {
+		if ef, ok := effects[k]; ok && !failed {
 			switch ef.Type {
 			case "effect_queued":
 				c.status, c.message = StatusQueued, ""
@@ -179,14 +192,20 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 				c.status, c.message = StatusError, clip(ef.Error)
 			}
 		}
-		if st, ok := started[k]; ok {
-			if fin, done := finished[k]; done {
-				if fin.Status != "completed" {
-					c.status, c.message = StatusError, childEnd(fin.Status)
-				}
-			} else if c.status != StatusError {
-				c.status, c.message = StatusRunning, "läuft: "+st.Name
+		// The end of a child is on the feed whether or not its start was read
+		// (the first phase writes the start before the run's steps).
+		if fin, done := finished[k]; done && !failed {
+			switch {
+			case fin.Status == "completed":
+			case fin.Cause == "cancelled":
+				// The engine stopped it because the wait no longer needed it:
+				// not a failure of the arm.
+				c.status, c.message = StatusSkipped, "abgebrochen"
+			default:
+				c.status, c.message = StatusError, childEnd(fin.Status)
 			}
+		} else if st, ok := started[k]; ok && !done && !failed {
+			c.status, c.message = StatusRunning, "läuft: "+st.Name
 		}
 		seq = append(seq, c)
 	}
@@ -199,13 +218,36 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 	case "completed":
 		ended = true
 	case "failed", "killed":
+		running := false
 		for i := range visits {
 			if visits[i].Status == StatusRunning {
+				running = true
 				visits[i].Status = StatusError
 				visits[i].Message = "gestoppt"
 				if cur.Status == "failed" && cur.Failure != "" {
 					visits[i].Message = clip(cur.Failure)
 				}
+			}
+		}
+		// A run can fail after its last call went well (the script threw on
+		// the result). The fold cannot tell which node the throw belongs to,
+		// so the failure is shown on the last node the run reached: it is
+		// where the run stopped, which is the part the reader needs.
+		if cur.Status == "failed" && !running && len(visits) > 0 && visits[len(visits)-1].Status != StatusError {
+			last := &visits[len(visits)-1]
+			last.Status = StatusError
+			last.Message = "gestoppt"
+			if cur.Failure != "" {
+				last.Message = clip(cur.Failure)
+			}
+		}
+	case "paused":
+		// The instance is not going on until someone resumes it; what looked
+		// like waiting or running is neither.
+		for i := range visits {
+			if visits[i].Status == StatusRunning {
+				visits[i].Status = StatusWarning
+				visits[i].Message = "pausiert"
 			}
 		}
 	}
@@ -322,20 +364,25 @@ func clip(s string) string {
 }
 
 // entries folds the calls of a run into the visits of nodes. Consecutive calls
-// at one node are one visit (an agent() is a spawn and a wait), unless a call
-// of the visit's first name comes again: that is the next pass through a loop.
+// at one node are one visit (an agent() is a spawn and a wait on one line). A
+// new pass starts when the same call, by name and by where in the code it was
+// made, comes again: that is the next turn of a loop. The same function called
+// from two places in one box is still one visit.
 func entries(calls []call) []Visit {
 	var out []Visit
-	var first string
 	var last string
+	seen := map[string]bool{}
 	for _, c := range calls {
-		if len(out) > 0 && c.node == last && c.name != first {
+		id := c.name + "@" + c.sites
+		if len(out) > 0 && c.node == last && !seen[id] {
 			v := &out[len(out)-1]
 			*v = combine(*v, Visit{Node: c.node, Status: c.status, Message: c.message})
+			seen[id] = true
 			continue
 		}
 		out = append(out, Visit{Node: c.node, Status: c.status, Message: c.message})
-		first, last = c.name, c.node
+		last = c.node
+		seen = map[string]bool{id: true}
 	}
 	return out
 }
@@ -344,7 +391,7 @@ func entries(calls []call) []Visit {
 // everything, because the node is not finished, then a failure, then a queued
 // effect.
 func combine(a, b Visit) Visit {
-	rank := map[string]int{StatusRunning: 4, StatusError: 3, StatusQueued: 2, StatusDone: 1}
+	rank := map[string]int{StatusRunning: 4, StatusError: 3, StatusQueued: 2, StatusDone: 1, StatusSkipped: 0}
 	if rank[b.Status] > rank[a.Status] {
 		return b
 	}
