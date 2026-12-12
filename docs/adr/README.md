@@ -140,6 +140,7 @@ it bears on.
 | [0021](0021-the-loop-as-a-state-machine.md) | The loop is a state machine; a phase is the unit that repeats | Exploring | Medium |
 | [0022](0022-one-gate-for-host-calls.md) | One gate for every host call — classes, a three-valued policy, structured grants | Exploring | Medium |
 | [0023](0023-suspend-as-the-one-way-to-wait.md) | Suspend is the one mechanism for waiting | Exploring | Medium |
+| [0024](0024-outbox-for-effects.md) | Outbox for effects: delivered iff the phase committed | Exploring | Medium |
 
 ## Lineage
 

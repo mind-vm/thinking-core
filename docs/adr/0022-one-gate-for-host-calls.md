@@ -3,7 +3,7 @@
 - **Status:** Exploring
 - **Confidence:** Medium — built, CLI-tested, no second host yet
 - **Decided:** 2026-12-11
-- **Last reviewed:** 2026-12-11
+- **Last reviewed:** 2026-12-12
 - **Consumers:** every pack (they bind through `Sandbox.Func`), the CLI and
   `serve` (who answers an approval), the future engine (tenant policy).
 
@@ -55,3 +55,13 @@ downstream pack author or store implementer.
 - 2026-12-11 — Written from #41. Revises parts of
   [ADR-0008](0008-sandbox-is-the-trust-boundary.md), which says so in its own
   Revisions.
+- 2026-12-12 — Two things the engine added behind the same gate (Phase 1.1).
+  **Grants are one-time there:** the engine wraps the grant store so a yes
+  covers the one call it was asked about (the approved call passes its own
+  re-runs through `Call.Resolved()`), except for grant names whose functions
+  are all External, such as a host approved for `fetch`, which `allowUrls` also
+  relies on (#62). **Taint:** `FuncSpec.Untrusted` (core v0.11.0, #59) marks
+  functions that return text a third party wrote, so a policy can ask a person
+  when an allowlisted Irreversible call's target appears in such a result
+  (#66). Both live in the engine's policy and grant wrapper; the core's gate is
+  unchanged. Related: [ADR-0024](0024-outbox-for-effects.md).
