@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/llm"
@@ -41,6 +42,11 @@ type Options struct {
 
 	// Redactor strips secrets from what the loop stores and emits.
 	Redactor *redact.Redactor
+
+	// TracerProvider receives one trace per run: a span per phase, per gated
+	// call, per commit and per delivery. Nil means no spans and nothing
+	// extra stored.
+	TracerProvider trace.TracerProvider
 
 	// MaxPhasesPerJob and PhaseWindow bound how long one job holds a worker:
 	// it runs phases back to back until either is reached, then hands the
@@ -116,12 +122,13 @@ type Options struct {
 // Engine runs agents: it owns the lifecycle in Postgres and the River worker
 // that advances them one phase at a time.
 type Engine struct {
-	opts  Options
-	pool  *pgxpool.Pool
-	store *pgstore.Store
-	river *river.Client[pgx.Tx]
-	runs  *runs
-	log   *slog.Logger
+	opts   Options
+	pool   *pgxpool.Pool
+	store  *pgstore.Store
+	river  *river.Client[pgx.Tx]
+	runs   *runs
+	log    *slog.Logger
+	tracer trace.Tracer
 
 	// hooks are test seams, set only by this package's tests.
 	hooks hooks
@@ -212,7 +219,7 @@ func New(opts Options) (*Engine, error) {
 		opts.Now = time.Now
 	}
 
-	e := &Engine{opts: opts, pool: opts.Pool, store: pgstore.New(opts.Pool), runs: newRuns(), log: opts.Logger}
+	e := &Engine{opts: opts, pool: opts.Pool, store: pgstore.New(opts.Pool), runs: newRuns(), log: opts.Logger, tracer: tracerFor(opts.TracerProvider)}
 
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &phaseWorker{e: e})

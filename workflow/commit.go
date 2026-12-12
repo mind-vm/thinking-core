@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
@@ -43,6 +45,10 @@ type commitSpec struct {
 	// Job is the River job to complete when Last; nil outside River (tests).
 	Job  *river.Job[PhaseArgs]
 	Last bool
+
+	// TraceID is the trace of the run this phase belongs to, empty when the
+	// engine has no TracerProvider.
+	TraceID string
 }
 
 // commitPhase is the one transaction that makes a phase count: the fence, the
@@ -50,6 +56,22 @@ type commitSpec struct {
 // job is done, its completion and the next job. They commit together or not
 // at all, which is what makes a crash cost one phase and nothing else.
 func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
+	ctx, span := e.tracer.Start(ctx, spanCommit, trace.WithAttributes(
+		attribute.String("workflow.agent_id", s.Agent.ID),
+		attribute.String("workflow.tenant_id", s.Agent.TenantID),
+		attribute.String("workflow.status", string(s.Verdict.Status)),
+	))
+	err := e.commitPhaseTx(ctx, s)
+	if !errors.Is(err, errFenced) {
+		e.failSpan(span, err)
+	} else {
+		span.SetAttributes(attribute.Bool("workflow.fenced", true))
+	}
+	span.End()
+	return err
+}
+
+func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -127,9 +149,9 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE agents SET status = $2, version = version + 1, run_id = $3, waiting_reason = $4, wake_at = $5,
-		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, updated_at = now()
+		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, trace_id = $9, updated_at = now()
 		 WHERE id = $1`,
-		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure); err != nil {
+		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure, traceForNext(s)); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)
 	}
 	// Consumed only with the user step it started: a dropped phase (a budget
@@ -242,4 +264,16 @@ func (e *Engine) redactedSuspension(s *sandbox.Suspension) *sandbox.Suspension {
 	c := *s
 	c.Payload = e.redactJSON(s.Payload)
 	return &c
+}
+
+// traceForNext is the trace id the agent keeps: the run's while it goes on,
+// none once it ended, so the next run is a trace of its own. It reads the
+// verdict as classified, before a waiting message turns a completed agent
+// back into a running one, because that message starts a new run.
+func traceForNext(s commitSpec) *string {
+	switch s.Verdict.Status {
+	case StatusCompleted, StatusFailed, StatusKilled:
+		return nil
+	}
+	return nullIfEmpty(s.TraceID)
 }

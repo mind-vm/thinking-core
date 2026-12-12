@@ -187,6 +187,19 @@ link-local, CGNAT, multicast and unspecified addresses (checked on the address
 actually dialled, so DNS cannot sidestep it) and follows no redirects; embed
 the engine with `Options.WebhookClient` to change that.
 
+**Tracing.** With `Options.TracerProvider` (the CLI sets one when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set, exporting OTLP/HTTP; the standard
+`OTEL_*` variables configure it) a run is one trace, however many jobs and
+processes its phases take: the id is kept in `agents.trace_id` until the run
+ends, and the next run starts a new one. Each phase is a `workflow.phase`
+span (`workflow.agent_id`, `workflow.tenant_id`, `workflow.phase` think/act,
+`workflow.outcome`) with the loop's own spans (`agentloop.llm_call`, ...),
+one `workflow.pack_call` per gated call (name, class, verdict, cached, ms) and
+a `workflow.commit` beneath it. Deliveries (`workflow.webhook_deliver`) are
+traces of their own. Errors and call targets pass through the `Redactor`;
+arguments and results are never attributes. Without a provider nothing is
+recorded or stored.
+
 ## Tests
 
 They need Postgres and skip without it:

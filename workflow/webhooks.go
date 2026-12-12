@@ -22,6 +22,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
@@ -283,7 +285,7 @@ func (d *dispatcher) runOnce(ctx context.Context) (int, error) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-lanes }()
-			d.finish(ctx, c, d.send(ctx, c))
+			d.finish(ctx, c, d.deliver(ctx, c))
 		}()
 	}
 	wg.Wait()
@@ -299,6 +301,22 @@ func sign(secret string, t int64, body []byte) string {
 	m.Write([]byte("."))
 	m.Write(body)
 	return fmt.Sprintf("t=%d,v1=%s", t, hex.EncodeToString(m.Sum(nil)))
+}
+
+// deliver is send inside its span. The span carries the delivery, never the
+// url (the tenant's) or the body; the error is redacted like every other.
+func (d *dispatcher) deliver(ctx context.Context, c claimed) error {
+	ctx, span := d.e.tracer.Start(ctx, spanWebhookDeliver, trace.WithAttributes(
+		attribute.String("workflow.tenant_id", c.ev.TenantID),
+		attribute.String("workflow.agent_id", c.ev.AgentID),
+		attribute.String("workflow.event_type", c.ev.Type),
+		attribute.Int64("workflow.delivery_id", c.deliveryID),
+		attribute.Int("workflow.attempt", c.attempts),
+	))
+	defer span.End()
+	err := d.send(ctx, c)
+	d.e.failSpan(span, err)
+	return err
 }
 
 func (d *dispatcher) send(ctx context.Context, c claimed) error {

@@ -114,11 +114,12 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 		Policy:         e.policyFor(ag, def, specs, phase),
 		// Shared with the next phase through the database: a script that
 		// waited is re-run by a different phase, often a different process.
-		CallCache:     phase.Calls(),
-		Model:         def.Model,
-		MaxIterations: def.Limits.MaxIterations,
-		RunTimeout:    e.phaseTimeout(def),
-		ScriptCheck:   scriptcheck.Check,
-		Redactor:      e.opts.Redactor,
+		CallCache:      phase.Calls(),
+		Model:          def.Model,
+		MaxIterations:  def.Limits.MaxIterations,
+		RunTimeout:     e.phaseTimeout(def),
+		ScriptCheck:    scriptcheck.Check,
+		Redactor:       e.opts.Redactor,
+		TracerProvider: e.opts.TracerProvider,
 	}), stage
 }
