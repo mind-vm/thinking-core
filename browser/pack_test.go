@@ -520,13 +520,26 @@ var denyBrowser = sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) san
 })
 
 // A page is third-party text: the functions that read it back into the
-// script are marked so a host can tell, and the ones that only act are not.
+// script, and the vision answers derived from it, are marked so a host can tell, and the ones that only act are not.
 func TestPack_PageReadsAreUntrusted(t *testing.T) {
-	s := newSandbox(t, &fakeDriver{}, nil)
+	// ask and askMarks only exist with a vision backend.
+	vision := func(context.Context, []byte, string) (string, error) { return "", nil }
+	s := newSandbox(t, &fakeDriver{}, vision)
+	seen := map[string]bool{}
 	for _, sp := range s.Specs() {
-		want := sp.Name == "browser.text" || sp.Name == "browser.value" || sp.Name == "browser.eval"
+		seen[sp.Name] = true
+		want := false
+		switch sp.Name {
+		case "browser.text", "browser.value", "browser.eval", "browser.ask", "browser.askMarks":
+			want = true
+		}
 		if sp.Untrusted != want {
 			t.Errorf("%s: Untrusted = %v, want %v", sp.Name, sp.Untrusted, want)
+		}
+	}
+	for _, n := range []string{"browser.ask", "browser.askMarks"} {
+		if !seen[n] {
+			t.Errorf("%s was not registered, so the check above proved nothing about it", n)
 		}
 	}
 }
