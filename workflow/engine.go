@@ -90,6 +90,21 @@ type Options struct {
 	// StartWorker is refused, which is what an API-only process wants.
 	Workers int
 
+	// Effects are functions whose real work is delivered after the phase that
+	// called them committed, and only if it did (see Effect). Each is
+	// enabled for a definition by naming it in Packs, like a capability.
+	Effects map[string]Effect
+
+	// EffectTimeout caps one delivery attempt. Default 30s.
+	EffectTimeout time.Duration
+
+	// EffectWorkers is how many deliveries this process runs at once. Default 4.
+	EffectWorkers int
+
+	// EffectBackoff is the wait before the attempt after the nth failed one;
+	// a test seam. Default 5s doubling to 10m.
+	EffectBackoff func(attempt int) time.Duration
+
 	// Logger receives the engine's and River's logs. Default slog.Default().
 	Logger *slog.Logger
 
@@ -110,6 +125,10 @@ type Engine struct {
 	// hooks are test seams, set only by this package's tests.
 	hooks hooks
 
+	// warned remembers the irreversible functions already reported as not
+	// being an Effect, so the log says it once.
+	warned sync.Map
+
 	mu         sync.Mutex
 	stopListen context.CancelFunc
 	listenDone chan struct{}
@@ -128,6 +147,9 @@ type hooks struct {
 	snooze func() time.Duration
 	// webhookTick replaces the dispatcher's five-second poll.
 	webhookTick time.Duration
+	// afterFlush runs inside the commit transaction once the phase's steps
+	// and effects are written; an error rolls the commit back.
+	afterFlush func() error
 }
 
 // New builds an Engine. It does not start working: call StartWorker.
@@ -167,6 +189,15 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("workflow: JobTimeout (%s) must exceed PhaseWindow + PhaseTimeout (%s), or River cancels jobs that are within their limits",
 			opts.JobTimeout, opts.PhaseWindow+opts.PhaseTimeout)
 	}
+	if opts.EffectTimeout <= 0 {
+		opts.EffectTimeout = 30 * time.Second
+	}
+	if opts.EffectWorkers <= 0 {
+		opts.EffectWorkers = 4
+	}
+	if err := validateEffects(opts.Effects, opts.Capabilities); err != nil {
+		return nil, err
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -180,6 +211,7 @@ func New(opts Options) (*Engine, error) {
 	river.AddWorker(workers, &phaseWorker{e: e})
 	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
 	river.AddWorker(workers, &sweepWorker{e: e})
+	river.AddWorker(workers, &outboxWorker{e: e})
 	cfg := &river.Config{
 		Workers:              workers,
 		JobTimeout:           opts.JobTimeout,
@@ -187,7 +219,10 @@ func New(opts Options) (*Engine, error) {
 		Logger:               opts.Logger,
 	}
 	if opts.Workers > 0 {
-		cfg.Queues = map[string]river.QueueConfig{QueueAgents: {MaxWorkers: opts.Workers}}
+		cfg.Queues = map[string]river.QueueConfig{
+			QueueAgents:  {MaxWorkers: opts.Workers},
+			QueueEffects: {MaxWorkers: opts.EffectWorkers},
+		}
 		// Only a client that works jobs has a leader to run the timer, and
 		// running on start makes a restarted fleet look at once.
 		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(

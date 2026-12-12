@@ -99,6 +99,29 @@ and exits with status 3 at 90%, so the death is its own and the restart policy
 (`deploy/compose.yaml` runs the worker as its own service with `mem_limit: 1g`)
 brings it back.
 
+## Effects
+
+A script runs before its phase commits, so an ordinary handler that sends mail
+can run twice: a worker that dies between the send and the commit, or a job
+River hands to a second worker, repeats it. Register such a function as an
+`Options.Effects` entry instead and it is delivered after the commit, by its
+own River job, and only if the phase committed:
+
+```go
+Effects: map[string]workflow.Effect{"notify": {
+    Class:   sandbox.Irreversible,
+    Prompt:  "declare function notify(to: string): void;",
+    Deliver: func(ctx context.Context, d workflow.Delivery) error { /* send; dedupe on d.Key */ },
+}}
+```
+
+The script gets a receipt `{id, status: "queued"}`, never the outcome. The
+gate (validate, policy, approval) applies as for any call. Delivery is
+at-least-once with a fixed `Key` (`agent:seq:index`), retried with backoff up
+to `MaxAttempts`; `workflow.Permanent(err)` fails it at once. A hard kill
+cancels what is still pending, a soft kill lets it go. An irreversible
+function that is not an Effect is logged once as such.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or

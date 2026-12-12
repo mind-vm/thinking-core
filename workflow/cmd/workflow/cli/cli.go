@@ -34,6 +34,11 @@ type Options struct {
 	// binary: anything that reaches the host is something an embedder opts
 	// into, not something a database row can switch on.
 	Capabilities map[string]agentloop.Capability
+
+	// Effects are functions delivered after the phase that called them
+	// committed (workflow.Effect). A definition names them in packs, like a
+	// capability.
+	Effects map[string]workflow.Effect
 }
 
 // EnvDatabaseURL names the Postgres connection string every command reads.
@@ -280,7 +285,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 	}
 
-	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities,
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects,
 		PhaseTimeout: *phaseTimeout, PhaseWindow: *phaseWindow, JobTimeout: *jobTimeout, RescueStuckJobsAfter: *rescueAfter}
 	if work {
 		client, err := llm.NewOpenAI(llm.ConfigFromEnv())

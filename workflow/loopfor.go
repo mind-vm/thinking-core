@@ -32,7 +32,7 @@ func (e *Engine) phaseTimeout(def Definition) time.Duration {
 // loopFor builds the loop for one phase of one agent. It is built per phase,
 // not per engine: every phase has its own buffered stores, and the model
 // client, the policy and the capabilities depend on the agent and its tenant.
-func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentloop.Loop {
+func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentloop.Loop, *effectStage) {
 	client := e.llmFor(ag, def)
 
 	// The core's defaults first, then the host's, so an application can
@@ -49,6 +49,15 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		}
 		caps[name] = c
 	}
+	// Effects stage into this phase's buffer and are written by its commit.
+	// Their cache records wait for the same commit: a record that outlived a
+	// rolled-back phase would answer the re-run from the cache, and the
+	// intent would be lost.
+	stage := &effectStage{}
+	for name, ef := range e.opts.Effects {
+		caps[name] = effectCapability(name, ef, stage)
+	}
+	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok })
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,
 		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) { return []sandbox.Pack{sandbox.SleepPack()}, nil },
@@ -101,7 +110,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		LLM:            client,
 		Sessions:       phase,
 		Steps:          phase,
-		SandboxBuilder: builder,
+		SandboxBuilder: warnBuilder{SandboxBuilder: builder, e: e},
 		Policy:         e.policyFor(ag, def, specs, phase),
 		// Shared with the next phase through the database: a script that
 		// waited is re-run by a different phase, often a different process.
@@ -111,5 +120,5 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		RunTimeout:    e.phaseTimeout(def),
 		ScriptCheck:   scriptcheck.Check,
 		Redactor:      e.opts.Redactor,
-	})
+	}), stage
 }
