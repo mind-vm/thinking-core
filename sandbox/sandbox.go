@@ -87,9 +87,14 @@ type Sandbox struct {
 	// suspend.go.
 	pendingRes  map[int]Resolution
 	resolutions map[int]Resolution
-	suspension  *Suspension
-	fatal       error
-	replay      CallObserver // set by SetReplayCache; consulted before gate.Observer
+	// pendingApp and approvals are the same for the approval stage of a call
+	// (a person's yes or no), kept apart because one call index can wait
+	// twice: for approval, then in its handler for something else.
+	pendingApp map[int]Resolution
+	approvals  map[int]Resolution
+	suspension *Suspension
+	fatal      error
+	replay     CallObserver // set by SetReplayCache; consulted before gate.Observer
 	// simulating is sticky: once a gate with a Simulation was installed, no
 	// later SetGate may take it away (see SetGate).
 	simulating bool

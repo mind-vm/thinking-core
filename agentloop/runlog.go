@@ -50,6 +50,8 @@ type assistantTurnArgs struct {
 	Reply             string      `json:"reply,omitempty"`
 	CallTokens        *CallTokens `json:"call_tokens,omitempty"`
 	Kind              string      `json:"kind,omitempty"`
+	// Script is a program run's script, on its user step only.
+	Script string `json:"script,omitempty"`
 	// ClockMs and Seed pin what the script's Date and Math.random read, so
 	// running the stored step again (its result was lost) sees the same
 	// values. They are written on execute_js steps only, and never reach the
@@ -67,6 +69,19 @@ func isProgram(run []RunStep) bool {
 		}
 	}
 	return false
+}
+
+// programScript is the script a program run was started with, kept on its
+// user step so that a run whose script step never got stored can be completed
+// from the log alone.
+func programScript(run []RunStep) (string, bool) {
+	for i := range run {
+		if run[i].StepType == "user" {
+			a := decodeTurnArgs(run[i].ToolArgs)
+			return a.Script, a.Kind == kindProgram && a.Script != ""
+		}
+	}
+	return "", false
 }
 
 // resultArgs is the ToolArgs of an execute_js_result step: the two facts
@@ -157,6 +172,11 @@ type runView struct {
 	// index of the call each stopped at. The re-run needs all of them to get
 	// past every one.
 	resolutions map[int]resumeArgs
+	// approvals are the waits that were a person's yes or no, kept apart from
+	// resolutions because one call can wait twice at one index: first for
+	// approval, then, in its handler, for an event. One map would let the
+	// second answer erase the first and the gate would ask again.
+	approvals map[int]resumeArgs
 	// closed means the run holds a response or an error step.
 	closed bool
 }
@@ -168,7 +188,7 @@ func viewRun(run []RunStep) runView {
 		switch s.StepType {
 		case "execute_js":
 			v.iter++
-			v.pending, v.suspended, v.resolutions = &run[i], nil, nil
+			v.pending, v.suspended, v.resolutions, v.approvals = &run[i], nil, nil, nil
 		case StepTypeSuspend:
 			var a suspendArgs
 			if json.Unmarshal(s.ToolArgs, &a) == nil && v.pending != nil {
@@ -177,15 +197,19 @@ func viewRun(run []RunStep) runView {
 		case StepTypeResume:
 			var a resumeArgs
 			if json.Unmarshal(s.ToolArgs, &a) == nil && v.suspended != nil {
-				if v.resolutions == nil {
-					v.resolutions = map[int]resumeArgs{}
+				set := &v.resolutions
+				if a.Kind == ResumeGranted || a.Kind == ResumeDenied {
+					set = &v.approvals
 				}
-				v.resolutions[a.Index] = a
+				if *set == nil {
+					*set = map[int]resumeArgs{}
+				}
+				(*set)[a.Index] = a
 				v.suspended = nil
 			}
 		case StepTypeCorrection:
 			v.iter++
-			v.pending, v.suspended, v.resolutions = nil, nil, nil
+			v.pending, v.suspended, v.resolutions, v.approvals = nil, nil, nil, nil
 			switch decodeTurnArgs(s.ToolArgs).Kind {
 			case correctionEmpty:
 				v.emptyRetries++
@@ -198,10 +222,10 @@ func viewRun(run []RunStep) runView {
 			if a.AnswerCorrected {
 				v.answerCorrections++
 			}
-			v.pending, v.suspended, v.resolutions = nil, nil, nil
+			v.pending, v.suspended, v.resolutions, v.approvals = nil, nil, nil, nil
 		case "response", "error":
 			v.closed = true
-			v.pending, v.suspended, v.resolutions = nil, nil, nil
+			v.pending, v.suspended, v.resolutions, v.approvals = nil, nil, nil, nil
 		}
 	}
 	return v

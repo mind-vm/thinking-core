@@ -36,8 +36,11 @@ comes from.
   not there.
 - **`advance` never Thinks on a program run.** One with no pending script and
   no terminal step gets an `error` step, "program run lost its script". The
-  script step is written last in `start`, after the state it reads, so a
-  failure before it fails closed instead of running without its input.
+  script also rides on the user step's `ToolArgs`, so a run whose script step
+  was never stored (a crash, a failed write) is completed from the log by the
+  next Step instead of failed. The sandbox and the state are prepared before
+  the user step is written, so a failure there leaves nothing behind and the
+  host retries with the same Message.
 - **History is skipped.** Nothing reads it, and compacting it could spend a
   model call.
 - **Waiting is unchanged**, plus one new reason: `sandbox.SuspendEvent`,
@@ -46,7 +49,19 @@ comes from.
   answerer) mistakes a machine's wait for a question. The `Value` lives in the
   resume step's `ToolArgs` and never in its content: stores treat a resume
   step's content as human text (`HumanTexts`), and a delivered value can be
-  another agent's output.
+  another agent's output. Stored values are redacted by `Config.Redactor`
+  like every persisted step, so the script sees the redacted value on its
+  re-run, not what the host delivered.
+- **A call can wait twice at one index** (an approval, then an event in its
+  handler), so the log and the sandbox keep a call's approval-stage and
+  handler-stage resolutions apart; `Call.Resolved` is the handler's only.
+- **A program's steps can outgrow `Step`'s window**, since it is one iteration
+  however often it waits. `Step` grows the window, bounded, only when the
+  newest steps do not reach their run's user step.
+- **Hosts must refuse a Message-only Step on a program session.** A Message
+  without a Script would start an agent run in a session of program runs, and
+  rehydrate their steps as history. That check belongs to the engine; the
+  core does not know which sessions are programs.
 
 ## Consequences
 

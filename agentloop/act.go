@@ -54,7 +54,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// the cache, and the waits already answered are passed through, so the
 	// re-run reaches the call it stopped at without repeating anything.
 	env.sb.SetReplayCache(l.cfg.CallCache)
-	env.sb.SetResolutions(resolutionsOf(view))
+	env.sb.SetResolutionSets(resolutionsOf(view.approvals), resolutionsOf(view.resolutions))
 	stateIn := env.state
 	var logs string
 	var ret json.RawMessage
@@ -253,8 +253,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 // means a crash cannot leave the run open with no pending script, which the
 // next Step would hand to the model.
 func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep, jsCode string, ret json.RawMessage, execErr error) (StepResult, error) {
-	// Nobody can re-run this script once the run has its terminal step.
-	defer func() { _ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq) }()
+	// Forgotten only once the terminal step is stored, as for an agent: a
+	// write that failed leaves the run open, its retry runs this script
+	// again, and an emptied cache would repeat every side effect before it.
+	forget := func() { _ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq) }
 
 	if execErr != nil {
 		clean, location, _ := describeScriptError(execErr.Error(), jsCode, 0)
@@ -266,6 +268,7 @@ func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep,
 			return StepResult{Outcome: OutcomeContinue}, err
 		}
 		l.emit(env.req.OnEvent, RunEvent{Type: "error", Content: content})
+		forget()
 		return StepResult{Outcome: OutcomeFailed, Status: "error"}, fmt.Errorf("agentloop: program failed: %s", l.cfg.Redactor.Apply(content))
 	}
 
@@ -284,6 +287,9 @@ func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep,
 	env.sb.TakeNotices()
 	r, err := l.respond(ctx, env, answerText, nil, CallTokens{})
 	r.State = env.state
+	if err == nil {
+		forget()
+	}
 	return r, err
 }
 
@@ -307,12 +313,12 @@ func replayDeterminism(step RunStep, args assistantTurnArgs, sessionID string) *
 
 // resolutionsOf turns the resume steps of the pending script into what the
 // sandbox gives its calls, with the moment each wait ended.
-func resolutionsOf(view runView) map[int]sandbox.Resolution {
-	if len(view.resolutions) == 0 {
+func resolutionsOf(in map[int]resumeArgs) map[int]sandbox.Resolution {
+	if len(in) == 0 {
 		return nil
 	}
-	out := make(map[int]sandbox.Resolution, len(view.resolutions))
-	for idx, r := range view.resolutions {
+	out := make(map[int]sandbox.Resolution, len(in))
+	for idx, r := range in {
 		out[idx] = sandbox.Resolution{Kind: string(r.Kind), Value: r.Value, Reason: r.Reason, At: time.UnixMilli(r.AtMs)}
 	}
 	return out

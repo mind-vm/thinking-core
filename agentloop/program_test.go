@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -50,6 +51,16 @@ func (b eventBuilder) Build(_ context.Context, _ agentloop.Session, _ agentloop.
 		return map[string]any{"n": b.w.hit("readThing")}, nil
 	}})
 	sb.Func(sandbox.FuncSpec{Name: "waitEvent", Class: sandbox.Read, Handler: func(c sandbox.Call) (any, error) {
+		if r, ok := c.Resolved(); ok && r.Kind == "delivered" {
+			var v any
+			_ = json.Unmarshal(r.Value, &v)
+			return v, nil
+		}
+		return nil, sandbox.Suspend(sandbox.SuspendEvent, map[string]any{"for": "child"})
+	}})
+	// Needs approval first (the policy asks for every Write), then waits for
+	// an event: one call index, two suspensions.
+	sb.Func(sandbox.FuncSpec{Name: "gatedWait", Class: sandbox.Write, Handler: func(c sandbox.Call) (any, error) {
 		if r, ok := c.Resolved(); ok && r.Kind == "delivered" {
 			var v any
 			_ = json.Unmarshal(r.Value, &v)
@@ -275,5 +286,137 @@ func TestProgram_ScriptNeedsAMessage(t *testing.T) {
 	}
 	if n := len(r.steps.All("s1")); n != 0 {
 		t.Errorf("wrote %d steps", n)
+	}
+}
+
+// failing makes one Append of a step type fail, once, the way a store that
+// hiccups does.
+type failing struct {
+	*agentloopmem.StepStore
+	stepType string
+	left     int
+}
+
+func (f *failing) Append(ctx context.Context, s agentloop.RunStep) (int64, error) {
+	if s.StepType == f.stepType && f.left > 0 {
+		f.left--
+		return 0, errors.New("store hiccup")
+	}
+	return f.StepStore.Append(ctx, s)
+}
+
+// The retry of a Step whose terminal step did not get stored runs the script
+// again; every call before that must still come from the cache or its side
+// effect happens twice.
+func TestProgram_FailedTerminalWriteKeepsTheCallCacheForTheRetry(t *testing.T) {
+	for name, tc := range map[string]struct{ script, terminal string }{
+		"response": {`readThing(); answer("x")`, "response"},
+		"error":    {`readThing(); throw new Error("boom")`, "error"},
+	} {
+		tc := tc
+		t.Run(name, func(t *testing.T) {
+			r, w := programRig(t)
+			store := &failing{StepStore: r.steps, stepType: tc.terminal, left: 1}
+			r.cfg.Steps = store
+			res, err := startProgram(t, r, tc.script)
+			if err == nil || res.Outcome != agentloop.OutcomeContinue {
+				t.Fatalf("first step: %+v %v, want an infrastructure error", res, err)
+			}
+			res, _ = r.step(t, agentloop.StepRequest{})
+			if res.Outcome != agentloop.OutcomeAnswered && res.Outcome != agentloop.OutcomeFailed {
+				t.Fatalf("retry: %+v", res)
+			}
+			if n := w.count("readThing"); n != 1 {
+				t.Errorf("readThing ran %d times over the retry, want 1", n)
+			}
+		})
+	}
+}
+
+// One call index can wait twice: for a person, then for an event. The
+// delivery must not erase the approval, or the gate asks again.
+func TestProgram_ApprovalThenEventAtOneCallAsksOnce(t *testing.T) {
+	r, _ := programRig(t)
+	r.cfg.Policy = needsApproval()
+	res, err := startProgram(t, r, `answer(JSON.stringify(gatedWait()))`)
+	if err != nil || res.Suspend == nil || res.Suspend.Reason != sandbox.SuspendApproval {
+		t.Fatalf("%+v %v", res, err)
+	}
+	res, err = r.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: res.Suspend.Call, Kind: agentloop.ResumeGranted}})
+	if err != nil || res.Suspend == nil || res.Suspend.Reason != sandbox.SuspendEvent {
+		t.Fatalf("after the approval: %+v %v", res, err)
+	}
+	done, err := r.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: res.Suspend.Call, Kind: agentloop.ResumeDelivered, Value: json.RawMessage(`{"ok":1}`)}})
+	if err != nil || done.Outcome != agentloop.OutcomeAnswered || done.FinalText != `{"ok":1}` {
+		t.Fatalf("after the delivery: %+v %v", done, err)
+	}
+	approvals := 0
+	for _, s := range r.steps.All("s1") {
+		if s.StepType == "suspend" && strings.Contains(s.Content, "approval") {
+			approvals++
+		}
+	}
+	if approvals != 1 {
+		t.Errorf("approval was requested %d times, want 1", approvals)
+	}
+}
+
+// A failure after the user step but before the script step is stored is the
+// documented retryable case: the retry must run the program, not fail it.
+func TestProgram_ScriptStepFailureIsRetryable(t *testing.T) {
+	r, _ := programRig(t)
+	r.cfg.Steps = &failing{StepStore: r.steps, stepType: "execute_js", left: 1}
+	res, err := startProgram(t, r, `answer("x")`)
+	if err == nil || res.Outcome != agentloop.OutcomeContinue {
+		t.Fatalf("first step: %+v %v", res, err)
+	}
+	res, err = r.step(t, agentloop.StepRequest{})
+	if err != nil || res.Outcome != agentloop.OutcomeAnswered || res.FinalText != "x" {
+		t.Fatalf("retry: %+v %v", res, err)
+	}
+}
+
+type buildsBadlyOnce struct {
+	agentloop.SandboxBuilder
+	left int
+}
+
+func (b *buildsBadlyOnce) Build(ctx context.Context, s agentloop.Session, sc agentloop.Scope, on sandbox.OnEvent) (*sandbox.Sandbox, func(), error) {
+	if b.left > 0 {
+		b.left--
+		return nil, func() {}, errors.New("no sandbox")
+	}
+	return b.SandboxBuilder.Build(ctx, s, sc, on)
+}
+
+func TestProgram_SandboxBuildFailureLeavesNothingBehindAndRetriesWithTheMessage(t *testing.T) {
+	r, w := programRig(t)
+	r.cfg.SandboxBuilder = &buildsBadlyOnce{SandboxBuilder: eventBuilder{w}, left: 1}
+	if _, err := startProgram(t, r, `answer("x")`); err == nil {
+		t.Fatal("expected the build error")
+	}
+	if n := len(r.steps.All("s1")); n != 0 {
+		t.Errorf("a failed build left %d steps behind", n)
+	}
+	if res, err := startProgram(t, r, `answer("x")`); err != nil || res.FinalText != "x" {
+		t.Fatalf("retry: %+v %v", res, err)
+	}
+}
+
+// A program is one iteration however often it waits, so its own steps can
+// outgrow the window Step loads; the run's start must still be found.
+func TestProgram_ManyWaitsOutgrowTheStepWindow(t *testing.T) {
+	r, _ := programRig(t)
+	r.cfg.MaxIterations, r.cfg.HistoryWindow = 2, 4
+	const waits = 150
+	res, err := startProgram(t, r, `let s = 0; for (let i = 0; i < 150; i++) { s += waitEvent().n } answer(String(s))`)
+	for i := 0; i < waits; i++ {
+		if err != nil || res.Outcome != agentloop.OutcomeSuspended {
+			t.Fatalf("wait %d: %+v %v", i, res, err)
+		}
+		res, err = r.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: res.Suspend.Call, Kind: agentloop.ResumeDelivered, Value: json.RawMessage(`{"n":1}`)}})
+	}
+	if err != nil || res.Outcome != agentloop.OutcomeAnswered || res.FinalText != "150" {
+		t.Fatalf("end: %+v %v", res, err)
 	}
 }

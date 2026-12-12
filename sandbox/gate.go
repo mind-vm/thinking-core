@@ -647,6 +647,9 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	// A script re-run after a suspension passes through the same call again;
 	// the wait it ended moves its clock, once, before anything else about
 	// the call happens.
+	if r, ok := c.resolvedApproval(); ok {
+		s.advanceClock(r.At)
+	}
 	if r, ok := c.Resolved(); ok {
 		s.advanceClock(r.At)
 	}
@@ -803,7 +806,7 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 	// before the grant store so a "denied" is honoured even when an earlier
 	// grant would have covered the call, and a "granted" is remembered best
 	// effort below the same way a live yes is.
-	if r, ok := c.Resolved(); ok {
+	if r, ok := c.resolvedApproval(); ok {
 		switch r.Kind {
 		case "granted":
 			question := askText(spec, c)
