@@ -1,0 +1,203 @@
+package scriptcheck
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+var wfAgents = map[string]bool{"klassifizieren": true, "anschreiben": true}
+
+// rechnungsfreigabe is the Fachkonzept §10 example the 2.3 way: no await, no
+// call(), when() around every condition, and sleep plus a status read where
+// the sketch had signal().
+const rechnungsfreigabe = `
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+stage("prüfung");
+if (when("Betrag über 10000", k.betrag > 10000)) {
+  const ok = approve("finance", { betrag: k.betrag, kunde: k.kunde });
+  if (when("nicht freigegeben", !ok)) return { status: "abgelehnt" };
+}
+const [rechnung, text] = all([
+  () => createInvoice(k),
+  () => agent("anschreiben", { kunde: k.kunde }),
+]);
+stage("versand");
+notify(k.email, text.body, { invoice: rechnung.id });
+sleep(input.mahnfrist ?? ms("30d"));
+const zahlung = zahlungsstatus(rechnung.id);
+return { status: when("bezahlt", zahlung.bezahlt) ? "bezahlt" : "offen" };
+`
+
+// One accepted and one refused script per rule of Phase 2.3 decision 4.
+// line is the line of the offending construct in code (1-based).
+var wfRules = []struct {
+	rule     string
+	ok       string
+	bad      string
+	badLine  int
+	wantText string
+}{
+	{"literal first argument",
+		"agent(\"klassifizieren\", {}); approve(`finance`, {}); stage(\"a\"); if (when(\"x\", 1)) {}",
+		"const n = \"klassifizieren\";\nagent(n, {});", 2, "string written out"},
+	{"literal first argument of when",
+		"if (when(\"big\", 1 > 0)) {}",
+		"const l = \"big\";\nif (when(l, 1 > 0)) {}", 2, "string written out"},
+	{"builtin not aliased",
+		"const r = agent(\"klassifizieren\", {});",
+		"\nconst a = agent;\n", 2, "only be called by name"},
+	{"builtin not passed as a value",
+		"[1].forEach(x => log(x));",
+		"[\"klassifizieren\"].map(agent);", 1, "only be called by name"},
+	{"builtin not shadowed",
+		"const agents = 1; log(agents);",
+		"function approve(x) { return true }", 1, "only be called by name"},
+	{"builtin property is not the builtin",
+		"const o = { agent: 1, stage: 2 }; log(o.agent, o.when);",
+		"const o = { agent };", 1, "only be called by name"},
+	{"agent declared",
+		"agent(\"anschreiben\", {});",
+		"\nagent(\"unbekannt\", {});", 2, "Declared: anschreiben, klassifizieren"},
+	{"stage at top level",
+		"stage(\"a\");\nstage(\"b\");",
+		"if (when(\"x\", 1)) {\n stage(\"a\");\n}", 2, "top level"},
+	{"stage not in a function",
+		"stage(\"a\");",
+		"function f() { stage(\"a\") }\nf();", 1, "top level"},
+	{"stage not an expression",
+		"stage(\"a\");",
+		"const s = stage(\"a\");", 1, "top level"},
+	{"agent not in a function",
+		"const r = agent(\"anschreiben\", {});",
+		"function f() { return agent(\"anschreiben\", {}) }\nf();", 1, "inside a function"},
+	{"approve not in a function",
+		"approve(\"finance\", {});",
+		"const f = () => approve(\"finance\", {});", 1, "inside a function"},
+	{"agent in a thunk",
+		"all([() => agent(\"anschreiben\", {}), () => approve(\"finance\", {})]);",
+		"all([() => agent(\"anschreiben\", {})]);\nrace([() => wrap(agent(\"anschreiben\", {}))]);", 2, "inside a function"},
+	{"all not nested in a function",
+		"all([() => f()]);",
+		"function g() { return all([() => f()]) }", 1, "top level of the script"},
+	{"all takes an array literal",
+		"race([() => f(), () => g()], { timeout: ms(\"1h\") });",
+		"const ts = [() => f()];\nall(ts);", 2, "array written out"},
+	{"all thunks are arrows with one call",
+		"all([() => f(1, 2)]);",
+		"all([() => { f(); g(); }]);", 1, "single call"},
+	{"all thunk takes no parameters",
+		"all([() => f()]);",
+		"all([x => f(x)]);", 1, "no parameters"},
+	{"all thunk is not a function expression",
+		"all([() => f()]);",
+		"all([function () { return f() }]);", 1, "single call"},
+	{"all not nested",
+		"all([() => f()]); race([() => g()]);",
+		"all([() => race([() => f()])]);", 1, "nested"},
+	{"if test is when",
+		"if (when(\"a\", x)) {} else if (when(\"b\", y)) {}",
+		"if (x > 1) {}", 1, "must be written as when("},
+	{"else-if test is when",
+		"if (when(\"a\", x)) {} else if (when(\"b\", y)) {}",
+		"if (when(\"a\", x)) {}\nelse if (y) {}", 2, "must be written as when("},
+	{"switch discriminant is when",
+		"switch (when(\"kind\", k.kind)) { case 1: break; }",
+		"switch (k.kind) { case 1: break; }", 1, "switch must be written as when("},
+	{"ternary test is when",
+		"const r = when(\"big\", n > 1) ? 1 : 2;",
+		"const r = n > 1 ? 1 : 2;", 1, "?: must be written as when("},
+	{"loops are exempt",
+		"for (const x of xs) { if (when(\"gerade\", x % 2 === 0)) { log(x) } }\nwhile (n < 3) { n++ }",
+		"for (const x of xs) { if (x) { log(x) } }", 1, "must be written as when("},
+	{"when takes label and condition",
+		"if (when(\"a\", x)) {}",
+		"if (when(\"a\")) {}", 1, "label and a condition"},
+	{"continueAsNew as return",
+		"if (when(\"many\", n > 100)) { return continueAsNew({ n: 0 }); }",
+		"continueAsNew({});", 1, "return continueAsNew"},
+	{"continueAsNew not in a function",
+		"return continueAsNew({});",
+		"function f() { return continueAsNew({}) }\nf();", 1, "return continueAsNew"},
+	{"continueAsNew not an operand",
+		"return continueAsNew({});",
+		"return [continueAsNew({})];", 1, "return continueAsNew"},
+	{"no await",
+		"const k = agent(\"anschreiben\", {});",
+		"\nconst k = await agent(\"anschreiben\", {});", 2, "await is not available"},
+	{"no async",
+		"const f = () => 1;",
+		"const f = async () => 1;", 1, "async"},
+	{"no async function",
+		"function f() { return 1 }",
+		"async function f() { return 1 }", 1, "async"},
+	{"no generators",
+		"function f() { return 1 }",
+		"function* f() { yield 1 }", 1, "async functions and generators"},
+	{"no answer",
+		"return { a: 1 };",
+		"answer({ a: 1 });", 1, "answer is not available"},
+	{"no done",
+		"return 1;",
+		"done();", 1, "done is not available"},
+	{"no exit",
+		"return 1;",
+		"exit();", 1, "exit is not available"},
+	{"no state",
+		"const o = { state: 1 }; log(o.state, input.state);",
+		"state.n = 1;", 1, "state is not available"},
+	{"no call",
+		"createInvoice({});",
+		"call(\"createInvoice\", {});", 1, "there is no call()"},
+	{"no signal",
+		"sleep(ms(\"30d\"));",
+		"signal(\"zahlungseingang\");", 1, "signal() is not available"},
+	{"syntax error is refused",
+		"return 1;",
+		"const = ;", 1, "syntax error"},
+}
+
+func TestCheckWorkflowRules(t *testing.T) {
+	for _, r := range wfRules {
+		t.Run(r.rule+"/accepted", func(t *testing.T) {
+			if err := CheckWorkflow(r.ok, wfAgents); err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+		})
+		t.Run(r.rule+"/refused", func(t *testing.T) {
+			err := CheckWorkflow(r.bad, wfAgents)
+			if err == nil {
+				t.Fatalf("accepted:\n%s", r.bad)
+			}
+			if !strings.HasPrefix(err.Error(), "line "+strconv.Itoa(r.badLine)+":") {
+				t.Errorf("want line %d, got %q", r.badLine, err)
+			}
+			if !strings.Contains(err.Error(), r.wantText) {
+				t.Errorf("want %q in %q", r.wantText, err)
+			}
+		})
+	}
+}
+
+func TestCheckWorkflowRechnungsfreigabe(t *testing.T) {
+	if err := CheckWorkflow(rechnungsfreigabe, wfAgents); err != nil {
+		t.Fatalf("the lead example is refused: %v", err)
+	}
+}
+
+// The §10 sketch as written is exactly what 2.3 refuses, and the first
+// complaint must be one a author can act on.
+func TestCheckWorkflowRefusesTheOriginalSketch(t *testing.T) {
+	sketch := "const k = await agent(\"klassifizieren\", { auftrag: input.auftrag });\nstage(\"prüfung\");"
+	err := CheckWorkflow(sketch, wfAgents)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 1: await") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCheckWorkflowNilAgentsRefusesEveryAgent(t *testing.T) {
+	err := CheckWorkflow("agent(\"klassifizieren\", {});", nil)
+	if err == nil || !strings.Contains(err.Error(), "(none)") {
+		t.Fatalf("got %v", err)
+	}
+}

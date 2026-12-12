@@ -1,0 +1,403 @@
+package scriptcheck
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/dop251/goja/ast"
+	"github.com/dop251/goja/file"
+	"github.com/dop251/goja/parser"
+)
+
+// asyncPrefix is prefix with the one word that lets `await` parse. It has the
+// same length in lines, so a position in one is a position in the other.
+const asyncPrefix = "(async function(){\n"
+
+// builtins are the workflow functions the diagram generator reads out of the
+// AST by name (Fachkonzept §20.1). Every rule below exists so that a name
+// seen in the tree is the call that runs: an alias, a shadow or a value passed
+// around would make the drawn diagram and the executed workflow disagree,
+// and the customer would have approved a picture of something else.
+var builtins = map[string]bool{
+	"agent": true, "approve": true, "stage": true, "when": true,
+	"all": true, "race": true, "continueAsNew": true, "ms": true,
+}
+
+// reserved names belong to agent scripts or to machinery a workflow must not
+// touch; each says what to do instead, because the model that reaches for
+// them has the agent-script habit.
+var reserved = map[string]string{
+	"answer": "a workflow ends with `return value`, not answer()",
+	"done":   "a workflow ends with `return value`, not done()",
+	"exit":   "a workflow ends with `return value`, not exit()",
+	"state":  "a workflow is rerun from the top and replays its calls from the cache, so keep values in variables; it has no `state`",
+	"call":   "call a gated function directly, as `createInvoice(k)`; there is no call()",
+	"signal": "signal() is not available yet: wait with `sleep(ms(\"30d\"))` and then read the status with a function call",
+}
+
+// CheckWorkflow returns an error naming the first rule a workflow script
+// breaks, or nil. agents is the set of agent names the definition declares.
+//
+// Unlike Check it is a gate, not a second line: a script it passes is one the
+// diagram can be derived from, so it refuses what it cannot read, including a
+// script that does not parse (a workflow is never run to see the error) and a
+// panic of its own, which fails closed.
+func CheckWorkflow(code string, agents map[string]bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the workflow could not be checked (internal error: %v)", r)
+		}
+	}()
+	return checkWorkflow(code, agents)
+}
+
+func checkWorkflow(code string, agents map[string]bool) error {
+	prog, perr := parser.ParseFile(nil, "", prefix+code+suffix, 0)
+	if perr != nil {
+		// `await` is a plain identifier outside an async function, so the
+		// first parse reports a confusing "unexpected identifier". Reparse
+		// as async to say what is actually wrong.
+		var aerr error
+		prog, aerr = parser.ParseFile(nil, "", asyncPrefix+code+suffix, 0)
+		if aerr != nil {
+			return syntaxError(perr)
+		}
+	}
+	body, ok := wrapperBody(prog)
+	if !ok {
+		return fmt.Errorf("the workflow could not be checked: unexpected program shape")
+	}
+	c := &wfChecker{
+		prog: prog, agents: agents,
+		stageOK: map[*ast.CallExpression]bool{}, contOK: map[*ast.CallExpression]bool{},
+		thunkOK: map[*ast.CallExpression]bool{},
+	}
+	for _, st := range body.List {
+		if es, ok := st.(*ast.ExpressionStatement); ok {
+			if call, ok := es.Expression.(*ast.CallExpression); ok && calleeName(call) == "stage" {
+				c.stageOK[call] = true
+			}
+		}
+	}
+	c.walk(reflect.ValueOf(body))
+	return c.err
+}
+
+func syntaxError(err error) error {
+	if list, ok := err.(parser.ErrorList); ok && len(list) > 0 {
+		return fmt.Errorf("line %d: syntax error: %s. Fix the syntax; a workflow that does not parse cannot be drawn or run.",
+			list[0].Position.Line-1, list[0].Message)
+	}
+	return fmt.Errorf("syntax error: %v", err)
+}
+
+type wfChecker struct {
+	prog   *ast.Program
+	agents map[string]bool
+	err    error
+	// depth counts the functions the walk is inside: calls that suspend must
+	// run at depth 0 (or as an all/race thunk), because the diagram reads a
+	// function body as "code", not as a step.
+	depth int
+	// The three sets hold calls a parent construct has already vouched for;
+	// a builtin call found outside its set is somewhere it must not be.
+	stageOK, contOK, thunkOK map[*ast.CallExpression]bool
+}
+
+func (c *wfChecker) reject(idx file.Idx, format string, args ...any) {
+	if c.err != nil {
+		return
+	}
+	line := c.prog.File.Position(int(idx)).Line - 1
+	c.err = fmt.Errorf("line %d: %s", line, fmt.Sprintf(format, args...))
+}
+
+// calleeName is the name of a call made directly by identifier, else "".
+func calleeName(call *ast.CallExpression) string {
+	if id, ok := call.Callee.(*ast.Identifier); ok {
+		return string(id.Name)
+	}
+	return ""
+}
+
+func isWhen(e ast.Expression) bool {
+	call, ok := e.(*ast.CallExpression)
+	return ok && calleeName(call) == "when"
+}
+
+func literalString(e ast.Expression) bool {
+	switch k := e.(type) {
+	case *ast.StringLiteral:
+		return true
+	case *ast.TemplateLiteral:
+		return k.Tag == nil && len(k.Expressions) == 0
+	}
+	return false
+}
+
+func (c *wfChecker) walk(v reflect.Value) {
+	if c.err != nil || !v.IsValid() {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr:
+		if v.IsNil() {
+			return
+		}
+		if v.Kind() == reflect.Ptr && c.node(v.Interface()) {
+			return
+		}
+		c.walk(v.Elem())
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			c.walk(v.Index(i))
+		}
+	case reflect.Struct:
+		if id, ok := v.Interface().(ast.Identifier); ok {
+			c.ident(&id)
+			return
+		}
+		for i := 0; i < v.NumField(); i++ {
+			name := v.Type().Field(i).Name
+			if !v.Type().Field(i).IsExported() || name == "DeclarationList" {
+				continue
+			}
+			c.walk(v.Field(i))
+		}
+	}
+}
+
+// node applies the rules to the nodes they concern and reports whether it
+// walked the children itself.
+func (c *wfChecker) node(n any) bool {
+	switch x := n.(type) {
+	case *ast.Identifier:
+		c.ident(x)
+		return true
+	case *ast.AwaitExpression:
+		c.reject(x.Await, "await is not available: every call in a workflow waits by itself. Write `const k = agent(\"name\", input);` without await.")
+		return true
+	case *ast.YieldExpression:
+		c.reject(x.Yield, "yield is not available: a workflow is a plain function. Remove the generator.")
+		return true
+	case *ast.FunctionLiteral:
+		if x.Async || x.Generator {
+			c.reject(x.Function, "async functions and generators are not available in a workflow: every call waits by itself. Write a plain function.")
+			return true
+		}
+		c.fn(func() {
+			c.walk(reflect.ValueOf(x.Name))
+			c.walk(reflect.ValueOf(x.ParameterList))
+			c.walk(reflect.ValueOf(x.Body))
+		})
+		return true
+	case *ast.ArrowFunctionLiteral:
+		if x.Async {
+			c.reject(x.Start, "async functions are not available in a workflow: every call waits by itself. Remove `async`.")
+			return true
+		}
+		c.fn(func() {
+			c.walk(reflect.ValueOf(x.ParameterList))
+			c.walk(reflect.ValueOf(x.Body))
+		})
+		return true
+	case *ast.DotExpression:
+		// .agent is a property, not the builtin.
+		c.walk(reflect.ValueOf(x.Left))
+		return true
+	case *ast.PropertyKeyed:
+		if !x.Computed {
+			c.walk(reflect.ValueOf(x.Value))
+			return true
+		}
+	case *ast.MethodDefinition:
+		if !x.Computed {
+			c.walk(reflect.ValueOf(x.Body))
+			return true
+		}
+	case *ast.FieldDefinition:
+		if !x.Computed {
+			c.fn(func() { c.walk(reflect.ValueOf(x.Initializer)) })
+			return true
+		}
+	case *ast.LabelledStatement:
+		c.walk(reflect.ValueOf(x.Statement))
+		return true
+	case *ast.BranchStatement:
+		return true
+	case *ast.IfStatement:
+		c.branch(x.Test, "if")
+	case *ast.SwitchStatement:
+		c.branch(x.Discriminant, "switch")
+	case *ast.ConditionalExpression:
+		c.branch(x.Test, "?:")
+	case *ast.ReturnStatement:
+		if call, ok := x.Argument.(*ast.CallExpression); ok && calleeName(call) == "continueAsNew" && c.depth == 0 {
+			c.contOK[call] = true
+		}
+	case *ast.CallExpression:
+		return c.call(x)
+	}
+	return false
+}
+
+func (c *wfChecker) fn(walk func()) {
+	c.depth++
+	walk()
+	c.depth--
+}
+
+// branch requires the label the diagram shows on the edge; the condition
+// itself cannot be turned into words reliably (§20.2).
+func (c *wfChecker) branch(test ast.Expression, kind string) {
+	if !isWhen(test) {
+		c.reject(test.Idx0(), "the condition of %s must be written as when(\"label\", condition), for example `%s (when(\"amount over 10000\", k.amount > 10000))`. The label is what the customer reads on the diagram.", kind, kind)
+	}
+}
+
+func (c *wfChecker) ident(id *ast.Identifier) {
+	name := string(id.Name)
+	if builtins[name] {
+		c.reject(id.Idx, "%s is a workflow builtin and can only be called by name, as `%s(...)`. Do not assign it, pass it as a value, or declare something with the same name; the diagram is read from these calls.", name, name)
+		return
+	}
+	if why, ok := reserved[name]; ok {
+		c.reject(id.Idx, "%s is not available in a workflow: %s.", name, why)
+	}
+}
+
+func (c *wfChecker) call(x *ast.CallExpression) bool {
+	name := calleeName(x)
+	if !builtins[name] {
+		return false
+	}
+	at := x.Idx0()
+	switch name {
+	case "agent", "approve", "stage", "when":
+		if len(x.ArgumentList) == 0 || !literalString(x.ArgumentList[0]) {
+			c.reject(at, "the first argument of %s() must be a string written out, as `%s(\"name\"...)`, not a variable or an expression. The diagram is built from the script text, so it needs the name there.", name, name)
+			return true
+		}
+	}
+	switch name {
+	case "agent":
+		n := stringValue(x.ArgumentList[0])
+		if !c.agents[n] {
+			c.reject(at, "agent(%q) names an agent this workflow does not declare. Declared: %s. Add it to the workflow's agents or fix the name.", n, declared(c.agents))
+			return true
+		}
+		c.suspending(x, name)
+	case "approve":
+		c.suspending(x, name)
+	case "when":
+		if len(x.ArgumentList) != 2 {
+			c.reject(at, "when() takes a label and a condition: when(\"label\", condition).")
+			return true
+		}
+	case "stage":
+		if !c.stageOK[x] {
+			c.reject(at, "stage() must be a statement of its own at the top level of the script, not inside if, loops, functions or expressions. Each stage is a section of the diagram, so move it out.")
+			return true
+		}
+		if len(x.ArgumentList) != 1 {
+			c.reject(at, "stage() takes exactly one argument: stage(\"name\").")
+			return true
+		}
+	case "continueAsNew":
+		if !c.contOK[x] {
+			c.reject(at, "continueAsNew(...) must be written as `return continueAsNew(input)` directly in the script, not inside a function or as part of another expression. It ends this run and starts the next, so nothing may follow it.")
+			return true
+		}
+		if len(x.ArgumentList) != 1 {
+			c.reject(at, "continueAsNew() takes exactly one argument, the next input: return continueAsNew(next).")
+			return true
+		}
+	case "all", "race":
+		if c.depth > 0 {
+			c.reject(at, "%s() must be called at the top level of the script, not inside a function, and not inside another all/race. Move it out; run nested steps one after the other.", name)
+			return true
+		}
+		c.parallel(x, name)
+	}
+	if c.err != nil {
+		return true
+	}
+	for _, a := range x.ArgumentList {
+		c.walk(reflect.ValueOf(a))
+	}
+	return true
+}
+
+// suspending enforces that a call that waits is a step of the script, which
+// the diagram can place, and not hidden in a helper that may run anywhere,
+// any number of times.
+func (c *wfChecker) suspending(x *ast.CallExpression, name string) {
+	if c.depth > 0 && !c.thunkOK[x] {
+		c.reject(x.Idx0(), "%s() cannot be called inside a function. Call it at the top level of the script, or as the single call of an all([...]) / race([...]) thunk, as in `() => %s(...)`.", name, name)
+	}
+}
+
+// parallel checks all/race: an array literal of single-call arrow thunks, so
+// each branch of the diagram is one named call.
+func (c *wfChecker) parallel(x *ast.CallExpression, name string) {
+	at := x.Idx0()
+	if len(x.ArgumentList) < 1 || len(x.ArgumentList) > 2 {
+		c.reject(at, "%s() takes an array of thunks and optionally options: %s([() => agent(\"a\", x), () => agent(\"b\", x)], {timeout: ms(\"1h\")}).", name, name)
+		return
+	}
+	arr, ok := x.ArgumentList[0].(*ast.ArrayLiteral)
+	if !ok {
+		c.reject(at, "the first argument of %s() must be an array written out, as `%s([() => f(), () => g()])`, not a variable. The diagram draws one branch per element.", name, name)
+		return
+	}
+	for _, el := range arr.Value {
+		arrow, ok := el.(*ast.ArrowFunctionLiteral)
+		var call *ast.CallExpression
+		if ok {
+			if eb, isExpr := arrow.Body.(*ast.ExpressionBody); isExpr {
+				call, _ = eb.Expression.(*ast.CallExpression)
+			}
+		}
+		if !ok || call == nil || len(arrow.ParameterList.List) > 0 || arrow.ParameterList.Rest != nil {
+			idx := at
+			if el != nil {
+				idx = el.Idx0()
+			}
+			c.reject(idx, "every element of %s([...]) must be an arrow function with no parameters and a single call as its body, as `() => agent(\"name\", input)`. Put anything else before the %s() call.", name, name)
+			return
+		}
+		if n := calleeName(call); n == "all" || n == "race" {
+			c.reject(call.Idx0(), "%s() cannot be nested inside another all/race. Run the inner steps one after the other.", n)
+			return
+		}
+		c.thunkOK[call] = true
+	}
+}
+
+func stringValue(e ast.Expression) string {
+	switch k := e.(type) {
+	case *ast.StringLiteral:
+		return string(k.Value)
+	case *ast.TemplateLiteral:
+		if len(k.Elements) == 1 {
+			return string(k.Elements[0].Parsed)
+		}
+	}
+	return ""
+}
+
+func declared(agents map[string]bool) string {
+	var names []string
+	for n, ok := range agents {
+		if ok {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return "(none)"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
