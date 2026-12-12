@@ -58,13 +58,19 @@ const (
 // file and the API takes the same document as a request body.
 type Scenario struct {
 	Name string `json:"name"`
-	// Agent is a definition id, or id@version. Definition is an inline draft
-	// instead. Exactly one is set.
+	// Agent and Workflow are a definition id, or id@version; Definition is an
+	// inline draft instead (kind "workflow" makes it a workflow scenario).
+	// Exactly one of the three is set.
 	Agent      string          `json:"agent,omitempty"`
+	Workflow   string          `json:"workflow,omitempty"`
 	Definition json.RawMessage `json:"definition,omitempty"`
-	Input      string          `json:"input"`
-	Followups  []string        `json:"followups,omitempty"`
-	State      map[string]any  `json:"state,omitempty"`
+	// Input is raw because a workflow takes any JSON and an agent a string:
+	// which one is allowed depends on what the scenario runs, so Validate
+	// decides and InputText reads. omitempty drops only an absent input; a
+	// workflow's `null` is a value and survives a stored scenario.
+	Input     json.RawMessage `json:"input,omitempty"`
+	Followups []string        `json:"followups,omitempty"`
+	State     map[string]any  `json:"state,omitempty"`
 	// Start and Seed are pointers so "absent" is distinguishable from a
 	// deliberate zero; use StartTime and SeedValue.
 	Start     *time.Time                 `json:"start,omitempty"`
@@ -75,6 +81,33 @@ type Scenario struct {
 	Functions map[string]FuncAnswer      `json:"functions,omitempty"`
 	Answers   Answers                    `json:"answers,omitempty"`
 	Expect    *Expect                    `json:"expect,omitempty"`
+}
+
+// IsWorkflow says whether the scenario runs a workflow: it names one, or its
+// inline definition says kind "workflow". Only the kind key is read here; the
+// driver parses the definition properly.
+func (s *Scenario) IsWorkflow() bool {
+	if s.Workflow != "" {
+		return true
+	}
+	if len(s.Definition) == 0 {
+		return false
+	}
+	var k struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(s.Definition, &k)
+	return k.Kind == "workflow"
+}
+
+// InputText is an agent's input: the string it is. A workflow's input is
+// read from Input as the JSON it is; for anything else this is "".
+func (s *Scenario) InputText() string {
+	var t string
+	if json.Unmarshal(s.Input, &t) != nil {
+		return ""
+	}
+	return t
 }
 
 // StartTime is the virtual clock's start.
@@ -183,11 +216,17 @@ type Expect struct {
 	Approvals []ApprovalExpect `json:"approvals,omitempty"`
 	// Effects must each be found among the executed effects. A non-nil empty
 	// list means "no effect happened".
-	Effects   []EffectExpect `json:"effects,omitempty"`
-	Calls     []CallExpect   `json:"calls,omitempty"`
-	Never     []string       `json:"never,omitempty"`
-	Answer    *AnswerExpect  `json:"answer,omitempty"`
-	AllowGaps bool           `json:"allow_gaps,omitempty"`
+	Effects []EffectExpect `json:"effects,omitempty"`
+	Calls   []CallExpect   `json:"calls,omitempty"`
+	Never   []string       `json:"never,omitempty"`
+	Answer  *AnswerExpect  `json:"answer,omitempty"`
+	// Stages is the exact ordered list of stage() names a workflow reached;
+	// a non-nil empty list means none. It has no omitempty so that "none"
+	// survives the stored scenario, which would otherwise read as unchecked.
+	Stages []string `json:"stages"`
+	// Output is a JSON subset of what a workflow returned.
+	Output    json.RawMessage `json:"output,omitempty"`
+	AllowGaps bool            `json:"allow_gaps,omitempty"`
 }
 
 // WaitingFor names what a waiting run is blocked on.

@@ -142,8 +142,8 @@ func TestParseKeepsTimestampLikeText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Input != "2026-03-02" {
-		t.Errorf("input = %q", s.Input)
+	if s.InputText() != "2026-03-02" {
+		t.Errorf("input = %s", s.Input)
 	}
 }
 
@@ -187,7 +187,7 @@ func TestParseErrorsCarryThePath(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	ok := func() *Scenario {
-		return &Scenario{Name: "n", Agent: "a", Input: "i", LLM: []LLMReply{{Text: "t"}}}
+		return &Scenario{Name: "n", Agent: "a", Input: json.RawMessage(`"i"`), LLM: []LLMReply{{Text: "t"}}}
 	}
 	one := json.RawMessage(`1`)
 	msg := "x"
@@ -201,7 +201,7 @@ func TestValidate(t *testing.T) {
 		{"no agent", func(s *Scenario) { s.Agent = "" }, "agent:"},
 		{"agent and definition", func(s *Scenario) { s.Definition = json.RawMessage(`{}`) }, "exclusive"},
 		{"inline definition", func(s *Scenario) { s.Agent = ""; s.Definition = json.RawMessage(`{}`) }, ""},
-		{"no input", func(s *Scenario) { s.Input = "" }, "input: is required"},
+		{"no input", func(s *Scenario) { s.Input = nil }, "input: is required"},
 		{"real model", func(s *Scenario) { s.Model = "real" }, "model probes arrive in phase 2.2"},
 		{"unknown model", func(s *Scenario) { s.Model = "gpt" }, `"gpt" is not scripted or real`},
 		{"scripted without llm", func(s *Scenario) { s.LLM = nil }, "llm: model scripted needs"},

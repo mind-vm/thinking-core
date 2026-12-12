@@ -257,7 +257,11 @@ func (r *simRecorder) report(isEffect func(string) bool) (calls []scenario.CallE
 		// An effect is a call that really would have left the system: the
 		// handler stage answered it (not a gap, not an error) and the gate let
 		// it through.
-		if answered(ev) && (ev.class == sandbox.Write.String() || ev.class == sandbox.Irreversible.String() || isEffect(ev.name)) {
+		// wf.stage and wf.continueAsNew are Writes to the instance's own record,
+		// which production stages and a rolled-back phase takes back; they
+		// never leave the system, and listing them would make expect.effects: []
+		// mean "no stage()" for a workflow.
+		if answered(ev) && !strings.HasPrefix(ev.name, "wf.") && (ev.class == sandbox.Write.String() || ev.class == sandbox.Irreversible.String() || isEffect(ev.name)) {
 			args := e.Args
 			if args == nil {
 				args = []json.RawMessage{}
@@ -268,6 +272,36 @@ func (r *simRecorder) report(isEffect func(string) bool) (calls []scenario.CallE
 		}
 	}
 	return calls, effects, gaps
+}
+
+// stages are the names the script passed to stage(), in the order it reached
+// them. A stage is a gated call, so it comes from the same events as every
+// other call: one that was refused or never ran is not a stage reached.
+func (r *simRecorder) stages() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]callID, 0, len(r.order))
+	for _, id := range r.order {
+		if r.events[id].name == "wf.stage" && answered(r.events[id]) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if ids[i].seq != ids[j].seq {
+			return ids[i].seq < ids[j].seq
+		}
+		return ids[i].index < ids[j].index
+	})
+	var out []string
+	for _, id := range ids {
+		if s := r.seen[id]; s != nil && len(s.args) > 0 {
+			var name string
+			if json.Unmarshal(s.args[0], &name) == nil {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 func answered(ev callEvent) bool {

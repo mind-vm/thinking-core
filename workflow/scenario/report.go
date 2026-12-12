@@ -40,11 +40,15 @@ type Summary struct {
 // Result is one run. Status is completed, waiting, failed, paused, or error
 // for a run the driver itself could not carry out.
 type Result struct {
-	Run        int                        `json:"run"`
-	Status     string                     `json:"status"`
-	WaitingFor *WaitingForInfo            `json:"waiting_for,omitempty"`
-	Answer     string                     `json:"answer"`
-	Failure    string                     `json:"failure"`
+	Run        int             `json:"run"`
+	Status     string          `json:"status"`
+	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
+	Answer     string          `json:"answer"`
+	Failure    string          `json:"failure"`
+	// Stages and Output are a workflow run's, and absent for an agent's, so
+	// the report of an agent scenario is the one it always was.
+	Stages     []string                   `json:"stages,omitempty"`
+	Output     json.RawMessage            `json:"output,omitempty"`
 	Calls      []CallEntry                `json:"calls"`
 	Approvals  []ApprovalEntry            `json:"approvals"`
 	Inputs     []InputEntry               `json:"inputs"`

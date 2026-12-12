@@ -1,0 +1,25 @@
+# A workflow end to end: it reaches two stages, reads the CRM (the scenario
+# answers, as the CRM is the world's own data), hands a mail to an Effect and
+# returns what it learned. The model is never asked, so there is no llm:.
+name: wf-order-flow
+definition:
+  id: order-flow
+  kind: workflow
+  packs: [crm.lookup, mailEffect]
+  allow_irreversible: [mailEffect]
+  code: |
+    stage("lookup");
+    const k = crm.lookup(input.order);
+    stage("notify");
+    const r = mailEffect(k.email);
+    return { customer: k.id, receipt: r.status };
+input: { order: "4711", note: "any JSON" }
+functions:
+  crm.lookup: { returns: { id: "K-7", email: "buchhaltung@mueller.example" } }
+expect:
+  status: completed
+  stages: [lookup, notify]
+  output: { customer: "K-7", receipt: queued }
+  calls: [ { call: crm.lookup, count: 1 } ]
+  effects:
+    - { call: mailEffect, target: "buchhaltung@mueller.example", count: 1 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,8 +80,14 @@ type SimulationRecord struct {
 // engine's own struct has no tags and may be renamed; a stored snapshot must
 // not change meaning when it is.
 type definitionDoc struct {
-	ID                string          `json:"id"`
-	Version           int             `json:"version"`
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+	// Kind, Description, Code and Agents are a workflow's, and absent from an
+	// agent's snapshot, which is therefore the one it always was.
+	Kind              string          `json:"kind,omitempty"`
+	Description       string          `json:"description,omitempty"`
+	Code              string          `json:"code,omitempty"`
+	Agents            map[string]int  `json:"agents,omitempty"`
 	Model             string          `json:"model"`
 	SystemPrompt      string          `json:"system_prompt"`
 	Packs             []string        `json:"packs"`
@@ -90,13 +97,49 @@ type definitionDoc struct {
 	Draft             bool            `json:"draft"`
 }
 
+// simSnapshot is simulations.definition for a workflow: the workflow, and the
+// agent definitions it may call by name. The agents are empty until a
+// workflow can call one (the engine versions with agent()); the shape is fixed
+// now so that a snapshot taken today is still readable then. An agent
+// simulation keeps the flat definitionDoc it always stored.
+type simSnapshot struct {
+	Workflow *definitionDoc           `json:"workflow"`
+	Agents   map[string]definitionDoc `json:"agents"`
+}
+
+// snapshotJSON is what StartSimulation stores for def.
+func snapshotJSON(d Definition, draft bool) ([]byte, error) {
+	if d.Kind != KindWorkflow {
+		return json.Marshal(docOf(d, draft))
+	}
+	doc := docOf(d, draft)
+	return json.Marshal(simSnapshot{Workflow: &doc, Agents: map[string]definitionDoc{}})
+}
+
+// readSnapshot is snapshotJSON's inverse, for either shape.
+func readSnapshot(raw string) (definitionDoc, error) {
+	var snap simSnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return definitionDoc{}, err
+	}
+	if snap.Workflow != nil {
+		return *snap.Workflow, nil
+	}
+	var doc definitionDoc
+	err := json.Unmarshal([]byte(raw), &doc)
+	return doc, err
+}
+
 func (d definitionDoc) definition() Definition {
-	return Definition{ID: d.ID, Version: d.Version, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: d.Packs,
+	return Definition{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: d.Packs,
 		AllowIrreversible: d.AllowIrreversible, Limits: d.Limits, Pricing: d.Pricing}
 }
 
 func docOf(d Definition, draft bool) definitionDoc {
-	return definitionDoc{ID: d.ID, Version: d.Version, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: nonNil(d.Packs),
+	if d.Kind == KindAgent {
+		d.Kind = "" // an agent's snapshot is the one it always was
+	}
+	return definitionDoc{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: nonNil(d.Packs),
 		AllowIrreversible: nonNil(d.AllowIrreversible), Limits: d.Limits, Pricing: d.Pricing, Draft: draft}
 }
 
@@ -110,6 +153,10 @@ const draftID = "draft"
 func ParseDraft(raw json.RawMessage) (Definition, error) {
 	var in struct {
 		ID                string          `json:"id"`
+		Kind              string          `json:"kind"`
+		Description       string          `json:"description"`
+		Code              string          `json:"code"`
+		Agents            []string        `json:"agents"`
 		Model             string          `json:"model"`
 		SystemPrompt      string          `json:"system_prompt"`
 		Packs             []string        `json:"packs"`
@@ -122,14 +169,31 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 	if err := dec.Decode(&in); err != nil {
 		return Definition{}, invalidf("definition: %v", err)
 	}
-	if in.Model == "" {
-		return Definition{}, invalidf("definition: model is required")
+	switch in.Kind {
+	case "", KindAgent:
+		if in.Model == "" {
+			return Definition{}, invalidf("definition: model is required")
+		}
+		if in.Code != "" || len(in.Agents) > 0 {
+			return Definition{}, invalidf("definition: code and agents belong to a workflow; set kind to %q", KindWorkflow)
+		}
+	case KindWorkflow:
+	default:
+		return Definition{}, invalidf("definition: kind must be %q or %q, not %q", KindAgent, KindWorkflow, in.Kind)
 	}
 	if _, err := parsePricing(in.Pricing); err != nil {
 		return Definition{}, invalidf("definition: %v", err)
 	}
 	if in.ID == "" {
 		in.ID = draftID
+	}
+	pins, err := ParseAgentRefs(in.Agents)
+	if err != nil {
+		return Definition{}, invalidf("definition: %v", err)
+	}
+	if in.Kind == KindWorkflow {
+		return Definition{ID: in.ID, Kind: KindWorkflow, Description: in.Description, Code: in.Code, Agents: pins, Model: in.Model,
+			SystemPrompt: in.SystemPrompt, Packs: in.Packs, AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing}, nil
 	}
 	return Definition{ID: in.ID, Model: in.Model, SystemPrompt: in.SystemPrompt, Packs: in.Packs,
 		AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing}, nil
@@ -147,6 +211,21 @@ func inlineDraft(d Definition) (json.RawMessage, error) {
 	}
 	delete(m, "version")
 	delete(m, "draft")
+	if len(d.Agents) > 0 {
+		// The inline form lists agents as `name` or `name@v`, as a definition
+		// file does; the stored doc's map is not that form.
+		refs := make([]string, 0, len(d.Agents))
+		for n, v := range d.Agents {
+			if v > 0 {
+				n += "@" + strconv.Itoa(v)
+			}
+			refs = append(refs, n)
+		}
+		slices.Sort(refs)
+		if m["agents"], err = json.Marshal(refs); err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(m)
 }
 
@@ -162,11 +241,6 @@ func splitAgent(ref string) (string, int, error) {
 	}
 	return id, n, nil
 }
-
-// errWorkflowSimulation is what a workflow is told until its simulation
-// exists. The snapshot a simulation runs from has no room for a workflow's
-// code, so running one would silently simulate something else.
-const errWorkflowSimulation = "a workflow cannot be simulated yet"
 
 // StartSimulation queues a simulation and returns it as queued. Everything the
 // run depends on is read here, once: the definition (inline, or the stored
@@ -197,10 +271,8 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// Held as a Definition and not pushed back through ParseDraft: the
 		// stored form carries fields (version, draft) the scenario's inline
 		// form refuses.
-		if req.Definition.Kind == KindWorkflow {
-			return SimulationRecord{}, invalidf("definition: %s", errWorkflowSimulation)
-		}
-		if def = *req.Definition; def.Model == "" {
+		def = *req.Definition
+		if def.Kind != KindWorkflow && def.Model == "" {
 			return SimulationRecord{}, invalidf("definition: model is required")
 		}
 		if _, err := parsePricing(def.Pricing); err != nil {
@@ -216,7 +288,7 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		if err != nil {
 			return SimulationRecord{}, err
 		}
-		sc.Definition, sc.Agent = inline, ""
+		sc.Definition, sc.Agent, sc.Workflow = inline, "", ""
 	}
 	if err := sc.Validate(); err != nil {
 		return SimulationRecord{}, invalidf("scenario: %v", err)
@@ -240,28 +312,40 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 			return SimulationRecord{}, err
 		}
 	default:
-		id, version, err := splitAgent(sc.Agent)
+		ref, field := sc.Agent, "agent"
+		if sc.Workflow != "" {
+			ref, field = sc.Workflow, "workflow"
+		}
+		id, version, err := splitAgent(ref)
 		if err != nil {
 			return SimulationRecord{}, err
 		}
 		if def, err = loadDefinition(ctx, tx, tenantID, id, version); errors.Is(err, ErrNotFound) {
-			return SimulationRecord{}, invalidf("agent: no definition %q for this tenant", sc.Agent)
+			return SimulationRecord{}, invalidf("%s: no definition %q for this tenant", field, ref)
 		} else if err != nil {
 			return SimulationRecord{}, err
 		}
 	}
-	// After every way a definition is resolved: the snapshot below keeps no
-	// kind or code, so a workflow let through would run as an agent under an
-	// agent's policy with a scripted model.
+	// After every way a definition is resolved. The scenario's kind must match
+	// what it resolved to: a workflow run as an agent would use an agent's
+	// policy with a scripted model, and the reverse would ask no model at all.
+	if wf := def.Kind == KindWorkflow; wf != sc.IsWorkflow() {
+		return SimulationRecord{}, invalidf("scenario %q runs a %s, but %s is a %s; use %s: for it",
+			sc.Name, kindName(sc.IsWorkflow()), def.ID, kindName(wf), kindName(wf))
+	}
 	if def.Kind == KindWorkflow {
-		return SimulationRecord{}, invalidf("agent: %q is a workflow; %s", sc.Agent, errWorkflowSimulation)
+		// What publishing checks: a script that could never run is refused
+		// with its reason, not queued to fail in a worker.
+		if err := checkWorkflowDefinition(def); err != nil {
+			return SimulationRecord{}, invalidf("definition %s: %v", def.ID, err)
+		}
 	}
 	// Refused here, as Simulate refuses it, because the engine ignores a pack
 	// nobody provides: a typo would otherwise be a gap in a finished report.
 	if err := checkPacks(e.opts, def.Packs); err != nil {
 		return SimulationRecord{}, invalidf("definition: %v", err)
 	}
-	defJSON, err := json.Marshal(docOf(def, draft))
+	defJSON, err := snapshotJSON(def, draft)
 	if err != nil {
 		return SimulationRecord{}, err
 	}
@@ -312,7 +396,9 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 
 const simCols = `s.id::text, s.status, s.scenario->>'name', s.created_by, coalesce(s.failure, ''), s.runs,
 	(SELECT count(*) FROM simulation_runs r WHERE r.simulation_id = s.id),
-	s.passed, s.definition->>'id', (s.definition->>'version')::int, (s.definition->>'draft')::boolean,
+	s.passed, coalesce(s.definition->'workflow'->>'id', s.definition->>'id'),
+	coalesce(s.definition->'workflow'->>'version', s.definition->>'version')::int,
+	coalesce(s.definition->'workflow'->>'draft', s.definition->>'draft')::boolean,
 	s.created_at, s.started_at, s.finished_at`
 
 func scanSimulation(row pgx.Row) (SimulationRecord, error) {

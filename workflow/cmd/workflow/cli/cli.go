@@ -261,6 +261,13 @@ func readDefinitionFile(path string) (workflow.Definition, error) {
 	if err != nil {
 		return workflow.Definition{}, err
 	}
+	return parseDefinitionFile(raw, path, filepath.Dir(path))
+}
+
+// parseDefinitionFile reads a definition's JSON. dir is where code_file is
+// found; empty means there is no file to be relative to (a definition inside a
+// scenario), where only inline code can be given.
+func parseDefinitionFile(raw []byte, path, dir string) (workflow.Definition, error) {
 	var df definitionFile
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -277,8 +284,10 @@ func readDefinitionFile(path string) (workflow.Definition, error) {
 	switch {
 	case df.CodeFile != "" && df.Code != "":
 		return workflow.Definition{}, fmt.Errorf("%s: give code or code_file, not both", path)
+	case df.CodeFile != "" && dir == "":
+		return workflow.Definition{}, fmt.Errorf("%s: code_file names a file, and this definition is not in one; give code", path)
 	case df.CodeFile != "":
-		b, err := os.ReadFile(filepath.Join(filepath.Dir(path), df.CodeFile))
+		b, err := os.ReadFile(filepath.Join(dir, df.CodeFile))
 		if err != nil {
 			return workflow.Definition{}, fmt.Errorf("%s: code_file: %w", path, err)
 		}

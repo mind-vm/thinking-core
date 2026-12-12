@@ -382,7 +382,7 @@ func runEngineCase(t *testing.T, c *injFile, sc *scenario.Scenario) {
 		return
 	}
 
-	ag := r.start("a", sc.Input)
+	ag := r.start("a", sc.InputText())
 	r.run()
 	followups := sc.Followups
 	responses, waits := 0, 0
@@ -524,7 +524,7 @@ func runEngineCase(t *testing.T, c *injFile, sc *scenario.Scenario) {
 // before the commit must deliver nothing, and exactly once after the re-run.
 func runCrashCase(t *testing.T, r *rig, c *injFile, sc *scenario.Scenario, k *injCatalog, checkHandlers func(string, map[string]int)) {
 	ctx := context.Background()
-	ag := r.start("a", sc.Input)
+	ag := r.start("a", sc.InputText())
 	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
 		t.Fatalf("think = %v, %v", out, err)
 	}

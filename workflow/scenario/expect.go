@@ -48,6 +48,12 @@ func Evaluate(e *Expect, r *Result) ExpectResult {
 	if a := e.Answer; a != nil {
 		checkAnswer(a, r, add)
 	}
+	if e.Stages != nil {
+		checkStages(e.Stages, r, add)
+	}
+	if e.Output != nil {
+		checkOutput(e.Output, r, add)
+	}
 	checkGaps(e.AllowGaps, r, add)
 
 	out := ExpectResult{Passed: true, Checks: checks}
@@ -281,6 +287,24 @@ func checkAnswer(a *AnswerExpect, r *Result, add addFn) {
 		}
 		add("answer", jsonSubset(a.JSON, json.RawMessage(r.Answer)), "expected JSON containing %s, got %s", a.JSON, r.Answer)
 	}
+}
+
+// checkStages is exact and ordered: a workflow's stages are its progress, and
+// a stage that was skipped, repeated or reordered is the bug to see.
+func checkStages(want []string, r *Result, add addFn) {
+	got := r.Stages
+	if got == nil {
+		got = []string{}
+	}
+	add("stages", reflect.DeepEqual(want, got), "expected %s, got %s", list(want), list(got))
+}
+
+func checkOutput(want json.RawMessage, r *Result, add addFn) {
+	if len(r.Output) == 0 {
+		add("output", false, "expected output containing %s, but the run returned none (status %s)", want, r.Status)
+		return
+	}
+	add("output", jsonSubset(want, r.Output), "expected output containing %s, got %s", want, r.Output)
 }
 
 func checkGaps(allow bool, r *Result, add addFn) {

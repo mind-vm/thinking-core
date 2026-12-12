@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +137,10 @@ func TestSimulation_LeavesNoTraceInTheAgentsTables(t *testing.T) {
 
 	// Scenarios that open an approval, send mail, stage an effect and ask a
 	// question: every path that would write somewhere else.
-	for _, file := range []string{"invoice.yaml", "effect.yaml", "approval_unanswered.yaml", "ask_unanswered.yaml", "sleep.yaml"} {
+	// A workflow simulation too: stages, a Read, an Effect and a continuation
+	// are the writes a workflow would make to the instance's own rows.
+	for _, file := range []string{"invoice.yaml", "effect.yaml", "approval_unanswered.yaml", "ask_unanswered.yaml", "sleep.yaml",
+		"workflow_stages.yaml", "workflow_continue.yaml"} {
 		rec := s.start(loadSim(t, file), 1)
 		s.await(rec.ID)
 	}
@@ -159,8 +163,8 @@ func TestSimulation_LeavesNoTraceInTheAgentsTables(t *testing.T) {
 	if n := s.sim.reals(); n != 0 {
 		t.Errorf("%d real handlers ran", n)
 	}
-	if n := s.count(`SELECT count(*) FROM simulation_runs`); n != 5 {
-		t.Errorf("simulation_runs has %d rows, want 5", n)
+	if n := s.count(`SELECT count(*) FROM simulation_runs`); n != 7 {
+		t.Errorf("simulation_runs has %d rows, want 7", n)
 	}
 }
 
@@ -508,5 +512,57 @@ func TestSimulation_OptionsValidation(t *testing.T) {
 	}
 	if e.opts.SimulationTimeout != 45*time.Second {
 		t.Fatalf("default SimulationTimeout = %s, want half the job timeout", e.opts.SimulationTimeout)
+	}
+}
+
+// A workflow snapshot is {workflow, agents}, and the report is of the
+// workflow as submitted, with its stages and output.
+func TestSimulation_WorkflowSnapshotAndReport(t *testing.T) {
+	s := newSimAPI(t, nil)
+	s.run()
+	rec := s.start(loadSim(t, "workflow_stages.yaml"), 1)
+	rec = s.await(rec.ID)
+	if rec.Status != SimDone || rec.Passed == nil || *rec.Passed != 1 || !rec.Definition.Draft || rec.Definition.ID != "order-flow" {
+		t.Fatalf("record = %+v", rec)
+	}
+	run := rec.Result.Runs[0]
+	if !reflect.DeepEqual(run.Stages, []string{"lookup", "notify"}) || len(run.Output) == 0 {
+		t.Errorf("run = %+v", run)
+	}
+	var raw string
+	if err := s.pool.QueryRow(context.Background(), `SELECT definition::text FROM simulations WHERE id = $1`, rec.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var snap struct {
+		Workflow map[string]any
+		Agents   map[string]any
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil || snap.Workflow["kind"] != "workflow" || snap.Agents == nil || len(snap.Agents) != 0 {
+		t.Errorf("snapshot = %s (%v)", raw, err)
+	}
+
+	// A stored workflow, by name, with a draft replacing it by request.
+	if _, err := s.eng.PutDefinition(context.Background(), s.tenant.ID, Definition{ID: "stored", Kind: KindWorkflow, Code: `stage("s"); return 1;`}); err != nil {
+		t.Fatal(err)
+	}
+	sc := &scenario.Scenario{Name: "stored", Workflow: "stored", Input: json.RawMessage(`null`),
+		Expect: &scenario.Expect{Stages: []string{"s"}, Output: json.RawMessage(`1`)}}
+	if rec = s.await(s.start(sc, 1).ID); rec.Passed == nil || *rec.Passed != 1 || rec.Definition.ID != "stored" || rec.Definition.Version != 1 {
+		t.Errorf("stored workflow: %+v", rec)
+	}
+	draft := Definition{Kind: KindWorkflow, Code: `stage("d"); return 2;`}
+	sc.Expect = &scenario.Expect{Stages: []string{"d"}, Output: json.RawMessage(`2`)}
+	rec, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc, Definition: &draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec = s.await(rec.ID); rec.Passed == nil || *rec.Passed != 1 || !rec.Definition.Draft {
+		t.Errorf("draft workflow: %+v", rec)
+	}
+
+	// Code that publishing would refuse is refused before it is queued.
+	bad := Definition{Kind: KindWorkflow, Code: `if (input) { return 1; }`}
+	if _, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc, Definition: &bad}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad code: %v", err)
 	}
 }

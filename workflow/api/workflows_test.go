@@ -80,19 +80,44 @@ func TestWorkflowOverHTTP(t *testing.T) {
 	}
 }
 
-// A stored workflow named by a scenario must not be simulated as an agent:
-// the snapshot would drop its kind and code, and the scripted model would
-// "run" a definition that never asks a model.
-func TestSimulationRefusesAStoredWorkflow(t *testing.T) {
-	e := newEnv(t, false, 0)
+// A stored workflow named by a scenario is simulated as the workflow it is,
+// with its stages and output in the report, and its snapshot is the
+// {workflow, agents} shape.
+func TestSimulationOfAStoredWorkflow(t *testing.T) {
+	e := newEnv(t, true, 0)
 	var put map[string]any
-	if code := e.call(e.tokenA, "PUT", "/v1/definitions/wf", map[string]any{"kind": "workflow", "code": "return 1;"}, &put); code != http.StatusCreated {
+	if code := e.call(e.tokenA, "PUT", "/v1/definitions/wf", map[string]any{"kind": "workflow", "code": "stage(\"one\");\nreturn { got: input.n };"}, &put); code != http.StatusCreated {
 		t.Fatalf("PUT = %d %v", code, put)
 	}
-	var out map[string]any
-	code := e.call(e.tokenA, "POST", "/v1/simulations", map[string]any{"scenario_yaml": strings.Replace(pongYAML, "agent: d", "agent: wf", 1)}, &out)
-	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "cannot be simulated yet") {
-		t.Fatalf("POST = %d %v, want 400 saying a workflow cannot be simulated yet", code, out)
+	yaml := "name: wf-sim\nworkflow: wf\ninput: { n: 7 }\nexpect:\n  stages: [one]\n  output: { got: 7 }\n"
+	var out struct {
+		ID, Status string
+		Passed     *int
+		Definition struct {
+			ID      string
+			Version int
+		}
+		Result struct {
+			Runs []struct {
+				Stages []string
+				Output map[string]any
+			}
+		}
+	}
+	if code := e.call(e.tokenA, "POST", "/v1/simulations", map[string]any{"scenario_yaml": yaml}, &out); code != http.StatusAccepted {
+		t.Fatalf("POST = %d %+v", code, out)
+	}
+	e.call(e.tokenA, "GET", "/v1/simulations/"+out.ID+"?wait=15s", nil, &out)
+	if out.Status != "done" || out.Passed == nil || *out.Passed != 1 || out.Definition.ID != "wf" || out.Definition.Version != 1 {
+		t.Fatalf("simulation = %+v", out)
+	}
+
+	// The scenario's kind must match: an agent: that names a workflow is the
+	// caller's mistake, told as such.
+	var bad map[string]any
+	code := e.call(e.tokenA, "POST", "/v1/simulations", map[string]any{"scenario_yaml": "name: x\nagent: wf\ninput: hi\nllm:\n  - text: x\n"}, &bad)
+	if code != http.StatusBadRequest || !strings.Contains(bad["error"].(string), "is a workflow") {
+		t.Fatalf("agent: naming a workflow = %d %v", code, bad)
 	}
 }
 

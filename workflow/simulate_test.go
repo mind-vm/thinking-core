@@ -611,7 +611,7 @@ func TestSimulate_ReportHygiene(t *testing.T) {
 	big := strings.Repeat("x", 20<<10)
 	bigJSON, _ := json.Marshal(big)
 	sc := &scenario.Scenario{
-		Name: "hygiene", Agent: "h", Input: "go",
+		Name: "hygiene", Agent: "h", Input: json.RawMessage(`"go"`),
 		LLM: []scenario.LLMReply{{Script: `const s = vault("name"); const b = bulk("a"); const n = bulk("b"); answer("got " + s.length + " " + n)`}},
 		Functions: map[string]scenario.FuncAnswer{
 			"vault": {Answer: scenario.Answer{Returns: json.RawMessage(`"the-vault-value"`)}},
@@ -653,7 +653,7 @@ func TestSimulate_ReportHygiene(t *testing.T) {
 func TestSimulate_FollowupsAndExhaustedModel(t *testing.T) {
 	r := newSimRig(t)
 	sc := &scenario.Scenario{
-		Name: "f", Agent: "m", Input: "one", Followups: []string{"two"},
+		Name: "f", Agent: "m", Input: json.RawMessage(`"one"`), Followups: []string{"two"},
 		LLM: []scenario.LLMReply{{Script: `answer("first")`}, {Script: `answer("second")`}},
 	}
 	def := Definition{ID: "m", Model: "m"}
