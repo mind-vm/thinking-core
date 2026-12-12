@@ -60,6 +60,10 @@ commands:
                                    stop every running instance of one version and retire it:
                                    it starts no more, other versions are untouched
   check --file FILE                check a workflow definition offline, without a database
+  diagram --file FILE [--definitions DIR] | --tenant ID --definition X [--version N]
+          [--format flowjson|mermaid] [--out FILE]
+                                   print a workflow's diagram, derived from its code
+                                   (offline with --file, or the stored version)
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
@@ -94,6 +98,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runKill(ctx, args[1:], stdout, stderr)
 	case "check":
 		err = runCheck(args[1:], stdout, stderr)
+	case "diagram":
+		err = runDiagram(ctx, args[1:], stdout, stderr, opts)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "simulate":

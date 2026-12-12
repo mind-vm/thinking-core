@@ -26,9 +26,10 @@ type AgentInfo struct {
 	Description string
 }
 
-// Options tells the generator which names are what. Names it does not know
-// are plain calls and end up in a "Verarbeitung" box: guessing that an
-// unknown function is a mail or an approval would invent a step.
+// Options tells the generator which names are effects. Pack functions need no
+// list: see kindOf. A call it cannot name is a plain call and ends up in a
+// "Verarbeitung" box: guessing that something is a mail or an approval would
+// invent a step.
 type Options struct {
 	// Agents are the agents the workflow declares (CheckWorkflow needs the
 	// same set, and Generate refuses what it refuses).
@@ -36,9 +37,6 @@ type Options struct {
 	// Effects are the pack functions that act on the outside world; they
 	// become effect nodes, drawn as an action.
 	Effects map[string]bool
-	// Packs are the other gated pack functions; each becomes a code node
-	// named after the function.
-	Packs map[string]bool
 }
 
 // Pos is a position in author coordinates: line 1 is the first line of the

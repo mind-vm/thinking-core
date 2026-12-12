@@ -2,6 +2,7 @@ package diagram
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/dop251/goja/ast"
 )
@@ -69,6 +70,32 @@ func callsIn(n any) []*ast.CallExpression {
 	return out
 }
 
+// calleePath is the dotted name of a callee written as `a.b.c`, and its root
+// `a`. A callee of any other shape (a call result, a bracket access, a
+// parenthesised expression) has no name the script gave it, so it has none.
+func calleePath(c *ast.CallExpression) (path, root string) {
+	var parts []string
+	e := c.Callee
+	for {
+		switch x := e.(type) {
+		case *ast.DotExpression:
+			parts = append(parts, x.Identifier.Name.String())
+			e = x.Left
+			continue
+		case *ast.Identifier:
+			root = x.Name.String()
+			parts = append(parts, root)
+		default:
+			return "", ""
+		}
+		break
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, "."), root
+}
+
 func calleeName(c *ast.CallExpression) string {
 	if id, ok := c.Callee.(*ast.Identifier); ok {
 		return id.Name.String()
@@ -109,4 +136,34 @@ func stmtExpr(s ast.Statement) ast.Expression {
 		}
 	}
 	return nil
+}
+
+var identType = reflect.TypeOf(ast.Identifier{})
+
+// patternNames collects every identifier under a binding target. A pattern
+// holds some as values and some as pointers, so the walk looks at the struct
+// type itself, not at ast.Node. References inside a default
+// (`{a = b}`) come along; that only makes a name count as local, which draws
+// its call as a plain step rather than inventing a pack call.
+func patternNames(v reflect.Value, add func(string)) {
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr:
+		if !v.IsNil() {
+			patternNames(v.Elem(), add)
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			patternNames(v.Index(i), add)
+		}
+	case reflect.Struct:
+		if v.Type() == identType {
+			add(v.Interface().(ast.Identifier).Name.String())
+			return
+		}
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				patternNames(v.Field(i), add)
+			}
+		}
+	}
 }

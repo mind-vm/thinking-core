@@ -55,7 +55,6 @@ func TestRunsMapToDiagramNodes(t *testing.T) {
 	g, err := diagram.Generate(string(code), diagram.Options{
 		Agents:  map[string]diagram.AgentInfo{"klassifizieren": {}, "anschreiben": {}},
 		Effects: map[string]bool{"notify": true},
-		Packs:   map[string]bool{"createInvoice": true, "zahlungsstatus": true},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -220,6 +220,19 @@ binary registers none.
 a principal with the role the script named. Migrations 0011 to 0015 add the
 tables.
 
+**Diagram.** `GET /v1/workflows/{id}/diagram` and `workflow diagram` draw a
+workflow from its code; nothing is stored. A call to a function the script does
+not declare and the language and sandbox do not provide (`createInvoice`,
+`crm.lookup`) is drawn as a step named by its path: it can only be a pack
+function, and no capability is built to find out. What the diagram cannot know
+is which of them are effects, so **the API server and the worker must be given
+the same `Effects`**: a server without them draws `notify` as a plain step while
+the worker delivers it as an effect. `workflow diagram --file def.json
+[--definitions dir] [--format flowjson|mermaid] [--out file]` works offline
+(the directory supplies the agents' descriptions); with `--tenant ID
+--definition X [--version N]` it reads the stored version. Both need a binary
+built with the host's effects, as `serve` does.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <token>`, a tenant token or a
@@ -249,6 +262,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | --- | --- |
 | `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
 | `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
+| `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default) or Mermaid text (`text/plain`); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
 | `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`; `201` |
 | `GET /v1/agents?status=&parent=` | the tenant's agents, newest first (at most 1000); `parent` lists the agents one workflow instance started with `agent()`, each of which names it in `parent_id` |
 | `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |

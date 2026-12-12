@@ -149,6 +149,9 @@ type Engine struct {
 	// hooks are test seams, set only by this package's tests.
 	hooks hooks
 
+	// diagrams caches generated graphs; see DiagramGraph.
+	diagrams diagramCache
+
 	// warned remembers the irreversible functions already reported as not
 	// being an Effect, so the log says it once.
 	warned sync.Map
@@ -468,8 +471,7 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 		}
 		d.Agents = pins
-		sum := sha256.Sum256([]byte(d.Code))
-		d.CodeHash = hex.EncodeToString(sum[:])
+		d.CodeHash = CodeHash(d.Code)
 	}
 	pinning, err := json.Marshal(pins)
 	if err != nil {
