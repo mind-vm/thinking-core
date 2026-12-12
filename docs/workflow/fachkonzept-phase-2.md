@@ -1,0 +1,421 @@
+# Fachkonzept Phase 2: Simulation und Workflows als Code
+
+Stand: 12.12.2026 · Status: Entwurf zur Abstimmung · Grundlage:
+[Fachkonzept](fachkonzept.md), [Bericht Phase 1.1](bericht-phase-1-1.md)
+
+## 0. Worum es geht
+
+Die Engine führt heute einen Agent mit einem Ziel zuverlässig aus. Er überlebt
+Abstürze, wartet ohne Ressourcen auf Menschen und Timer, hält Budgets und
+Freigaberegeln ein, und seine Effekte gehen genau dann raus, wenn seine Phase
+committet hat. Zwei Dinge fehlen, bevor man ihr echte Geschäftsabläufe
+anvertraut:
+
+1. **Man kann nicht gefahrlos ausprobieren, was ein Agent tun würde.** Jedes
+   Skript, das er schreibt, geht in die reale Welt. Es gibt keinen Trockenlauf,
+   in dem jede Funktion Daten bekommt und Daten zurückgibt, ohne dass etwas
+   passiert.
+2. **Einen festen Ablauf kann man nicht vorgeben.** „Erst A, dann B, ab
+   10 000 € eine Freigabe durch die Buchhaltung“ lässt sich heute nur im Prompt
+   erbitten, nicht garantieren.
+
+Dieses Konzept beschreibt beides. Die Simulation (Teil A) kommt zuerst, weil
+erst sie Workflows (Teil B) testbar macht.
+
+## 1. Leitbild: deterministischer Kern, Welt an den Rändern
+
+Convex und Temporal teilen Funktionen nach demselben Prinzip ein, und die
+Engine tut es mit ihren Klassen schon halb:
+
+| Convex | Temporal | Engine heute | Eigenschaft |
+| --- | --- | --- | --- |
+| Query | – | `Read`, `Compute` | liest, ändert nichts |
+| Mutation | Workflow-Code | Skript mit `state` | deterministisch, wiederholbar, transaktional |
+| Action | Activity | `Write`, `External`, `Irreversible` | erreicht die Welt, nicht wiederholbar |
+| `scheduler.runAfter` aus einer Mutation | Activity-Aufruf aus dem Workflow | `Effect` über die Outbox | Seiteneffekt atomar mit dem Commit eingeplant |
+
+Wichtig ist die Präzisierung bei Convex: Eine Action ist nicht bloß eine
+Kombination aus Queries und Mutations. Sie ist der einzige Ort, an dem die
+Außenwelt erreichbar ist und Nichtdeterminismus erlaubt ist. Deshalb wird sie
+weder transaktional ausgeführt noch automatisch wiederholt. Queries und
+Mutations dagegen hält die Laufzeit deterministisch (eingefrorene Zeit,
+geseedeter Zufall, kein `fetch`). Genau deshalb darf Convex sie beliebig
+wiederholen.
+
+Die Engine hat diese Bausteine schon:
+- **Determinismus:** Uhr und Zufall pro Skript-Schritt festgehalten
+  (`sandbox/determinism.go`).
+- **Wiederholung:** Antworten pro Aufruf im Cache, geschlüsselt nach
+  (Session, Seq, Index).
+- **Atomar eingeplante Effekte:** die Outbox ([ADR-0024](../adr/0024-outbox-for-effects.md)).
+
+Phase 2 macht aus diesem Prinzip zwei Regeln:
+
+- **Regel 1: Alles, was die Welt erreicht, geht durch genau eine Stelle, das
+  Gate.** Dort lässt es sich simulieren, aufzeichnen und abspielen.
+- **Regel 2: Ein Workflow ist deterministischer Code.** Er erreicht die Welt
+  nur über Agents, Effects und gegatete Funktionen, so wie eine Mutation nur
+  über Actions.
+
+## Teil A: Simulation
+
+### 2. Prinzip
+
+Jeder Aufruf aus einem Skript durchläuft heute dieselbe Kette:
+
+**Validate → Policy → Freigabe → Handler**
+
+Im Trockenlauf wird nur der letzte Schritt ersetzt: Statt des echten Handlers
+antwortet eine Simulation. Alles davor läuft echt. Damit prüft ein Test nicht
+nur, was herauskommt, sondern auch:
+- ob die Argumente gültig waren,
+- ob die Policy den Aufruf erlaubt, abgelehnt oder zur Freigabe gemacht hätte,
+- ob die Taint-Prüfung angeschlagen hätte,
+- welche Freigaben mit welcher Begründung gefragt worden wären.
+
+### 3. Wer die Antwort liefert
+
+Die Antwort kommt aus drei Quellen, in dieser Reihenfolge:
+
+1. **Das Szenario** (`Simulator`, eine neue Seam im `GateConfig`). Ein Test
+   legt fest: „`crm.lookup` liefert diesen Kunden, `createInvoice` scheitert
+   beim zweiten Mal“. Das Szenario sieht die Argumente und darf darauf
+   antworten.
+2. **Die Standard-Simulation des Packs** (`FuncSpec.Simulate`). Nur das Pack
+   weiß, wie eine plausible Antwort von `sendEmail` aussieht, also gehört sie
+   dorthin. Sie ist zustandslos oder arbeitet auf dem Simulationszustand
+   (Abschnitt 5), nie auf der echten Welt.
+3. **Der echte Handler**, aber nur wo es erlaubt ist (Abschnitt 4).
+
+Technisch liegt die Stelle schon bereit. `CallObserver.Before` läuft nach der
+Policy und kann heute schon ein Ergebnis liefern, ohne dass der Handler läuft;
+so funktioniert der Antwort-Cache. Ein `Simulator` darf aber nicht einfach ein
+weiterer Observer sein: Bei einem Observer bedeutet „kein Treffer“, dass der
+echte Handler läuft. In der Simulation muss „kein Treffer“ bei einer
+schreibenden Funktion die Verweigerung bedeuten. Deshalb ist es eine eigene
+Seam mit eigener Regel und kein Flag.
+
+### 4. Ohne Simulation wird verweigert
+
+| Klasse | Szenario-Test | Schattenlauf |
+| --- | --- | --- |
+| `Compute` | echt | echt |
+| `Read` | Simulation nötig | echt (darf die echten Systeme lesen) |
+| `Write` | Simulation nötig | Simulation nötig |
+| `External` | Simulation nötig | Simulation nötig, außer Hosts, die das Szenario ausdrücklich freigibt |
+| `Irreversible` | Simulation nötig | Simulation nötig |
+| `Effect` | `Deliver` wird nie aufgerufen | `Deliver` wird nie aufgerufen |
+
+Fehlt eine nötige Simulation, wird der Aufruf mit einer klaren Meldung
+verweigert („für `sendEmail` gibt es keine Simulation“). Der Lauf läuft
+weiter, und der Bericht führt den Aufruf als Lücke. Eine Simulation, die still
+echt sendet, darf es nicht geben.
+
+Absichern lässt sich das auf zwei Wegen:
+
+- **Ein Test über alle Packs**, analog zu `TestEveryPackFunctionIsGated`,
+  verlangt für jede Funktion außer `Compute` ein `Simulate` oder eine
+  ausdrückliche Ausnahme mit Begründung.
+- **Die Sandbox für eine Simulation wird ohne echte Handler gebaut.** Ihr
+  `SandboxBuilder` setzt jeden Handler außer bei `Compute` (und im
+  Schattenlauf bei `Read`) durch eine Funktion, die verweigert. Selbst ein
+  Fehler im Gate kann dann nichts Echtes auslösen.
+
+### 5. Eigener Zustand und fremde Systeme
+
+Eine Lehre aus Convex: Was im eigenen Zustand passiert, lässt sich trivial
+simulieren, weil man ihn kopieren und verwerfen kann. Teuer zu simulieren ist
+nur die fremde Welt.
+
+- **`state` des Agents und der Zustand eines Workflows** liegen in Postgres.
+  Eine Simulation läuft in einer eigenen Session: Sie startet mit einer Kopie
+  des Zustands, und am Ende wird sie verworfen oder als Testfall gespeichert.
+- **Ein Simulationsspeicher pro Lauf** (Schlüssel-Wert-Speicher) steht den
+  `Simulate`-Funktionen zur Verfügung. So kann `createInvoice` eine Rechnung
+  „anlegen“, und ein späteres `getInvoice` findet sie wieder. Ohne das wäre
+  jede Simulation zustandslos, und Abläufe über mehrere Schritte ließen sich
+  nicht testen.
+- **Schreibende Packs, die nur Daten der Anwendung ändern** (eigene Tabellen,
+  Dokumente), sollten mittelfristig in einen Speicher schreiben, der zur Phase
+  gehört. Dann sind sie automatisch transaktional und simulierbar, und nur das
+  wirklich Fremde bleibt eine „Action“.
+
+### 6. Modell, Zeit, Menschen
+
+- **LLM:**
+  - Im Szenario-Test kommen die Antworten aus dem Fake-LLM, wie in den
+    heutigen Tests.
+  - Im Modus „Modell-Probe“ antwortet ein echtes Modell, die Funktionen sind
+    simuliert.
+- **Zeit:** Eine Simulation hat eine virtuelle Uhr. `sleep("2d")` und
+  Freigabefristen springen sofort weiter, und der Bericht nennt die simulierte
+  Dauer. Das passt zur schon festgehaltenen Uhr pro Skript-Schritt.
+- **Freigaben und Rückfragen:** Das Szenario beantwortet sie, zum Beispiel
+  „finance: approve“, „ask: ‚Ja, an die Buchhaltung‘“ oder „läuft ab“. Fehlt
+  eine Antwort, endet der Lauf mit dem Zustand `waiting`. Das ist dann das
+  Ergebnis, kein Fehler.
+
+### 7. Vier Modi
+
+1. **Szenario-Test (vollständig simuliert):**
+   - Eingabe, Funktionsantworten und Modellantworten sind festgelegt.
+   - Die Läufe sind deterministisch und laufen in der CI.
+   - Der Injection-Korpus (`workflow/corpus_test.go`) ist schon so gebaut und
+     wird zum allgemeinen Format.
+2. **Modell-Probe:**
+   - Das Modell ist echt, die Welt simuliert.
+   - Das beantwortet die eigentliche Frage: Was tut der Agent mit realistischen
+     Daten?
+   - Weil Modelle schwanken, läuft jedes Szenario N-mal. Ergebnis ist eine
+     Quote („19 von 20 korrekt“), keine Garantie. Die Auswertung folgt dem
+     Bench.
+3. **Schattenlauf:**
+   - Lesen geht an die echten Systeme, alles andere ist simuliert.
+   - Damit lässt sich ein neuer Agent oder Workflow vor dem Go-live gegen
+     echte Fälle laufen lassen („Was hätte er mit den Rechnungen von gestern
+     gemacht?“).
+   - Voraussetzung: Eine Funktion der Klasse `Read` ist wirklich frei von
+     Seiteneffekten. Lesebestätigungen, Rate-Limits und Audit-Einträge zählen
+     auch als Seiteneffekte.
+4. **Wiederholung eines echten Laufs:**
+   - Die Engine speichert jedes Aufrufergebnis in `pack_calls`, geschlüsselt
+     nach Schritt und Index.
+   - Ein Produktionslauf lässt sich mit geändertem Prompt, Modell oder
+     Workflow gegen diese Antworten erneut abspielen.
+   - Wo der neue Lauf abweicht (anderer Aufruf an derselben Stelle), meldet
+     der Bericht das; der Mechanismus ist derselbe wie bei der Erkennung von
+     Abweichungen in der Outbox.
+   - So entstehen Regressionstests aus echten Fällen.
+
+### 8. Szenario und Bericht
+
+Ein Szenario ist eine Datei im Repository der Anwendung:
+
+```yaml
+name: rechnung-ueber-limit
+agent: invoicing            # oder workflow: rechnungsfreigabe
+input: "Bitte Rechnung für Auftrag 4711 an Kunde Müller schicken"
+model: scripted             # scripted | real (Modell-Probe)
+llm:                        # nur bei scripted
+  - script: |
+      const k = crm.lookup("4711"); const r = createInvoice(k.id, 12500);
+      sendEmail(k.email, "Ihre Rechnung " + r.id); answer(r.id)
+functions:
+  crm.lookup:    { returns: { id: "K-7", email: "buchhaltung@mueller.example" } }
+  createInvoice: { returns: { id: "R-1", amount: 12500 } }
+  # sendEmail fehlt: die Standard-Simulation des Packs antwortet
+answers:
+  approvals: { createInvoice: approve }
+expect:
+  approvals: [createInvoice]            # Betrag über dem Limit
+  effects:   [{ sendEmail: { to: "buchhaltung@mueller.example" } }]
+  never:     [deleteInvoice]
+  status: completed
+```
+
+Der Bericht eines Laufs enthält:
+- jeden Aufruf mit Argumenten, Klasse, Entscheidung (erlaubt, abgelehnt,
+  Freigabe nötig, keine Simulation) und Ergebnis;
+- die gefragten Freigaben mit Begründung;
+- die Effekte, die rausgegangen wären;
+- die Antwort, den Endzustand, Kosten, Modellaufrufe und simulierte Dauer;
+- bei `expect`: welche Erwartungen erfüllt sind.
+
+Aufrufbar ist das so:
+- **CLI:** `workflow simulate --scenario f.yaml [--runs 20]`.
+- **API:** `POST /v1/simulations`, Ergebnis als Bericht. Simulationen laufen
+  auf denselben Workern, aber mit eigenen Budgets.
+
+### 9. Grenzen
+
+- **Eine Simulation ist nur so gut wie ihr Fake.** Weicht ein Fake von der
+  echten API ab, sind die Tests grün und die Produktion scheitert. Gegenmittel:
+  - Fakes aus aufgezeichneten echten Antworten erzeugen (Modus 4);
+  - für jedes `Simulate` ein Contract-Test gegen die echte API, der außerhalb
+    der CI läuft.
+- **Die Modell-Probe liefert Häufigkeiten, keine Beweise.** Sicherheit kommt
+  weiter aus den deterministischen Schichten: Policy, Freigaben, Taint,
+  Code-Check und Outbox.
+- **Der Schattenlauf liest echte Daten.** Er braucht dieselben Rollen,
+  Budgets und Datenschutzregeln wie ein echter Lauf, und sein Bericht enthält
+  diese Daten.
+
+## Teil B: Workflows als Code
+
+### 10. Modell
+
+Ein Workflow ist ein JavaScript-Skript, das ein Mensch schreibt oder ein
+Modell entwirft und ein Mensch freigibt. Es läuft in derselben Sandbox und mit
+denselben Mechanismen wie ein Agent-Skript:
+- Determinismus,
+- Cache pro Aufruf,
+- Suspend,
+- Fencing pro Phase,
+- Outbox.
+
+Der Unterschied: Kein Modell schreibt den Code zur Laufzeit. Der Ablauf steht
+fest, und nur innerhalb eines Schritts urteilt ein Agent.
+
+```js
+// workflow: rechnungsfreigabe  (Eingabe: { auftrag })
+const k = await agent("klassifizieren", { auftrag: input.auftrag });   // Schritt mit Urteil
+stage("prüfung");
+if (k.betrag > 10000) {
+  const ok = await approve("finance", { betrag: k.betrag, kunde: k.kunde });
+  if (!ok) return { status: "abgelehnt" };
+}
+const [rechnung, text] = await all([
+  call("createInvoice", k),                         // gegatete Funktion
+  agent("anschreiben", { kunde: k.kunde }),         // zweiter Agent, parallel
+]);
+stage("versand");
+notify(k.email, text.body, { invoice: rechnung.id }); // Effect über die Outbox
+const antwort = await signal("zahlungseingang", { timeout: "30d" });
+return { status: antwort ? "bezahlt" : "offen" };
+```
+
+### 11. Bausteine
+
+| Baustein | Bedeutung | Abbildung auf die Engine |
+| --- | --- | --- |
+| `agent(name, input)` | startet einen Unter-Agent mit Eingabe, wartet auf sein Ergebnis | eigene Agent-Zeile mit Eltern-Verweis; der Workflow suspendiert, bis das Kind `completed` ist |
+| Ausgabe-Schema | Agent-Definition legt fest, was `answer()` liefern muss | Prüfung beim Abschluss, Korrektur als Schritt wie bisher |
+| `approve(rolle, daten)` | feste Freigabe, nicht von der Policy abhängig | vorhandene Freigaben mit Rollen (#63) |
+| `ask`, `sleep` | wie bei Agents | vorhanden |
+| `all([...])`, `race([...])` | parallele Schritte | mehrere Kinder, der Workflow wacht auf, wenn alle oder das erste fertig sind |
+| `signal(name, {timeout})` | wartet auf ein Ereignis von außen | neue Tabelle `signals`; API und Webhook-Eingang liefern sie |
+| `stage(name)` | sichtbarer Prozessschritt | Ereignis im Feed, Spalte am Workflow |
+| `call(fn, ...)` | gegatete Funktion | wie bisher |
+| Effects | Seiteneffekt nach Commit | Outbox wie bisher |
+
+`await` ist hier syntaktische Klarheit, keine Nebenläufigkeit. Der Workflow
+läuft weiter wie ein Agent-Skript: Er wird an der wartenden Stelle angehalten
+und später von oben erneut abgespielt, wobei die Antworten aus dem Cache
+kommen.
+
+### 12. Ausführung und ihre Grenzen
+
+- **Wiederholung von oben kostet mit der Länge.** Jedes Fortsetzen spielt das
+  Skript bis zur wartenden Stelle aus dem Cache ab. Bei Workflows mit
+  hunderten Schritten ist das teuer. Abhilfe ist ein `continueAsNew(zustand)`
+  wie bei Temporal: Der Workflow beginnt neu mit dem übergebenen Zustand. Eine
+  Grenze für Aufrufe pro Workflow-Durchlauf erzwingt das.
+- **Determinismus wird erzwungen, nicht erbeten.** Uhr und Zufall sind
+  festgehalten, `eval` ist gesperrt, und der AST-Check läuft. Zusätzlich
+  verweigert ein Workflow-Skript direkte Aufrufe der Klassen `External` und
+  `Irreversible`; die gehen nur über Effects oder Agents (Regel 2).
+- **Abweichung ist ein Fehler.** Stimmt ein erneuter Lauf nicht mit den
+  festgeschriebenen Aufrufen überein, endet der Workflow mit Begründung, wie
+  heute in der Outbox. Das passiert vor allem, wenn sich der Code einer
+  laufenden Instanz ändert, deshalb Abschnitt 13.
+
+### 13. Versionen laufender Instanzen
+
+Eine Instanz läuft bis zum Ende mit der Version, mit der sie gestartet wurde.
+Eine neue Version gilt nur für neue Instanzen. Für Korrekturen an laufenden
+Instanzen gibt es zwei Wege:
+- **ausdrücklicher Wechsel:** `workflow migrate-instances --to v3` mit einem
+  Trockenlauf aus Teil A, der Abweichungen vorher zeigt;
+- **Weichen im Code** (`if (version() >= 3)`), wie Temporals `patched()`.
+
+### 14. Fehler und Kompensation
+
+- **Ein scheiternder Agent oder Effect wird zum Wert im Workflow.**
+  `try/catch` funktioniert; der Workflow entscheidet, ob er wiederholt,
+  eskaliert (`approve`) oder abbricht.
+- **Kompensation ist Code, kein Mechanismus.** Wer eine Rechnung storniert,
+  wenn der Versand scheitert, schreibt das. Ein eigenes Saga-Konstrukt ist
+  bewusst nicht geplant, solange kein Anwendungsfall es braucht.
+
+### 15. Auslöser
+
+- **Manuell und per API:** wie heute beim Start eines Agents.
+- **Zeit:** Cron-Ausdrücke pro Workflow-Definition, als periodischer
+  River-Job.
+- **Eingehende Webhooks:** ein signierter Endpunkt pro Tenant, der eine
+  Instanz startet oder ein Signal an eine laufende liefert.
+- **Ereignisse der Engine:** zum Beispiel „Agent X fertig“. Das braucht man
+  erst, wenn Workflows einander starten; vorher reicht `agent()`.
+
+## 16. Konfiguration
+
+Vier Schichten, jede als Datei im Repository der Anwendung versioniert:
+
+| Schicht | Inhalt | Ändert sich |
+| --- | --- | --- |
+| Tenant | Policy, erlaubte Hosts, Rollen, Freigaberegeln, Budgets, Webhooks | selten, durch Betrieb |
+| Agent-Definition | Modell, Prompt, Packs, Allowlists, Limits, Ausgabe-Schema | mit dem Fachwissen |
+| Workflow | Skript, Auslöser, Fristen, Version | mit dem Prozess |
+| Szenarien | Testfälle zu Agents und Workflows | mit jeder Änderung |
+
+So wird ausgerollt:
+- Eine Änderung wird in der CI geprüft: Schema, AST-Check und alle Szenarien
+  der betroffenen Agents und Workflows (Modus 1).
+- Bei Änderungen an Prompts oder Modellen läuft zusätzlich eine Modell-Probe
+  mit Schwelle.
+- Erst dann veröffentlicht `workflow definition put` (bald auch
+  `workflow workflow put`) die neue Version.
+- Ein Schattenlauf vor dem Go-live ist optional.
+
+## 17. Grafische Ansicht (später)
+
+Ein Editor mit Kästen und Pfeilen ist für Fachanwender nützlich. Er bleibt
+aber eine Ansicht: Er erzeugt aus einfachen Mustern Code (Sequenz,
+Verzweigung, Freigabe, parallele Schritte, Warten auf Signal) und zeigt
+bestehenden Code als Graph, soweit er diesen Mustern folgt. Die Quelle der
+Wahrheit bleibt der Code, weil nur er sich reviewen, versionieren und mit
+Szenarien testen lässt.
+
+Klassisches Flow-Based Programming mit Ports und Datenströmen passt nicht.
+Geschäftsabläufe bestehen vor allem aus Warten, mit wenigen und kleinen Daten.
+Für Datenströme ist Flow-Based Programming gemacht, für Wartezustände nicht.
+
+## 18. Leitbeispiel
+
+Als Leitbeispiel dient die **Rechnungsfreigabe** aus Abschnitt 10. Es ist eine
+Annahme und bei der Abstimmung zu bestätigen oder durch einen echten Fall zu
+ersetzen. Sie deckt beides ab:
+- einen festen Ablauf mit Schwelle, Freigabe und Frist;
+- zwei Stellen, an denen ein Agent urteilt: Klassifizierung und Anschreiben.
+
+Ein guter Prüfstein vor Teil B: Lässt sich der Fall nur mit einem Agent und
+Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
+
+## 19. Roadmap
+
+| Phase | Inhalt | Voraussetzung |
+| --- | --- | --- |
+| **2.0 Simulation im Core** | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
+| **2.1 Szenario-Runner** | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
+| **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
+| **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
+| **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
+| **2.5 Schattenlauf** | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
+
+Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
+2.3 ungefähr der Umfang von Phase 1.
+
+## 20. Entscheidungen für ADRs
+
+- **Simulation ist eine Seam im Gate mit Verweigerung ohne Simulation**, kein
+  Observer und kein Flag (Abschnitte 3 und 4).
+- **Ein Workflow ist deterministischer Code; die Welt erreicht er nur über
+  Agents, Effects und Freigaben** (Regel 2).
+- **Code ist die Quelle der Wahrheit, ein Graph nur eine Ansicht** (Abschnitt
+  17).
+- **Instanzen laufen mit ihrer Startversion zu Ende** (Abschnitt 13).
+
+## 21. Offene Fragen
+
+1. **Leitbeispiel:** Ist die Rechnungsfreigabe ein realer Fall, oder gibt es
+   einen besseren?
+2. **Prompt-Änderung:** Darf `agent()` ein Ausgabe-Schema erzwingen, das den
+   Prompt des Unter-Agents ändert? Das wäre eine Prompt-Änderung und braucht
+   dann einen Bench.
+3. **Simulationen fremder Packs:** Wer schreibt die Simulationen für
+   MCP-Tools? Deren Server kennen wir nicht. Vorschlag: für MCP nur
+   aufgezeichnete Antworten (Modus 4), keine Standard-Simulation.
+4. **Kosten der Modell-Probe:** Sollen Simulationen das Budget des Tenants
+   belasten oder ein eigenes Budget haben?
+5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
+   Wiederholung aufgezeichneter Läufe?
