@@ -1,0 +1,183 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+// simulationChannel is notified once, in the transaction that finishes a
+// simulation, so a reader waiting on it need not poll.
+const simulationChannel = "workflow_simulations"
+
+// simulationWorker runs one run of one simulation. It is the only place a
+// simulation executes: the API process only inserts jobs, because it has no
+// model client and is not meant to hold a worker's memory.
+type simulationWorker struct {
+	river.WorkerDefaults[SimulationRunArgs]
+	e *Engine
+}
+
+// NextRetry is short and linear. River's default (attempt^4 seconds) is for
+// transient trouble with a shared service; here a retry only repeats work in
+// memory, and the person who asked is waiting for the answer.
+func (w *simulationWorker) NextRetry(job *river.Job[SimulationRunArgs]) time.Time {
+	return time.Now().Add(time.Duration(job.Attempt) * time.Second)
+}
+
+func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRunArgs]) error {
+	e, args := w.e, job.Args
+	var scJSON, defJSON, polJSON string
+	var runs int
+	err := e.pool.QueryRow(ctx,
+		`SELECT scenario::text, definition::text, policy::text, runs FROM simulations WHERE id = $1`, args.SimulationID).
+		Scan(&scJSON, &defJSON, &polJSON, &runs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The tenant (and with it the simulation) was deleted: nothing will
+		// ever read this run.
+		return river.JobCancel(fmt.Errorf("simulation %s no longer exists", args.SimulationID))
+	}
+	if err != nil {
+		return err
+	}
+
+	var exists bool
+	if err := e.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM simulation_runs WHERE simulation_id = $1 AND run = $2)`,
+		args.SimulationID, args.Run).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		// A retry of a job whose result was stored but whose completion was
+		// not, or a duplicate: finish what is left (nothing, normally).
+		return e.storeSimulationRun(ctx, job, nil)
+	}
+
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE simulations SET status = 'running', started_at = now() WHERE id = $1 AND status = 'queued'`, args.SimulationID); err != nil {
+		return err
+	}
+
+	res, err := e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
+	if err == nil && ctx.Err() != nil {
+		// The job was cancelled (shutdown) and the run with it: what it
+		// reports is "stopped", which is not what the scenario does. Hand the
+		// job back instead of storing that as the answer.
+		err = ctx.Err()
+	}
+	if err != nil {
+		if ctx.Err() != nil || job.Attempt < job.MaxAttempts {
+			return err
+		}
+		// The last attempt. Failing the job would leave the simulation
+		// queued forever; an error run says what happened and lets the
+		// simulation finish, like giving up on an agent does.
+		res = scenario.Result{Run: args.Run, Status: scenario.StatusError, Failure: fmt.Sprintf("the run could not be carried out: %v", err)}
+		e.log.Error("workflow: simulation run failed and will not be retried", "simulation", args.SimulationID, "run", args.Run, "error", err)
+	}
+	return e.storeSimulationRun(ctx, job, &res)
+}
+
+// simulateJob runs the stored scenario once. A panic is an error, not a dead
+// worker: a pack's Build or a Simulate that panics must cost one run.
+func (e *Engine) simulateJob(ctx context.Context, args SimulationRunArgs, scJSON, defJSON, polJSON string) (res scenario.Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if e.hooks.beforeSimulate != nil {
+		e.hooks.beforeSimulate(args.SimulationID, args.Run)
+	}
+	sc, err := scenario.Parse([]byte(scJSON))
+	if err != nil {
+		return res, fmt.Errorf("stored scenario: %w", err)
+	}
+	var doc definitionDoc
+	if err := json.Unmarshal([]byte(defJSON), &doc); err != nil {
+		return res, fmt.Errorf("stored definition: %w", err)
+	}
+	if _, err := parseTenantPolicy(json.RawMessage(polJSON)); err != nil {
+		return res, err
+	}
+	o := withSimDefaults(e.opts)
+	in := SimulationInput{Scenario: sc, Definition: doc.definition(), Policy: json.RawMessage(polJSON)}
+	res = simulateRun(ctx, o, in, args.Run)
+
+	// As Simulate does, and per run: the report leaves through here.
+	rep, err := redactReport(o, scenario.NewReport(sc.Name, scenario.DefinitionRef{}, []scenario.Result{res}))
+	if err != nil {
+		return res, err
+	}
+	return rep.Runs[0], nil
+}
+
+// storeSimulationRun records a run (res nil: only look at the totals),
+// completes the job and, when the last run is in, finishes the simulation, all
+// in one transaction. The simulation row is locked first: two jobs finishing
+// together serialise there, so exactly one of them sees the full count and
+// marks it done, and exactly one notifies.
+func (e *Engine) storeSimulationRun(ctx context.Context, job *river.Job[SimulationRunArgs], res *scenario.Result) error {
+	// Its own context: the job's may be the thing that ran out, and a
+	// finished run is worth the few milliseconds to write.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+
+	id := job.Args.SimulationID
+	var runs int
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT runs, status FROM simulations WHERE id = $1 FOR UPDATE`, id).Scan(&runs, &status); err != nil {
+		return err
+	}
+	if res != nil {
+		raw, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		// The key makes a repeated run a no-op, so a rescued job cannot
+		// count twice.
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO simulation_runs (simulation_id, run, passed, report) VALUES ($1, $2, $3, $4::json)
+			 ON CONFLICT DO NOTHING`, id, job.Args.Run, res.Passed(), string(raw))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 1 && res.Status == scenario.StatusError {
+			if _, err := tx.Exec(ctx, `UPDATE simulations SET failure = coalesce(failure, $2) WHERE id = $1`, id, res.Failure); err != nil {
+				return err
+			}
+		}
+	}
+	var finished, passed int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*), count(*) FILTER (WHERE passed) FROM simulation_runs WHERE simulation_id = $1`, id).Scan(&finished, &passed); err != nil {
+		return err
+	}
+	if finished >= runs && (status == SimQueued || status == SimRunning) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE simulations SET status = 'done', passed = $2, finished_at = now(),
+			        started_at = coalesce(started_at, now()) WHERE id = $1`, id, passed); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, simulationChannel, id); err != nil {
+			return err
+		}
+	}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

@@ -256,6 +256,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	role := fs.String("role", "all", "all, server or worker")
 	listen := fs.String("listen", ":8080", "address of the HTTP API (roles all, server)")
 	workers := fs.Int("workers", 4, "phase jobs run at once (roles all, worker)")
+	simWorkers := fs.Int("simulation-workers", 2, "simulated runs worked at once, beside the phase workers (roles all, worker)")
 	doMigrate := fs.Bool("migrate", true, "apply the schema before starting")
 	phaseTimeout := fs.Duration("phase-timeout", 0, "cap on one phase (default 5m)")
 	phaseWindow := fs.Duration("phase-window", 0, "no phase starts after a job has run this long (default 60s)")
@@ -297,7 +298,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		if err != nil {
 			return err
 		}
-		eo.LLM, eo.Workers = client, *workers
+		eo.LLM, eo.Workers, eo.SimulationWorkers = client, *workers, *simWorkers
 	}
 	tp, flushTraces := startTracing(ctx, log)
 	defer flushTraces()

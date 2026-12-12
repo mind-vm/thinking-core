@@ -164,7 +164,21 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
 | `GET /v1/webhooks` | admin: `{webhooks: [{id, url, events, created_at}]}`, never the secret |
 | `DELETE /v1/webhooks/{id}` | admin: stops it and drops what it had not delivered; `204` |
+| `POST /v1/simulations` | `{scenario: {...}` or `scenario_yaml: "..."`, `definition?` (a draft that replaces the scenario's agent), `runs?` (at most 20)`}`; `202`. `400` names the field, `429` over `MaxActiveSimulations` |
+| `GET /v1/simulations/{id}?wait=30s` | status, and the report once `done`; waits up to `wait` (at most 60s) and answers the current state when it runs out |
+| `GET /v1/simulations` | the tenant's simulations, newest first, without reports |
 | `GET /healthz` | no token |
+
+**Simulations.** A simulation runs a scenario against a definition with nothing
+real behind it ([ADR-0025](../docs/adr/0025-simulation-is-a-gate-seam-that-fails-closed.md)),
+as one River job per run on the `simulations` queue (`serve --simulation-workers`,
+default 2; only a process with workers works it, so a `server` process queues
+them and a `worker` or `all` process runs them). It needs the tenant token or a
+principal with the role `simulator`, and leaves rows in `simulations` and
+`simulation_runs` only: no agent, step, approval, event, outbox or webhook row
+([ADR-0026](../docs/adr/0026-simulations-are-jobs-over-in-memory-runs.md)).
+The definition and `tenants.policy` are copied at POST. The report is the one
+`workflow simulate` prints.
 
 **Stream.** Frames are `id: <events.id>`, `event: <type>`, `data: <agentrun.Event JSON>`,
 so a client of `agentloop serve` reads them unchanged. Besides the step types
