@@ -7,6 +7,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 const (
@@ -107,6 +108,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		Model:         def.Model,
 		MaxIterations: def.Limits.MaxIterations,
 		RunTimeout:    e.phaseTimeout(def),
+		ScriptCheck:   scriptcheck.Check,
 		Redactor:      e.opts.Redactor,
 	})
 }
