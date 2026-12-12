@@ -202,3 +202,38 @@ func TestNoFalsePositivesOnShippedScripts(t *testing.T) {
 	}
 	t.Logf("checked %d scripts", len(scripts))
 }
+
+// The walk is reflective, so every kind of node goja can parse has to pass
+// through it without a panic: one that escaped would take a worker down.
+func TestBroadSyntaxDoesNotPanic(t *testing.T) {
+	for name, code := range map[string]string{
+		"generator":         "function* g(){ yield 1; yield* [2] }\nlog([...g()]);",
+		"async":             "async function f(){ await 1 }\nconst h = async () => { await f() };",
+		"labels":            "outer: for (let i=0;i<2;i++){ for(;;){ continue outer } }",
+		"destructuring":     "const {a = 1, b: {c = 2} = {}, ...rest} = state;\nconst [x = 1, , y, ...zs] = [1,2,3];\nlog(a,c,rest,x,y,zs);",
+		"spread":            "const f = (...args) => Math.max(...args);\nlog(f(...[1,2]), {...state});",
+		"accessors":         "const o = { get a(){ return 1 }, set a(v){}, ['k'+1]: 2 };\nlog(o.a);",
+		"optional":          "log(state?.a?.b, state.f?.(1), state?.[0]);",
+		"tagged":            "const t = (s, ...v) => s.raw.join('');\nlog(t`a${1}b`);",
+		"regex flags":       "log(/a+/gi.test('A'), 'x'.replace(/(?<n>x)/u, '$<n>'));",
+		"for in of":         "for (const k in state) log(k);\nfor (const v of [1]) log(v);",
+		"switch":            "switch (state.n) { case 1: log(1); break; default: log(2) }",
+		"try":               "try { throw new Error('x') } catch ({message}) { log(message) } finally { log('f') }",
+		"class fields":      "class A { x = 1; static y = 2; #p = 3; static { A.z = 4 } get p(){ return this.#p } static s(){ return A.y } }\nlog(new A().p);",
+		"exponent":          "log(2 ** 3, (-2) ** 2);",
+		"nullish assign":    "state.a ??= 1; state.b ||= 2; state.c &&= 3;",
+		"do while":          "let i = 0; do { i++ } while (i < 3);\nwhile (i--) {}",
+		"comma conditional": "const z = (1, 2) ? 'a' : 'b';\nlog(z, typeof z, void 0, delete state.q);",
+		"new target":        "function F(){ return new.target }\nlog(new F());",
+		"bigint":            "log(10n ** 2n);",
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panicked: %v", r)
+				}
+			}()
+			_ = check(code)
+		})
+	}
+}

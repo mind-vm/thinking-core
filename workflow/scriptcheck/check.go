@@ -33,7 +33,22 @@ const (
 // A script that does not parse is returned as fine: the sandbox fails it at
 // run time with a syntax error the model already knows how to read, and a
 // second, different message for the same mistake would only confuse.
-func Check(code string) error {
+func Check(code string) (err error) {
+	// The check is the second line and the runtime stubs the first, so
+	// failing open on a bug of our own (the walk is reflective, and goja's
+	// AST may grow fields it cannot read) is right; a panic here would take
+	// the whole worker and every phase in flight down with it.
+	defer func() {
+		if recover() != nil {
+			err = nil
+		}
+	}()
+	return check(code)
+}
+
+// check is Check without the safety net, so a test can see a panic that
+// Check would swallow.
+func check(code string) error {
 	prog, err := parser.ParseFile(nil, "", prefix+code+suffix, 0)
 	if err != nil {
 		return nil
@@ -108,6 +123,9 @@ func (c *checker) walk(v reflect.Value, nested bool) {
 			return
 		}
 		for i := 0; i < v.NumField(); i++ {
+			if !v.Type().Field(i).IsExported() {
+				continue
+			}
 			// DeclarationList repeats statements the body already holds.
 			if v.Type().Field(i).Name == "DeclarationList" {
 				continue
