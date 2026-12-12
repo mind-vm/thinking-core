@@ -87,6 +87,16 @@ func (c *Clock) Now() time.Time {
 	return c.now
 }
 
+// Set puts the clock at t. It exists for one caller, the simulation of a wait
+// for several agents: they start together and each takes as long as its own
+// sleeps, so the clock goes back to the start for the next one and on to the
+// instant the wait is decided. Nothing else may rewind it.
+func (c *Clock) Set(t time.Time) {
+	c.mu.Lock()
+	c.now = t.UTC()
+	c.mu.Unlock()
+}
+
 // Advance moves the clock forward by d. A zero or negative d is ignored:
 // time running backwards would let a deadline that passed become pending
 // again, and a driver computing a negative wait has a bug the report should

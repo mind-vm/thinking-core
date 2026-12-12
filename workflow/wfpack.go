@@ -142,7 +142,7 @@ func approveArgs(c sandbox.Call) (role string, data json.RawMessage, ttl time.Du
 		return "", nil, 0, fmt.Errorf("approve: ttl must be a number of milliseconds or a duration like ms(\"2d\"), got %v", c.Arg(2))
 	}
 	if c.Arg(2) != nil {
-		if !(ms >= 1) || time.Duration(ms)*time.Millisecond > maxApproveTTL {
+		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxApproveTTL.Milliseconds()) {
 			return "", nil, 0, fmt.Errorf("approve: ttl must be between 1ms and 365 days, got %v", c.Arg(2))
 		}
 		ttl = time.Duration(ms) * time.Millisecond
@@ -326,9 +326,17 @@ func (p waitPayload) lists(id string) bool { return slices.Contains(p.Children, 
 
 // waitModeAll resumes the script when every child has ended (agent() and all());
 // waitModeRace when the first has (race()).
+//
+// waitModeCancel is not a wait for anything: it ends at once and kills the
+// children it lists that have not ended. The lib uses it when an all() or
+// race() fails after it has started some agents (a later thunk throws, or a
+// thunk has the wrong shape), because the error is catchable, a script that
+// catches it goes on, and agents nobody will read would otherwise keep
+// running and spending until the instance ends.
 const (
-	waitModeAll  = "all"
-	waitModeRace = "race"
+	waitModeAll    = "all"
+	waitModeRace   = "race"
+	waitModeCancel = "cancel"
 )
 
 // maxWaitTimeout is the longest a wait may be given. Like an approval's TTL, a
@@ -588,8 +596,8 @@ func waitSpec(env wfEnv) sandbox.FuncSpec {
 
 func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 	mode, _ := c.Arg(0).(string)
-	if mode != waitModeAll && mode != waitModeRace {
-		return waitPayload{}, fmt.Errorf("wait: mode must be %q or %q, got %v", waitModeAll, waitModeRace, c.Arg(0))
+	if mode != waitModeAll && mode != waitModeRace && mode != waitModeCancel {
+		return waitPayload{}, fmt.Errorf("wait: mode must be %q, %q or %q, got %v", waitModeAll, waitModeRace, waitModeCancel, c.Arg(0))
 	}
 	raw, ok := c.Arg(1).([]any)
 	if !ok || len(raw) == 0 || len(raw) > env.maxChildren {
@@ -604,18 +612,20 @@ func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 		p.Children[i] = id
 	}
 	p.Stage, _ = c.Arg(2).(string)
-	var ms float64
-	switch n := c.Arg(3).(type) {
-	case nil:
-	case int64:
-		ms = float64(n)
-	case float64:
-		ms = n
-	default:
-		return waitPayload{}, fmt.Errorf("wait: timeout must be a number of milliseconds or a duration like ms(\"1h\"), got %v", c.Arg(3))
-	}
 	if c.Arg(3) != nil {
-		if !(ms >= 1) || time.Duration(ms)*time.Millisecond > maxWaitTimeout {
+		// In float64, and before any conversion: a Duration of 1e13
+		// milliseconds wraps negative (a deadline in the past that kills every
+		// child at once) and Infinity converts however the platform likes.
+		var ms float64
+		switch n := c.Arg(3).(type) {
+		case int64:
+			ms = float64(n)
+		case float64:
+			ms = n
+		default:
+			return waitPayload{}, fmt.Errorf("wait: timeout must be a number of milliseconds or a duration like ms(\"1h\"), got %v", c.Arg(3))
+		}
+		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxWaitTimeout.Milliseconds()) {
 			return waitPayload{}, fmt.Errorf("wait: timeout must be between 1ms and 365 days, got %v", c.Arg(3))
 		}
 		p.TimeoutMs = int64(ms)
@@ -728,9 +738,13 @@ const workflowLibJS = `
   };
 
   // all() and race() run each thunk once, in order, with agent() collecting
-  // instead of waiting, then wait once over every child. A thunk that does
-  // not start an agent (approve) has already run by then, and in all() its
-  // value is simply kept in its place.
+  // instead of waiting, then wait once over every child. A branch is
+  // () => agent(name, input): it must start exactly one agent and return that
+  // handle. A branch that starts none (approve) has already run by the time
+  // the wait begins, and in all() its value is kept in its place. Anything
+  // else (two agents, a handle passed on as input, a member read off the
+  // handle) would wait on the wrong set of children or on none, so it is an
+  // error even for a stored version that CheckWorkflow never saw.
   //
   // all(): resumes when every child has ended, so one slow branch holds back
   // the others' failures; it then throws for the first failed branch in the
@@ -739,16 +753,31 @@ const workflowLibJS = `
   // {index, value}, and throws if that first one did not end well.
   // {timeout} (ms, or ms("1h")) kills the children still running when it
   // passes and throws WorkflowTimeout, which a script can catch.
+  //
+  // Whatever is checkable is checked before the first thunk runs, so a bad
+  // call starts nothing. If a thunk or a spawn still throws after earlier
+  // ones started agents, those are cancelled before the error goes on (a
+  // 'cancel' wait, which kills them in the commit that ends it): the error is
+  // catchable, and a script that catches it must not be left paying for
+  // agents nobody reads.
+  var maxTimeout = 365 * 86400000;
   function parallel(kind, thunks, opts) {
+    var shape = kind + '([() => agent(name, input), ...], {timeout})';
     if (!Array.isArray(thunks) || thunks.some(function (t) { return typeof t !== 'function'; })) {
-      throw new Error(kind + ': the first argument is an array of functions, as ' + kind + '([() => agent("a", x), () => agent("b", x)])');
+      throw new Error(kind + ': the first argument is an array of functions, as ' + shape);
     }
     if (opts !== undefined && opts !== null) {
       if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'timeout'; })) {
         throw new Error(kind + ': the second argument is an options object like {timeout: ms("1h")}');
       }
     }
-    var timeout = opts && opts.timeout !== undefined ? g.ms(opts.timeout) : null;
+    var timeout = null;
+    if (opts && opts.timeout !== undefined && opts.timeout !== null) {
+      timeout = g.ms(opts.timeout);
+      if (typeof timeout !== 'number' || !isFinite(timeout) || timeout < 1 || timeout > maxTimeout) {
+        throw new Error(kind + ': timeout must be between 1ms and 365 days, got ' + String(opts.timeout));
+      }
+    }
     if (thunks.length === 0) {
       if (kind === 'race') throw new Error('race: needs at least one branch');
       return [];
@@ -758,23 +787,35 @@ const workflowLibJS = `
     var outer = collecting;
     collecting = handles;
     try {
-      for (var i = 0; i < thunks.length; i++) values.push(thunks[i]());
+      for (var i = 0; i < thunks.length; i++) {
+        var before = handles.length;
+        var v = thunks[i]();
+        var added = handles.length - before;
+        if (added === 0 && kind === 'all') { values.push(v); continue; }
+        if (added !== 1 || v !== handles[before]) {
+          throw new Error(kind + ': branch ' + i + ' must start exactly one agent and return it, as () => agent(name, input); ' +
+            'started ' + added + ' and returned ' + (v instanceof Pending ? 'a handle' : 'something else') + '. Put anything else before the ' + kind + '() call');
+        }
+        values.push(v);
+      }
+    } catch (e) {
+      collecting = outer;
+      if (handles.length > 0) {
+        wf.wait('cancel', handles.map(function (h) { return h.id; }), current);
+      }
+      throw e;
     } finally {
       collecting = outer;
     }
-    var pending = values.filter(function (v) { return v instanceof Pending; });
-    if (kind === 'race' && pending.length !== values.length) {
-      throw new Error('race: every branch must start an agent, as () => agent("name", input)');
-    }
-    if (pending.length === 0) return values;
-    var ids = pending.map(function (p) { return p.id; });
+    if (handles.length === 0) return values;
+    var ids = handles.map(function (p) { return p.id; });
     var v = wf.wait(kind, ids, current, timeout);
     if (v.timedOut) {
       throw WorkflowTimeout(kind + '() timed out after ' + timeout + 'ms; the agents still running were killed');
     }
     if (kind === 'race') {
       var w = v.results[v.winner];
-      if (!w.ok) throw failure(pending[v.winner].name, w);
+      if (!w.ok) throw failure(handles[v.winner].name, w);
       return { index: v.winner, value: w.value };
     }
     var out = [];

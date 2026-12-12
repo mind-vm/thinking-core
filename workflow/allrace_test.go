@@ -3,7 +3,9 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +18,6 @@ import (
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 	"github.com/mind-vm/thinking-core/workflow/internal/pgtest"
-	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
 // all() starts both children, waits once, and hands back their answers in the
@@ -159,19 +160,134 @@ catch (e) { return e.name; }`, []string{"hung"})
 	}
 }
 
-// ms("...") is accepted as the timeout, and a bad one is refused before any
-// child starts being waited for.
+// A timeout that cannot be honoured is refused before any child starts: the
+// script never sees a half-started fan-out, and nothing is left running.
 func TestAllRace_TimeoutOptionIsChecked(t *testing.T) {
-	r := newChildRig(t, map[string][]string{"hang-m": {fakellm.Hang}}, nil)
-	r.defineAgent("hung", "hang-m")
+	for _, tc := range []struct{ name, timeout string }{
+		{"negative", `-5`}, {"overflows a duration", `1e13`}, {"infinite", `Infinity`}, {"not a number", `NaN`}, {"zero", `0`},
+		{"over a year", `ms("400d")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newChildRig(t, map[string][]string{"hang-m": {fakellm.Hang}}, nil)
+			r.defineAgent("hung", "hang-m")
+			r.defineParent("wf", `
+let msg = "no error";
+try { race([() => agent("hung", "x")], { timeout: `+tc.timeout+` }); } catch (e) { msg = e.message; }
+sleep(300);
+return msg;`, []string{"hung"})
+			r.run()
+			ag := r.startInstance("wf", `null`)
+			got := r.waitStatus(ag.ID, StatusCompleted, wait)
+			if got.Output == nil || !strings.Contains(*got.Output, "timeout must be") {
+				t.Fatalf("output = %v", got.Output)
+			}
+			if cs := r.children(ag.ID); len(cs) != 0 {
+				t.Fatalf("%d children were started before the timeout was refused", len(cs))
+			}
+			// The call itself must not have been made: a spawn that was staged
+			// and then dropped with the script's answer would leave no child
+			// either, so the children alone do not show the refusal came first.
+			if n := r.count(`SELECT count(*) FROM pack_calls WHERE session_id = $1 AND name = 'wf.spawn'`, ag.ID); n != 0 {
+				t.Fatalf("%d spawns were made before the timeout was refused", n)
+			}
+		})
+	}
+}
+
+// The engine side refuses the same, for a stored version whose script never
+// went through the lib's check: in float64 first, because a Duration of 1e13
+// milliseconds wraps and would put the deadline in the past.
+func TestAllRace_WaitArgsRefuseUnrepresentableTimeouts(t *testing.T) {
+	id := "6f1c1d1e-3b0a-5c7e-9a42-7d2f0c8b1a55"
+	env := wfEnv{maxChildren: 5}
+	call := func(timeout any) (waitPayload, error) {
+		return waitArgs(sandbox.Call{Name: "wf.wait", Args: []any{"all", []any{id}, "s", timeout}}, env)
+	}
+	for _, bad := range []any{1e13, math.Inf(1), math.Inf(-1), math.NaN(), float64(-5), float64(0), 0.5, int64(1e13), "1h"} {
+		if _, err := call(bad); err == nil {
+			t.Errorf("timeout %v was accepted", bad)
+		}
+	}
+	for _, good := range []any{float64(1), int64(60000), float64(365 * 24 * 3600 * 1000)} {
+		p, err := call(good)
+		if err != nil || p.TimeoutMs < 1 {
+			t.Errorf("timeout %v: %+v %v", good, p, err)
+		}
+	}
+	if p, err := call(nil); err != nil || p.TimeoutMs != 0 {
+		t.Errorf("no timeout: %+v %v", p, err)
+	}
+}
+
+// Every thunk starts exactly one agent and returns it. Anything else would wait
+// on the wrong set of children or on none, and orphan the rest, so the lib
+// refuses it at run time too (CheckWorkflow refuses it at put time, but a
+// stored version is not checked again), names the allowed form, and the
+// children already started are cancelled.
+func TestAllRace_ThunkShapesAreRefusedAndNothingIsOrphaned(t *testing.T) {
+	for _, tc := range []struct{ name, call string }{
+		{"a handle passed on as input", `all([() => { const r = agent("a", "x"); return agent("b", r); }])`},
+		{"a member of the handle", `all([() => agent("a", "x").x])`},
+		{"two agents in one race branch", `race([() => { agent("a", "x"); return agent("b", "y"); }, () => agent("a", "z")])`},
+		{"a thunk that returns another handle", `all([() => { agent("a", "x"); return 7; }])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newChildRig(t, map[string][]string{"a-m": {fakellm.Hang, fakellm.Hang, fakellm.Hang}, "b-m": {fakellm.Hang, fakellm.Hang}}, nil)
+			r.defineAgent("a", "a-m")
+			r.defineAgent("b", "b-m")
+			r.defineParent("wf", `return 1;`, []string{"a", "b"})
+			// A stored version is not checked again, so the shapes CheckWorkflow
+			// refuses are put in place behind its back.
+			if _, err := r.pool.Exec(context.Background(), `UPDATE definitions SET code = $1 WHERE id = 'wf'`, `
+let msg = "no error";
+try { `+tc.call+`; } catch (e) { msg = e.message; }
+sleep(4000);
+return msg;`); err != nil {
+				t.Fatal(err)
+			}
+			r.run()
+			ag := r.startInstance("wf", `null`)
+			// While the script sleeps, every child it started must be gone.
+			eventually(t, "the script to have caught and be sleeping", wait, func() bool { return r.agent(ag.ID).Status == StatusSleeping })
+			cs := r.children(ag.ID)
+			if len(cs) == 0 {
+				t.Fatal("no child was started, so the test proves nothing")
+			}
+			for _, c := range cs {
+				if c.Status != StatusKilled {
+					t.Fatalf("child %s is %s while the script sleeps, want killed (an orphan)", c.DefinitionID, c.Status)
+				}
+			}
+			got := r.waitStatus(ag.ID, StatusCompleted, wait)
+			if got.Output == nil || !strings.Contains(*got.Output, "exactly one agent") || !strings.Contains(*got.Output, `() => agent(name, input)`) {
+				t.Fatalf("output = %v, want the allowed form named", got.Output)
+			}
+		})
+	}
+}
+
+// A thunk that throws after an earlier one started an agent leaves nobody
+// running: the lib cancels the handles it collected before it rethrows, so a
+// script that catches the error and goes on is not paying for agents nobody
+// reads.
+func TestAllRace_LaterThunkThrowingCancelsEarlierChildren(t *testing.T) {
+	r := newChildRig(t, map[string][]string{"a-m": {fakellm.Hang}}, nil)
+	r.defineAgent("a", "a-m")
 	r.defineParent("wf", `
-try { race([() => agent("hung", "x")], { timeout: -5 }); return "no error"; }
-catch (e) { return e.message; }`, []string{"hung"})
+let msg = "no error";
+try { all([() => agent("a", "x"), () => agent("a", "")]); } catch (e) { msg = e.message; }
+sleep(4000);
+return msg;`, []string{"a"})
 	r.run()
 	ag := r.startInstance("wf", `null`)
+	eventually(t, "the script to be sleeping", wait, func() bool { return r.agent(ag.ID).Status == StatusSleeping })
+	cs := r.children(ag.ID)
+	if len(cs) != 1 || cs[0].Status != StatusKilled {
+		t.Fatalf("children = %+v, want the one started agent killed", cs)
+	}
 	got := r.waitStatus(ag.ID, StatusCompleted, wait)
-	if got.Output == nil || !strings.Contains(*got.Output, "timeout must be between") {
-		t.Fatalf("output = %v", got.Output)
+	if got.Output == nil || !strings.Contains(*got.Output, "first message") {
+		t.Fatalf("output = %v, want the later thunk's own error", got.Output)
 	}
 }
 
@@ -391,38 +507,67 @@ func TestAllRace_DeadlineEndsAnOpenWait(t *testing.T) {
 	}
 }
 
-// A simulation has no children yet, so a workflow that fans out must end as a
-// gap (a failed run that says why) and never wait for agents nobody starts.
-// PR7a's simulated children and PR9's docs replace this expectation.
-func TestAllRace_SimulationFailsClosed(t *testing.T) {
-	for _, call := range []string{`all([() => agent("clerk", "x")])`, `race([() => agent("clerk", "x"), () => agent("clerk", "y")])`} {
-		sc, err := scenario.Parse([]byte(`
-name: fan-out
-definition:
-  id: fan
-  kind: workflow
-  agents: [clerk]
-  code: |
-    return ` + call + `;
-input: null
-expect:
-  status: failed
-  allow_gaps: true
-`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := newSimRig(t)
-		done := make(chan scenario.Result, 1)
-		go func() { done <- r.one(sc, draftOf(t, sc), "") }()
-		select {
-		case res := <-done:
-			if res.Status == scenario.StatusCompleted || len(res.Gaps) == 0 {
-				t.Fatalf("%s: status %s gaps %+v failure %q, want a gap and no completion", call, res.Status, res.Gaps, res.Failure)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatalf("%s: the simulation hung", call)
-		}
+// A paused instance is not woken by anything, so its deadline does not
+// deliver: it looks again later, and leaves the wait and the children as they
+// were.
+func TestAllRace_DeadlineOnAPausedParentSnoozes(t *testing.T) {
+	w := newWaitingRig(t)
+	slow := w.insertChild(w.parent, 7, 0, StatusRunning, "")
+	if got := w.waitAt(2, waitPayload{Mode: waitModeAll, Children: []string{slow}, TimeoutMs: 60000}); got.Status != StatusWaiting {
+		t.Fatalf("parent is %s", got.Status)
+	}
+	if err := w.eng.Pause(context.Background(), w.tenant.ID, w.parent); err != nil {
+		t.Fatal(err)
+	}
+	before := w.agent(w.parent)
+	err := w.fireDeadline(2)
+	var snooze *river.JobSnoozeError
+	if !errors.As(err, &snooze) {
+		t.Fatalf("a deadline on a paused parent returned %v, want a snooze", err)
+	}
+	after := w.agent(w.parent)
+	if after.Status != StatusPaused || after.Version != before.Version || len(after.PendingResume) != 0 || w.status(slow) != StatusRunning {
+		t.Fatalf("the deadline touched a paused parent: %+v, child %s", after, w.status(slow))
+	}
+	// Resumed, it waits again and the next firing delivers.
+	if err := w.eng.Resume(context.Background(), w.tenant.ID, w.parent, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.fireDeadline(2); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.agent(w.parent); !strings.Contains(string(got.PendingResume), `"timedOut":true`) {
+		t.Fatalf("after resume: %s %s", got.Status, got.PendingResume)
+	}
+}
+
+// A race decided while the parent is paused keeps its result for the resume
+// and still kills the losers: they would otherwise run on, unread, until
+// somebody resumes the parent.
+func TestAllRace_RaceDecidedWhilePausedKeepsResultAndKillsLosers(t *testing.T) {
+	w := newWaitingRig(t)
+	a := w.insertChild(w.parent, 7, 0, StatusRunning, "")
+	b := w.insertChild(w.parent, 7, 1, StatusRunning, "")
+	if got := w.waitAt(2, waitPayload{Mode: waitModeRace, Children: []string{a, b}}); got.Status != StatusWaiting {
+		t.Fatalf("parent is %s", got.Status)
+	}
+	if err := w.eng.Pause(context.Background(), w.tenant.ID, w.parent); err != nil {
+		t.Fatal(err)
+	}
+	w.endChild(t, b, "completed")
+	got := w.agent(w.parent)
+	if got.Status != StatusPaused {
+		t.Fatalf("parent is %s, want it to stay paused", got.Status)
+	}
+	var p pendingResume
+	if err := json.Unmarshal(got.PendingResume, &p); err != nil {
+		t.Fatalf("no pending resume kept: %v", err)
+	}
+	if !strings.Contains(string(p.Value), `"winner":1`) || !strings.Contains(string(p.Value), `out-`+b) {
+		t.Fatalf("kept %s", p.Value)
+	}
+	if s := w.status(a); s != StatusKilled {
+		t.Fatalf("loser is %s, want killed", s)
 	}
 }
 

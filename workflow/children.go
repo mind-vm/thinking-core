@@ -126,7 +126,7 @@ type waitVerdict struct {
 // rerun, a test and a simulation can all agree on). timedOut ends either at
 // once, for the deadline job: whatever had not ended is reported killed.
 func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID string, p waitPayload, timedOut bool) (waitVerdict, error) {
-	if p.Mode != waitModeAll && p.Mode != waitModeRace {
+	if p.Mode != waitModeAll && p.Mode != waitModeRace && p.Mode != waitModeCancel {
 		return waitVerdict{}, fmt.Errorf("workflow: agent %s waits in mode %q, which this engine does not know", parentID, p.Mode)
 	}
 	rows, err := tx.Query(ctx,
@@ -177,7 +177,7 @@ func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID
 			// Reported as the kill the caller is about to make, so the
 			// script never sees a child "running" that no longer will.
 			kill = append(kill, id)
-			results = append(results, unfinishedChildResult(id, r.name, timedOut))
+			results = append(results, unfinishedChildResult(id, r.name, p.Mode, timedOut))
 			continue
 		}
 		end := childEnd{ID: id, Name: r.name, Status: Status(r.status), Failure: r.failure, Output: r.output}
@@ -281,7 +281,7 @@ func waitDecision(mode string, ended []bool, timedOut bool) (done bool, winner i
 		}
 	}
 	switch {
-	case timedOut:
+	case timedOut || mode == waitModeCancel:
 		return true, winner
 	case mode == waitModeRace:
 		return winner >= 0, winner
@@ -292,10 +292,13 @@ func waitDecision(mode string, ended []bool, timedOut bool) (done bool, winner i
 // unfinishedChildResult is what a wait delivers for a child it ends the wait
 // without: reported as the kill that follows, so the script never sees a child
 // "running" that no longer will.
-func unfinishedChildResult(id, name string, timedOut bool) map[string]any {
+func unfinishedChildResult(id, name, mode string, timedOut bool) map[string]any {
 	why := "the agent lost the race and was killed"
-	if timedOut {
+	switch {
+	case timedOut:
 		why = "the agent was killed when the wait timed out"
+	case mode == waitModeCancel:
+		why = "the agent was cancelled because the script gave up on the group it belonged to"
 	}
 	return map[string]any{"id": id, "name": name, "status": string(StatusKilled), "ok": false, "error": why}
 }
