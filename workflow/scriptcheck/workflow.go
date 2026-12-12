@@ -103,9 +103,6 @@ type wfChecker struct {
 	// run at depth 0 (or as an all/race thunk), because the diagram reads a
 	// function body as "code", not as a step.
 	depth int
-	// thisDepth counts the non-arrow functions around the walk: at 0, `this`
-	// is the global object of the wrapper, an alias route to the builtins.
-	thisDepth int
 	// noBranch is above 0 inside the right operand of ||, && and ??, where a
 	// waiting call would be a branch the diagram cannot label.
 	noBranch int
@@ -195,8 +192,6 @@ func (c *wfChecker) node(n any) bool {
 			c.reject(x.Function, "async functions and generators are not available in a workflow: every call waits by itself. Write a plain function.")
 			return true
 		}
-		c.thisDepth++
-		defer func() { c.thisDepth-- }()
 		c.fn(func() {
 			c.walk(reflect.ValueOf(x.Name))
 			c.walk(reflect.ValueOf(x.ParameterList))
@@ -229,18 +224,19 @@ func (c *wfChecker) node(n any) bool {
 		}
 	case *ast.FieldDefinition:
 		if !x.Computed {
-			c.thisDepth++
 			c.fn(func() { c.walk(reflect.ValueOf(x.Initializer)) })
-			c.thisDepth--
 			return true
 		}
 	case *ast.WithStatement:
 		c.reject(x.With, "with is not available: it can rebind any name, including the builtins, at run time. Use plain variables.")
 		return true
 	case *ast.ThisExpression:
-		if c.thisDepth == 0 {
-			c.reject(x.Idx, "`this` at the top of a workflow is the global object, which would reach the builtins under another name. Builtins are called only by name, as `agent(...)`; use a variable instead.")
-		}
+		// Refused everywhere, not only at the top: scripts are not strict, so
+		// `this` in any plain function called without a receiver -- including
+		// a method taken off its object, `const f = o.m; f()` -- is the global
+		// object, and `g.agent(...)` on it is a builtin call the diagram reads
+		// as a property access.
+		c.reject(x.Idx, "`this` is not available in a workflow: in a function called on its own it is the global object, which would reach the builtins under another name. Builtins are called only by name, as `agent(...)`; pass values as arguments instead.")
 		return true
 	case *ast.BracketExpression:
 		if name, ok := literalKey(x.Member); ok && builtins[name] {
