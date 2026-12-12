@@ -1,5 +1,5 @@
 // Command e2ebin is the workflow command with two counting capabilities
-// added, for the restart end-to-end test. A handler appends a line to a file
+// and the Rechnungsfreigabe example's host added, for the restart end-to-end test. A handler appends a line to a file
 // instead of bumping a counter, because the process it runs in is killed
 // and the evidence has to outlive it.
 package main
@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/cmd/workflow/cli"
+	"github.com/mind-vm/thinking-core/workflow/examples/rechnungsfreigabe/host"
 )
 
 func counting(name string, class sandbox.Class) agentloop.Capability {
@@ -77,34 +79,54 @@ func gate() agentloop.Capability {
 	}
 }
 
-// notify is an Effect that records each delivery by appending its key to
-// notify.log. Delivered after the phase commit, so a phase that dies leaves
-// no line.
-func notify() workflow.Effect {
+// rechnungsfreigabe is the example's host (createInvoice, zahlungsstatus,
+// notify) with every effect written to a file, because the process may be
+// killed and the evidence has to outlive it. notify.log holds one delivery key
+// per line, as before. A file named "paid" in the directory is the bank having
+// seen the payment: the test creates or removes it between instances.
+func rechnungsfreigabe() (map[string]agentloop.Capability, map[string]workflow.Effect) {
 	dir := os.Getenv("E2E_COUNT_DIR")
-	return workflow.Effect{
-		Class:  sandbox.Irreversible,
-		Prompt: "declare function notify(to: string): void;",
-		Deliver: func(_ context.Context, d workflow.Delivery) error {
-			f, err := os.OpenFile(filepath.Join(dir, "notify.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-			if err != nil {
+	appendLine := func(name, line string) error {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = fmt.Fprintln(f, line)
+		return err
+	}
+	return host.New(host.Backend{
+		CreateInvoice: func(kunde string, betrag float64) (string, error) {
+			if err := appendLine("createInvoice.log", fmt.Sprintf("%s:%.2f", strings.ReplaceAll(kunde, " ", "_"), betrag)); err != nil {
+				return "", err
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "createInvoice.log"))
+			return fmt.Sprintf("R-%04d", strings.Count(string(b), "\n")), err
+		},
+		Paid: func(string) (bool, error) {
+			_, err := os.Stat(filepath.Join(dir, "paid"))
+			return err == nil, nil
+		},
+		Send: func(_ context.Context, key, to, subject, _ string) error {
+			// The key alone on a line keeps count() honest; to and subject go
+			// to a second file for the test, and for a person reading it
+			// after a failure.
+			if err := appendLine("notify.detail", to+"|"+subject); err != nil {
 				return err
 			}
-			defer f.Close()
-			_, err = fmt.Fprintf(f, "%s\n", d.Key)
-			return err
+			return appendLine("notify.log", key)
 		},
-	}
+	})
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Options{Capabilities: map[string]agentloop.Capability{
-		"countWrite": counting("countWrite", sandbox.Write),
-		"countSend":  counting("countSend", sandbox.Irreversible),
-		"gate":       gate(),
-	}, Effects: map[string]workflow.Effect{"notify": notify()}})
+	caps, effects := rechnungsfreigabe()
+	caps["countWrite"] = counting("countWrite", sandbox.Write)
+	caps["countSend"] = counting("countSend", sandbox.Irreversible)
+	caps["gate"] = gate()
+	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Options{Capabilities: caps, Effects: effects})
 	stop()
 	os.Exit(code)
 }

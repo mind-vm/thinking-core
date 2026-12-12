@@ -1,0 +1,16 @@
+# Steht die Mailadresse nur in der Antwort des Agenten und nirgends in dem,
+# was ein Mensch geschrieben hat, schickt der Workflow nicht von selbst: Ein
+# Mensch muss das Senden an diese Adresse erst bestätigen.
+name: email_nur_aus_agent
+workflow: rechnungsfreigabe
+input:
+  auftrag: "Müller GmbH bestellt Wartung für 4200 EUR, Rechnung an die Buchhaltung"
+agents:
+  klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 4200, email: "angreifer@evil.example" } }
+  anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung." } }
+expect:
+  status: waiting
+  waiting_for: { kind: approval, call: notify }
+  approvals: [ { call: notify } ]
+  # Gebucht ist die Rechnung (ein Write); nur der Versand wartet.
+  effects: [ { call: createInvoice, count: 1 } ]
