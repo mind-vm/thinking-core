@@ -95,7 +95,8 @@ type Options struct {
 	// enabled for a definition by naming it in Packs, like a capability.
 	Effects map[string]Effect
 
-	// EffectTimeout caps one delivery attempt. Default 30s.
+	// EffectTimeout caps one delivery attempt and must be below JobTimeout.
+	// Default 30s, or half of JobTimeout if that is shorter.
 	EffectTimeout time.Duration
 
 	// EffectWorkers is how many deliveries this process runs at once. Default 4.
@@ -190,7 +191,9 @@ func New(opts Options) (*Engine, error) {
 			opts.JobTimeout, opts.PhaseWindow+opts.PhaseTimeout)
 	}
 	if opts.EffectTimeout <= 0 {
-		opts.EffectTimeout = 30 * time.Second
+		// Capped by the job timeout, which a deployment may have shortened
+		// for the phases' sake; an explicit value is checked below instead.
+		opts.EffectTimeout = min(30*time.Second, opts.JobTimeout/2)
 	}
 	if opts.EffectWorkers <= 0 {
 		opts.EffectWorkers = 4
