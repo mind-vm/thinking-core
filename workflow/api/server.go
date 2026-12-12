@@ -75,6 +75,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("PUT /v1/definitions/{id}", s.admin(s.putDefinition))
 	mux.HandleFunc("GET /v1/definitions/{id}", s.getDefinition)
 	mux.HandleFunc("GET /v1/definitions/{id}/versions/{version}", s.getDefinition)
+	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/kill", s.admin(s.killVersion))
+	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/unwatch", s.admin(s.unwatch))
 	mux.HandleFunc("POST /v1/simulations", s.simulator(s.createSimulation))
 	mux.HandleFunc("GET /v1/simulations", s.simulator(s.listSimulations))
 	mux.HandleFunc("GET /v1/simulations/{id}", s.simulator(s.getSimulation))

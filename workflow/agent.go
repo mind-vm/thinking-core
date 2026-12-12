@@ -100,6 +100,16 @@ type Definition struct {
 	// PutDefinition and, if one is stored anyway, pauses the agent.
 	Pricing   json.RawMessage
 	CreatedAt time.Time
+
+	// WatchCount is how many instances of this version are watched: the
+	// watch stays open until that many have completed. PutDefinition takes
+	// zero as the default (20). The rest is the engine's: how many have
+	// completed, when the watch closed (nil while it is open) and when the
+	// version was retired by KillVersion (nil while it can start instances).
+	WatchCount     int
+	WatchCompleted int
+	WatchEndedAt   *time.Time
+	RetiredAt      *time.Time
 }
 
 // Agent is an addressable identity with an assignment and a status. In the
@@ -121,9 +131,12 @@ type Agent struct {
 	Failure       string
 	// Kind is its definition's kind. Stage and Output are a workflow
 	// instance's: the stage it last reached and what it returned.
-	Kind             string
-	Stage            string
-	Output           *string
+	Kind   string
+	Stage  string
+	Output *string
+	// Watched marks an instance started while its version's watch was open.
+	// It is fixed at start: closing the watch later does not unwatch it.
+	Watched          bool
 	BudgetMicros     *int64
 	BudgetUsedMicros int64
 	CreatedAt        time.Time

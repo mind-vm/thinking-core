@@ -49,7 +49,7 @@ func TestFencing_EpochBumpedBetweenStepAndCommit(t *testing.T) {
 	if n := r.count(`SELECT count(*) FROM agent_inbox WHERE consumed_at IS NULL`); n != 1 {
 		t.Fatalf("the fenced phase consumed the message: %d unconsumed", n)
 	}
-	if n := r.count(`SELECT count(*) FROM events WHERE agent_id = $1 AND type <> 'status'`, ag.ID); n != 0 {
+	if n := r.count(`SELECT count(*) FROM events WHERE agent_id = $1 AND type NOT IN ('status', 'watched')`, ag.ID); n != 0 {
 		t.Fatalf("a fenced phase published %d events", n)
 	}
 

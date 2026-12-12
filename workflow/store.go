@@ -20,7 +20,7 @@ const agentCols = `id::text, tenant_id::text, definition_id, definition_version,
 	coalesce(waiting_reason, ''), wake_at, suspension::text, pending_resume::text, coalesce(failure, ''),
 	budget_micros, budget_used_micros, created_at, updated_at,
 	coalesce((SELECT d.kind FROM definitions d WHERE d.tenant_id = agents.tenant_id AND d.id = agents.definition_id AND d.version = agents.definition_version), 'agent'),
-	coalesce(stage, ''), output`
+	coalesce(stage, ''), output, watched`
 
 func scanAgent(row pgx.Row) (Agent, error) {
 	var (
@@ -29,7 +29,7 @@ func scanAgent(row pgx.Row) (Agent, error) {
 		susp, resm *string
 	)
 	err := row.Scan(&a.ID, &a.TenantID, &a.DefinitionID, &a.DefinitionVersion, &status, &a.Epoch, &a.Version, &a.RunID,
-		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &a.Stage, &a.Output)
+		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &a.Stage, &a.Output, &a.Watched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Agent{}, ErrNotFound
 	}
@@ -61,11 +61,13 @@ func loadDefinition(ctx context.Context, q pgstore.Querier, tenantID, id string,
 	)
 	err := q.QueryRow(ctx,
 		`SELECT id, version, kind, description, code, code_hash, agents::text, model, system_prompt, packs, allow_irreversible,
-		        limits::text, pricing::text, created_at
+		        limits::text, pricing::text, created_at,
+		        watch_count, watch_completed, watch_ended_at, retired_at
 		 FROM definitions WHERE tenant_id = $1 AND id = $2 AND ($3 = 0 OR version = $3)
 		 ORDER BY version DESC LIMIT 1`, tenantID, id, version).
 		Scan(&d.ID, &d.Version, &d.Kind, &d.Description, &d.Code, &d.CodeHash, &pinning, &d.Model, &d.SystemPrompt, &d.Packs,
-			&d.AllowIrreversible, &limits, &pricng, &d.CreatedAt)
+			&d.AllowIrreversible, &limits, &pricng, &d.CreatedAt,
+			&d.WatchCount, &d.WatchCompleted, &d.WatchEndedAt, &d.RetiredAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Definition{}, fmt.Errorf("%w: definition %q", ErrNotFound, id)
 	}

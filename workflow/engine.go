@@ -425,6 +425,12 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	if d.Limits.BudgetMicros != nil && *d.Limits.BudgetMicros < 0 {
 		return Definition{}, fmt.Errorf("%w: definition %s: limits.budget_micros must not be negative", ErrInvalidDefinition, d.ID)
 	}
+	switch {
+	case d.WatchCount < 0:
+		return Definition{}, fmt.Errorf("%w: definition %s: watch_count must not be negative", ErrInvalidDefinition, d.ID)
+	case d.WatchCount == 0:
+		d.WatchCount = DefaultWatchCount
+	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return Definition{}, err
@@ -450,12 +456,12 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
-		                          kind, description, code, code_hash, agents)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json
+		                          kind, description, code, code_hash, agents, watch_count)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
 		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
-		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning)).
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
@@ -490,6 +496,10 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 	if err != nil {
 		return Agent{}, err
 	}
+	watched, err := lockOpenVersion(ctx, tx, tenantID, def)
+	if err != nil {
+		return Agent{}, err
+	}
 	message, state, err := startMessage(def, spec)
 	if err != nil {
 		return Agent{}, err
@@ -503,8 +513,8 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 		return Agent{}, err
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros) VALUES ($1, $2, $3, $4, $5, $6)`,
-		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros); err != nil {
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, watched) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, watched); err != nil {
 		return Agent{}, fmt.Errorf("workflow: insert agent: %w", err)
 	}
 	if _, err := tx.Exec(ctx,
@@ -512,7 +522,8 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 		id, message, state); err != nil {
 		return Agent{}, fmt.Errorf("workflow: insert inbox: %w", err)
 	}
-	if err := addEvent(ctx, tx, tenantID, id, nil, "status", map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
+	if err := statusEvent(ctx, tx, Agent{ID: id, TenantID: tenantID, DefinitionID: def.ID, DefinitionVersion: def.Version, Watched: watched},
+		StatusCreated, StatusRunning, map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
 		return Agent{}, err
 	}
 	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: id}, nil); err != nil {

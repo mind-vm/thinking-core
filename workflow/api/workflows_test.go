@@ -95,3 +95,61 @@ func TestSimulationRefusesAStoredWorkflow(t *testing.T) {
 		t.Fatalf("POST = %d %v, want 400 saying a workflow cannot be simulated yet", code, out)
 	}
 }
+
+// Killing a version over HTTP answers how many it stopped, retires the
+// version (a start is then a 409), and is the tenant's admin to do; unwatch
+// closes the watch.
+func TestKillVersionAndUnwatchOverHTTP(t *testing.T) {
+	e := newEnv(t, true, 0)
+	tok := e.tokenA
+	for i := 0; i < 2; i++ {
+		if code := e.call(tok, "PUT", "/v1/definitions/napper", map[string]any{
+			"kind": "workflow", "code": "sleep(3600000);\nreturn 1;", "watch_count": 3,
+		}, nil); code != http.StatusCreated {
+			t.Fatalf("PUT = %d", code)
+		}
+	}
+	var a struct {
+		ID      string
+		Watched bool
+	}
+	if code := e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "napper", "version": 1, "input": 1}, &a); code != http.StatusCreated || !a.Watched {
+		t.Fatalf("POST agent = %d %+v, want a watched instance", code, a)
+	}
+	e.waitStatus(tok, a.ID, "sleeping")
+
+	var def struct {
+		WatchCount int `json:"watch_count"`
+	}
+	if e.call(tok, "GET", "/v1/definitions/napper/versions/1", nil, &def); def.WatchCount != 3 {
+		t.Fatalf("watch_count = %d, want 3", def.WatchCount)
+	}
+	if code := e.call(e.tokenB, "POST", "/v1/definitions/napper/versions/1/kill", nil, nil); code != http.StatusNotFound {
+		t.Fatalf("another tenant killed a version: %d", code)
+	}
+	var out map[string]int
+	if code := e.call(tok, "POST", "/v1/definitions/napper/versions/1/kill?hard=true", nil, &out); code != http.StatusOK || out["killed"] != 1 {
+		t.Fatalf("kill = %d %v, want {killed:1}", code, out)
+	}
+	e.waitStatus(tok, a.ID, "killed")
+	if code := e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "napper", "version": 1, "input": 1}, nil); code != http.StatusConflict {
+		t.Fatalf("start on a killed version = %d, want 409", code)
+	}
+	if code := e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "napper", "version": 2, "input": 1}, nil); code != http.StatusCreated {
+		t.Fatalf("start on the other version = %d, want 201", code)
+	}
+	for _, p := range []string{"/v1/definitions/napper/versions/9/kill", "/v1/definitions/napper/versions/x/kill", "/v1/definitions/nobody/versions/1/kill"} {
+		if code := e.call(tok, "POST", p, nil, nil); code != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404", p, code)
+		}
+	}
+	if code := e.call(tok, "POST", "/v1/definitions/napper/versions/2/unwatch", nil, nil); code != http.StatusNoContent {
+		t.Fatalf("unwatch = %d", code)
+	}
+	var d2 struct {
+		WatchEndedAt *string `json:"watch_ended_at"`
+	}
+	if e.call(tok, "GET", "/v1/definitions/napper/versions/2", nil, &d2); d2.WatchEndedAt == nil {
+		t.Fatal("unwatch left the watch open")
+	}
+}
