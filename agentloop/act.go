@@ -94,6 +94,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	}
 	jsSpan.End()
 
+	if args.Kind == kindProgram {
+		return l.finishProgram(ctx, env, pending, jsCode, ret, execErr)
+	}
+
 	resultContent := logs
 	var result resultArgs
 	if execErr != nil {
@@ -240,6 +244,47 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		return r, err
 	}
 	return out, nil
+}
+
+// finishProgram ends a program run after its script ran to completion or
+// threw. It writes exactly one step, the terminal one, and none of the
+// agent's machinery: there is no model to tell a held answer, a failed check
+// or a budget to, and no later turn to carry a result into. One step also
+// means a crash cannot leave the run open with no pending script, which the
+// next Step would hand to the model.
+func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep, jsCode string, ret json.RawMessage, execErr error) (StepResult, error) {
+	// Nobody can re-run this script once the run has its terminal step.
+	defer func() { _ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq) }()
+
+	if execErr != nil {
+		clean, location, _ := describeScriptError(execErr.Error(), jsCode, 0)
+		content := clean
+		if location != "" {
+			content += "\n" + location
+		}
+		if err := l.write(ctx, env, RunStep{StepType: "error", Content: content}); err != nil {
+			return StepResult{Outcome: OutcomeContinue}, err
+		}
+		l.emit(env.req.OnEvent, RunEvent{Type: "error", Content: content})
+		return StepResult{Outcome: OutcomeFailed, Status: "error"}, fmt.Errorf("agentloop: program failed: %s", l.cfg.Redactor.Apply(content))
+	}
+
+	// Before the response, as for an agent: a Step that fails here has
+	// written nothing, so its retry runs the script again.
+	stateIn := env.state
+	if len(ret) > 0 && !bytes.Equal(ret, stateIn) {
+		if err := l.persistState(ctx, env, ret); err != nil {
+			return StepResult{Outcome: OutcomeContinue}, err
+		}
+	}
+	env.state = ret
+	// An answer is final here whatever the script logged: the logs have no
+	// reader, so there is nothing to hold the answer back for.
+	answerText, _ := env.sb.TakeAnswer()
+	env.sb.TakeNotices()
+	r, err := l.respond(ctx, env, answerText, nil, CallTokens{})
+	r.State = env.state
+	return r, err
 }
 
 // replayDeterminism is what the stored script's clock and randomness are

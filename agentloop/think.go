@@ -67,6 +67,18 @@ func (l *loop) scriptArgs(reply string, sigs []string, tokens CallTokens) json.R
 	return l.marshalTurnArgs(a)
 }
 
+// programArgs is scriptArgs for a script the host supplied: the same clock
+// and seed, marked so that Act and advance know the model was never asked.
+func (l *loop) programArgs() json.RawMessage {
+	a := assistantTurnArgs{Kind: kindProgram}
+	a.ClockMs = l.cfg.Now().UnixMilli()
+	var b [8]byte
+	if _, err := io.ReadFull(l.cfg.Entropy, b[:]); err == nil {
+		a.Seed = binary.LittleEndian.Uint64(b[:])
+	}
+	return l.marshalTurnArgs(a)
+}
+
 func (l *loop) marshalTurnArgs(a assistantTurnArgs) json.RawMessage {
 	b, err := json.Marshal(a)
 	if err != nil {

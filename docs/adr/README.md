@@ -143,6 +143,7 @@ it bears on.
 | [0024](0024-outbox-for-effects.md) | Outbox for effects: delivered iff the phase committed | Exploring | Medium |
 | [0025](0025-simulation-is-a-gate-seam-that-fails-closed.md) | Simulation is a gate seam, and it fails closed | Exploring | Medium |
 | [0026](0026-simulations-are-jobs-over-in-memory-runs.md) | Simulations are jobs over in-memory runs, isolated from agents | Exploring | Medium |
+| [0027](0027-a-workflow-is-a-program-run-of-the-agent-loop.md) | A workflow is a program run of the agent loop | Exploring | Low |
 
 ## Lineage
 

@@ -818,6 +818,15 @@ catchable error in the script, carrying the reason. Suspend and resume steps
 never reach the prompt. `SleepPack` is opt-in so the core prompt stays
 minimal.
 
+A host that writes the script itself starts a *program run* with
+`StepRequest{Message, Script}`: the model is never asked, the run ends with
+one `response` (the `answer()` text) or `error` step, and it suspends and
+resumes like any other. `sandbox.SuspendEvent` is the wait for something the
+host delivers (a child run's output, a signal); it is answered with
+`ResumeDelivered` and a `Value`, which stays in the resume step's `ToolArgs`
+and never in its content, because stores read that content as human text. See
+[ADR-0027](docs/adr/0027-a-workflow-is-a-program-run-of-the-agent-loop.md).
+
 ## Reasoning models and thought signatures
 
 Gemini 3 attaches an opaque `thought_signature` to every reply and needs

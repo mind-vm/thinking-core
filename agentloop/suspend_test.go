@@ -569,3 +569,32 @@ func TestStep_RedactsJSONEscapedSecretInApprovalArgs(t *testing.T) {
 		t.Fatal("no suspend step stored")
 	}
 }
+
+// An event is answered only by a delivery, and a delivery answers nothing
+// else: a child's output must not be able to approve a call or stand in for
+// a person's answer.
+func TestStep_ResumeKindsMatchTheirReasons(t *testing.T) {
+	w := newWorld()
+	r := suspendRig(w, `danger(); answer("x")`)
+	res := suspendedAt(t, r, "go")
+	if _, err := r.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: res.Suspend.Call, Kind: agentloop.ResumeDelivered, Value: json.RawMessage(`1`)}}); !errors.Is(err, agentloop.ErrNotSuspended) {
+		t.Errorf("a delivery answered an approval: %v", err)
+	}
+
+	in := suspendRig(newWorld(), `ask({type: "text", message: "name?"}); answer("x")`)
+	got := suspendedAt(t, in, "go")
+	if _, err := in.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: got.Suspend.Call, Kind: agentloop.ResumeDelivered, Value: json.RawMessage(`"x"`)}}); !errors.Is(err, agentloop.ErrNotSuspended) {
+		t.Errorf("a delivery answered an input: %v", err)
+	}
+
+	p, _ := programRig(t)
+	ev, err := startProgram(t, p, `waitEvent()`)
+	if err != nil || ev.Suspend == nil {
+		t.Fatalf("%+v %v", ev, err)
+	}
+	for _, k := range []agentloop.ResumeKind{agentloop.ResumeAnswered, agentloop.ResumeGranted, agentloop.ResumeWoke} {
+		if _, err := p.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: ev.Suspend.Call, Kind: k}}); !errors.Is(err, agentloop.ErrNotSuspended) {
+			t.Errorf("%s answered an event: %v", k, err)
+		}
+	}
+}

@@ -31,6 +31,12 @@ const (
 	correctionStaleCode = "stale_code"
 )
 
+// kindProgram marks a run whose script the host supplied (StepRequest.Script).
+// It is stamped on the run's user and execute_js steps, so a run that lost
+// its script to a crash is still known to be a program and never handed to
+// the model.
+const kindProgram = "program"
+
 // noTextArrived stands in for the assistant turn of an empty reply that
 // still used output tokens, so the model is told what it "said".
 const noTextArrived = "(no text arrived)"
@@ -51,6 +57,16 @@ type assistantTurnArgs struct {
 	// existed has neither; see replayDeterminism.
 	ClockMs int64  `json:"clock_ms,omitempty"`
 	Seed    uint64 `json:"seed,omitempty"`
+}
+
+// isProgram reports whether the run was started with a host-supplied script.
+func isProgram(run []RunStep) bool {
+	for i := range run {
+		if (run[i].StepType == "user" || run[i].StepType == "execute_js") && decodeTurnArgs(run[i].ToolArgs).Kind == kindProgram {
+			return true
+		}
+	}
+	return false
 }
 
 // resultArgs is the ToolArgs of an execute_js_result step: the two facts

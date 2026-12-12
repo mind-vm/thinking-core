@@ -29,6 +29,12 @@ const (
 	SuspendSleep SuspendReason = "sleep"
 	// SuspendInput waits for a person's answer to ask().
 	SuspendInput SuspendReason = "input"
+	// SuspendEvent waits for the host to deliver something (a child run's
+	// output, a signal); its payload and its value are whatever the host
+	// defines. It is a reason of its own, not SuspendInput reused, so that
+	// nothing which answers a person's question (an input endpoint, a
+	// scenario's ask answerer) mistakes a machine's wait for one.
+	SuspendEvent SuspendReason = "event"
 )
 
 // SuspendError is what a handler, an Approvals or an InputRequester returns
@@ -97,9 +103,10 @@ type SleepPayload struct {
 // every earlier suspension of the same script on its next execution, keyed by
 // call Index, so the script gets through each one the way it did before.
 type Resolution struct {
-	// Kind is "granted" or "denied" (approval), "answered" (input), "woke" (sleep).
+	// Kind is "granted" or "denied" (approval), "answered" (input), "woke" (sleep),
+	// "delivered" (event).
 	Kind string `json:"kind"`
-	// Value is the answer to an input, as JSON.
+	// Value is the answer to an input, or what an event delivered, as JSON.
 	Value json.RawMessage `json:"value,omitempty"`
 	// Reason accompanies a denial, so the script's error can say why.
 	Reason string `json:"reason,omitempty"`
