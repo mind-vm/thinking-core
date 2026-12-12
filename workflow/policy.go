@@ -17,6 +17,34 @@ type tenantPolicy struct {
 	// AllowHosts are hosts an External call may reach unasked. Exact host
 	// names: a wildcard that is easy to write is easy to write too broadly.
 	AllowHosts []string `json:"allow_hosts"`
+	// Approvers say who may decide which approvals. The first rule that
+	// matches decides, so a narrow rule has to be listed before a broad one.
+	Approvers []approverRule `json:"approvers"`
+}
+
+// approverRule names the roles that may decide the calls it matches. A rule
+// with neither functions nor classes matches every call.
+type approverRule struct {
+	Functions []string `json:"functions"`
+	Classes   []string `json:"classes"`
+	Roles     []string `json:"roles"`
+}
+
+func (r approverRule) matches(fn, class string) bool {
+	return (len(r.Functions) == 0 || slices.Contains(r.Functions, fn)) &&
+		(len(r.Classes) == 0 || slices.Contains(r.Classes, class))
+}
+
+// approverRoles are the roles of whoever may decide a call. Without a
+// matching rule it is the default role, never "anyone": a tenant that wrote
+// no rules still gets a person who is meant to decide.
+func (p tenantPolicy) approverRoles(fn, class string) []string {
+	for _, r := range p.Approvers {
+		if r.matches(fn, class) {
+			return r.Roles
+		}
+	}
+	return []string{defaultApproverRole}
 }
 
 // policyFor is the sandbox.Policy of one agent. Nothing is denied outright:

@@ -219,7 +219,7 @@ func TestBudget_PauseThenResumeAfterApproval(t *testing.T) {
 	if err != nil || len(as) != 1 {
 		t.Fatalf("approvals = %v, %v", as, err)
 	}
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, as[0].ID, Decision{Approve: true, By: "t"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, as[0].ID, Decision{Approve: true, Actor: Actor{Name: "t", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	// Approved, the script runs, and the think after it is refused.

@@ -47,6 +47,10 @@ commands:
   tenant create --name NAME        create a tenant and print its token (once)
   definition put --tenant ID --file FILE
                                    publish a new version of a definition
+  principal create --tenant ID --name NAME --roles a,b
+                                   create a principal and print its token (once)
+  principal revoke --tenant ID --name NAME
+                                   end a principal's access
 
 environment:
   WORKFLOW_DATABASE_URL   Postgres connection string
@@ -70,6 +74,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runTenant(ctx, args[1:], stdout, stderr)
 	case "definition":
 		err = runDefinition(ctx, args[1:], stdout, stderr)
+	case "principal":
+		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

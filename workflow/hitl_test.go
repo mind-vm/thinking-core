@@ -137,7 +137,7 @@ func TestE2E_ApprovalSurvivesARestart(t *testing.T) {
 	e2 := newEngine(t, pool2, r.llm, func(o *Options) { f.with(o) })
 	runWorker(t, e2)
 
-	if err := e2.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := e2.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
@@ -172,7 +172,7 @@ try { countSend("x") } catch (e) { state.why = String(e.message) }`),
 	ap := r.waitApproval("pending")
 	r.waitStatus(ag.ID, StatusWaiting, wait)
 
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Reason: "not today", By: "bob"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Reason: "not today", Actor: Actor{Name: "bob", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
@@ -229,7 +229,7 @@ func TestE2E_AskIsAnsweredByAPerson(t *testing.T) {
 	if err != nil || len(ins) != 1 || !strings.Contains(string(ins[0].Request), "Shall I go on?") {
 		t.Fatalf("inputs = %+v, %v", ins, err)
 	}
-	if err := r.eng.Answer(ctx, r.tenant.ID, ins[0].ID, json.RawMessage(`true`), "carol"); err != nil {
+	if err := r.eng.Answer(ctx, r.tenant.ID, ins[0].ID, json.RawMessage(`true`), Actor{Name: "carol"}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
@@ -255,7 +255,7 @@ func TestDecide_OneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	got := r.agent(ag.ID)
@@ -277,7 +277,7 @@ func TestDecide_OneTransaction(t *testing.T) {
 	}
 
 	// Decided once: the second answer finds nothing to decide.
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: false}); !errors.Is(err, ErrState) {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: false, Actor: Actor{Admin: true}}); !errors.Is(err, ErrState) {
 		t.Fatalf("second Decide = %v, want ErrState", err)
 	}
 	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
@@ -302,7 +302,7 @@ func TestPauseKeepsTheWaitAndRefusesDecide(t *testing.T) {
 	if p.Status != StatusPaused || p.WaitingReason != ReasonManual || p.Epoch != ag.Epoch+1 || p.Version != ag.Version+1 || p.Suspension == nil {
 		t.Fatalf("paused agent = %+v", p)
 	}
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true}); !errors.Is(err, ErrState) {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Admin: true}}); !errors.Is(err, ErrState) {
 		t.Fatalf("Decide while paused = %v, want ErrState", err)
 	}
 	if got := r.onlyApproval("pending"); got.ID != ap.ID {
@@ -320,7 +320,7 @@ func TestPauseKeepsTheWaitAndRefusesDecide(t *testing.T) {
 	if got := r.agent(ag.ID); got.Status != StatusWaiting || got.WaitingReason != ReasonApproval || got.Epoch != ag.Epoch+2 {
 		t.Fatalf("resumed agent = %s/%s e%d, want waiting for approval", got.Status, got.WaitingReason, got.Epoch)
 	}
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true}); err != nil {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Admin: true}}); err != nil {
 		t.Fatalf("Decide after resume: %v", err)
 	}
 }
@@ -406,7 +406,7 @@ func TestKillAbandonsWhatWasWaiting(t *testing.T) {
 	if got := r.onlyApproval("abandoned"); got.ID != ap.ID {
 		t.Fatal("the approval was not abandoned")
 	}
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true}); !errors.Is(err, ErrState) {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Admin: true}}); !errors.Is(err, ErrState) {
 		t.Fatalf("Decide on an abandoned approval = %v, want ErrState", err)
 	}
 	if err := r.eng.Kill(ctx, r.tenant.ID, ag.ID, true); err != nil {
@@ -472,15 +472,15 @@ func TestTenantIsolation(t *testing.T) {
 	notFound("Pause", r.eng.Pause(ctx, o, ag.ID))
 	notFound("Resume", r.eng.Resume(ctx, o, ag.ID, ""))
 	notFound("Kill", r.eng.Kill(ctx, o, ag.ID, true))
-	notFound("Decide", r.eng.Decide(ctx, o, ap.ID, Decision{Approve: true}))
-	notFound("Answer", r.eng.Answer(ctx, o, ap.ID, json.RawMessage(`1`), ""))
+	notFound("Decide", r.eng.Decide(ctx, o, ap.ID, Decision{Approve: true, Actor: Actor{Admin: true}}))
+	notFound("Answer", r.eng.Answer(ctx, o, ap.ID, json.RawMessage(`1`), Actor{}))
 	_, err = r.eng.Steps(ctx, o, ag.ID, 0, 0)
 	notFound("Steps", err)
 	_, err = r.eng.Events(ctx, o, ag.ID, 0, 0)
 	notFound("Events", err)
 	_, err = r.eng.Get(ctx, o, ag.ID)
 	notFound("Get", err)
-	notFound("Decide with a malformed id", r.eng.Decide(ctx, r.tenant.ID, "nope", Decision{}))
+	notFound("Decide with a malformed id", r.eng.Decide(ctx, r.tenant.ID, "nope", Decision{Actor: Actor{Admin: true}}))
 	notFound("Kill with a malformed id", r.eng.Kill(ctx, r.tenant.ID, "nope", false))
 	if as, err := r.eng.Approvals(ctx, o, ""); err != nil || len(as) != 0 {
 		t.Errorf("another tenant lists %d approvals, %v", len(as), err)
@@ -695,7 +695,7 @@ func TestSecretsReachNoStoredCopy(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v %s", got, got.Suspension.Payload), secret) {
 		t.Fatalf("Engine.Get exposes the secret: %+v", got)
 	}
-	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Reason: "no, " + secret, By: "x"}); err != nil {
+	if err := r.eng.Decide(ctx, r.tenant.ID, ap.ID, Decision{Reason: "no, " + secret, Actor: Actor{Name: "x", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := r.count(`SELECT count(*) FROM agents WHERE pending_resume::text LIKE '%' || $1 || '%'`, secret); n != 0 {
@@ -738,7 +738,7 @@ func TestAnswerIsStoredRedacted(t *testing.T) {
 	if err != nil || len(ins) != 1 {
 		t.Fatalf("inputs = %v, %v", ins, err)
 	}
-	if err := r.eng.Answer(ctx, r.tenant.ID, ins[0].ID, json.RawMessage(`"`+secret+`"`), "u"); err != nil {
+	if err := r.eng.Answer(ctx, r.tenant.ID, ins[0].ID, json.RawMessage(`"`+secret+`"`), Actor{Name: "u"}); err != nil {
 		t.Fatal(err)
 	}
 	r.assertNoSecret(secret)

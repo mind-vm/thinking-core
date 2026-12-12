@@ -498,8 +498,8 @@ func TestApprovalFlow(t *testing.T) {
 	}
 	list.Approvals = nil
 	e.call(tok, "GET", "/v1/approvals?status=approved", nil, &list)
-	if len(list.Approvals) != 1 || list.Approvals[0].DecidedBy != "alice" {
-		t.Errorf("approved = %+v, want one decided by alice (X-Actor)", list.Approvals)
+	if len(list.Approvals) != 1 || list.Approvals[0].DecidedBy != "tenant:alice" {
+		t.Errorf("approved = %+v, want one decided by tenant:alice (X-Actor)", list.Approvals)
 	}
 	if e.wrote.Load() != 1 || e.sent.Load() != 1 || len(e.llm.Requests()) != 1 {
 		t.Errorf("handlers ran %d/%d times with %d model requests, want 1/1/1", e.wrote.Load(), e.sent.Load(), len(e.llm.Requests()))
