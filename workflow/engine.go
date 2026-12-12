@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -402,7 +403,23 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 		if d.Code != "" || len(d.Agents) > 0 {
 			return Definition{}, fmt.Errorf("%w: definition %s: code and agents belong to a workflow; set kind to %q", ErrInvalidDefinition, d.ID, KindWorkflow)
 		}
+		if d.hasOutputSchema() {
+			if err := CheckOutputSchema(d.OutputSchema); err != nil {
+				return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+			}
+			// Stored compact, so two spellings of one schema are one text.
+			var buf bytes.Buffer
+			if err := json.Compact(&buf, d.OutputSchema); err != nil {
+				return Definition{}, fmt.Errorf("%w: definition %s: output_schema: %w", ErrInvalidDefinition, d.ID, err)
+			}
+			d.OutputSchema = buf.Bytes()
+		} else {
+			d.OutputSchema = nil
+		}
 	case KindWorkflow:
+		if len(d.OutputSchema) > 0 {
+			return Definition{}, fmt.Errorf("%w: definition %s: output_schema belongs to an agent; a workflow's output is what its code returns", ErrInvalidDefinition, d.ID)
+		}
 		if err := checkWorkflowDefinition(d); err != nil {
 			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 		}
@@ -456,12 +473,12 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
-		                          kind, description, code, code_hash, agents, watch_count)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14
+		                          kind, description, code, code_hash, agents, watch_count, output_schema)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
 		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
-		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount).
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema)).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
@@ -470,6 +487,15 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 		return Definition{}, err
 	}
 	return d, nil
+}
+
+// schemaArg is the column value for a schema: NULL, not the text "null", when
+// there is none.
+func schemaArg(s json.RawMessage) any {
+	if len(s) == 0 {
+		return nil
+	}
+	return string(s)
 }
 
 func nonNil(s []string) []string {
@@ -509,7 +535,7 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 		return Agent{}, err
 	}
 	// The session first: the agent row, the steps and the grants all refer to it.
-	if err := e.store.CreateSession(ctx, tx, id, def.Model, def.SystemPrompt); err != nil {
+	if err := e.store.CreateSession(ctx, tx, id, def.Model, def.sessionPrompt()); err != nil {
 		return Agent{}, err
 	}
 	if _, err := tx.Exec(ctx,

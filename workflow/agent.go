@@ -94,6 +94,10 @@ type Definition struct {
 	Packs             []string
 	AllowIrreversible []string
 	Limits            Limits
+	// OutputSchema is the shape the agent's answer must have (the subset in
+	// schema.go); empty is none, and then nothing about the agent changes.
+	// Only an agent has one: a workflow's output is whatever its code returns.
+	OutputSchema json.RawMessage
 	// Pricing is read by the budget meter: {"input_micros_per_mtok": n,
 	// "output_micros_per_mtok": n}. Empty means a free definition (a local
 	// model), whose calls cost nothing; a malformed value is refused by

@@ -382,6 +382,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		Limits            workflow.Limits `json:"limits"`
 		Pricing           json.RawMessage `json:"pricing"`
 		WatchCount        int             `json:"watch_count"`
+		OutputSchema      json.RawMessage `json:"output_schema"`
 	}
 	if !decode(w, r, &req, false) {
 		return
@@ -403,7 +404,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 	d, err := s.eng.PutDefinition(r.Context(), tenantOf(r), workflow.Definition{
 		ID: id, Kind: req.Kind, Description: req.Description, Code: req.Code, Agents: agents,
 		Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
-		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing, WatchCount: req.WatchCount})
+		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing, WatchCount: req.WatchCount, OutputSchema: req.OutputSchema})
 	if err != nil {
 		s.fail(w, err)
 		return

@@ -1,0 +1,22 @@
+# Every answer breaks the schema. After two corrections the model is not asked
+# again and the run fails, which is what an agent() caller would see.
+name: schema-exhausted
+definition:
+  id: orders
+  model: m
+  system_prompt: You are a careful clerk.
+  output_schema:
+    type: object
+    required: [total]
+    properties:
+      total: { type: number }
+llm:
+  - script: |
+      answer({ total: "12" })
+  - script: |
+      answer({ total: "13" })
+  - script: |
+      answer({ total: "14" })
+input: "Summarise the order"
+expect:
+  status: failed

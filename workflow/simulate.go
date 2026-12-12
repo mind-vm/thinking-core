@@ -270,7 +270,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 		defer func() { world = st.Snapshot() }()
 
 		sessions := agentloopmem.NewSessionStore(clock.Now)
-		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.SystemPrompt})
+		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.sessionPrompt()})
 		ag := Agent{ID: simSession, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version}
 		var client llm.Client = model
 		if h.wrapClient != nil {
@@ -359,6 +359,14 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 				if len(followups) > 0 {
 					req.Message, followups = followups[0], followups[1:]
 					continue
+				}
+				// What an agent() caller would be handed: the core accepts an
+				// answer that stays wrong after its corrections, with a
+				// warning, and delivery is where it becomes a failure. The
+				// scenario author has to see that, not a green run.
+				if _, err := ParseOutput(def, answer); err != nil {
+					res.Status, res.Failure = scenario.StatusFailed, "the answer does not match the output schema, so a caller would receive a failure: "+err.Error()
+					return
 				}
 				res.Status = scenario.StatusCompleted
 				return
