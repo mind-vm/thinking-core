@@ -117,6 +117,15 @@ type CallEntry struct {
 	Result          json.RawMessage   `json:"result,omitempty"`
 	Error           string            `json:"error"`
 	ResultTruncated bool              `json:"result_truncated"`
+	// Line and Col say where in the script the call was made, and Sites the
+	// chain of open calls that led there (innermost first, Line and Col are
+	// Sites[0]), as [line, col] pairs from 1. A workflow's are in the author's
+	// code, columns count UTF-8 bytes. Absent when the run's script is not
+	// positioned (a call from a host function, say), so a report without them
+	// is the one it always was.
+	Line  int      `json:"line,omitempty"`
+	Col   int      `json:"col,omitempty"`
+	Sites [][2]int `json:"sites,omitempty"`
 	// Agent is the child that made the call; empty for the run's own.
 	Agent string `json:"agent,omitempty"`
 }

@@ -330,6 +330,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 				return
 			}
 			req.Message, req.Script = msg, wrapWorkflow(def.Code)
+			rec.authorCode = def.Code
 			if state != nil {
 				req.InitialState = json.RawMessage(state.(string))
 			}

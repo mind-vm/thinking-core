@@ -25,7 +25,8 @@ func TestReportGolden(t *testing.T) {
 		Answer: "R-1",
 		Calls: []CallEntry{
 			{Seq: 3, Index: 0, Name: "crm.lookup", Class: "read", Args: raw(`"4711"`), Targets: []string{},
-				Verdict: "allow", Source: "scenario", Result: json.RawMessage(`{"id":"K-7"}`)},
+				Verdict: "allow", Source: "scenario", Result: json.RawMessage(`{"id":"K-7"}`),
+				Line: 4, Col: 21, Sites: [][2]int{{4, 21}, {9, 3}}},
 			{Seq: 3, Index: 1, Name: "exec", Class: "exec", Verdict: "gap", Source: "", Error: "exec is not available in this run, so it was not called."},
 		},
 		Approvals: []ApprovalEntry{{Call: "createInvoice", Seq: 3, Index: 2, Question: "Create invoice?", Reason: "amount above limit", Roles: []string{"finance"}, Answer: "approve"}},

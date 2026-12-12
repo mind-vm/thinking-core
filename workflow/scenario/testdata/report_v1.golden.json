@@ -41,7 +41,19 @@
             "id": "K-7"
           },
           "error": "",
-          "result_truncated": false
+          "result_truncated": false,
+          "line": 4,
+          "col": 21,
+          "sites": [
+            [
+              4,
+              21
+            ],
+            [
+              9,
+              3
+            ]
+          ]
         },
         {
           "seq": 3,

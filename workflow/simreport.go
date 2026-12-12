@@ -36,6 +36,10 @@ type callEvent struct {
 	name, class, verdict, errText, source string
 	targets                               []string
 	cached                                bool
+	// sites are the call's positions as the gate reported them, innermost
+	// first; the recorder maps them to author coordinates when it builds the
+	// report, because only it knows whether the run is a workflow.
+	sites [][2]int
 }
 
 // callSeen is what the observer and the policy saw of a call: its full
@@ -66,6 +70,10 @@ type simRecorder struct {
 	// reasons and for the typo check.
 	specs map[string]sandbox.FuncSpec
 	known map[string]bool
+	// authorCode is the workflow's own code when this recorder watches a
+	// workflow run; sites are then in the wrapped script and are mapped back.
+	// Empty for an agent run, whose script is the model's and is reported raw.
+	authorCode string
 }
 
 var (
@@ -192,6 +200,7 @@ func (r *simRecorder) onEvent(ev agentloop.RunEvent) {
 		targets: asStrings(p["targets"]),
 	}
 	ce.cached, _ = p["cached"].(bool)
+	ce.sites = asSites(p["sites"])
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -257,6 +266,13 @@ func (r *simRecorder) report(isEffect func(string) bool) (calls []scenario.CallE
 		e := scenario.CallEntry{
 			Seq: int(id.seq), Index: id.index, Name: ev.name, Class: ev.class,
 			Targets: ev.targets, Verdict: ev.verdict, Source: ev.source, Error: ev.errText,
+		}
+		sites := ev.sites
+		if r.authorCode != "" {
+			sites = AuthorSites(r.authorCode, sites)
+		}
+		if len(sites) > 0 {
+			e.Line, e.Col, e.Sites = sites[0][0], sites[0][1], sites
 		}
 		if s := r.seen[id]; s != nil {
 			e.Args = clipArgs(s.args)
@@ -465,4 +481,22 @@ func asStrings(v any) []string {
 		return out
 	}
 	return []string{}
+}
+
+// asSites reads the gate's "sites" payload, which is a [][2]int in process and
+// would be a list of pairs of numbers had it been through JSON.
+func asSites(v any) [][2]int {
+	switch t := v.(type) {
+	case [][2]int:
+		return append([][2]int(nil), t...)
+	case []any:
+		var out [][2]int
+		for _, x := range t {
+			if p, ok := x.([]any); ok && len(p) == 2 {
+				out = append(out, [2]int{int(asInt64(p[0])), int(asInt64(p[1]))})
+			}
+		}
+		return out
+	}
+	return nil
 }
