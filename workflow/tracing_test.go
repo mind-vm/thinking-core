@@ -280,3 +280,36 @@ func TestTrace_WebhookDeliverySpan(t *testing.T) {
 		t.Fatal("the span carries the tenant's url")
 	}
 }
+
+// A delivery is a span of its own; the error a receiver returns can quote a
+// secret, and the arguments are not attributes at all.
+func TestTrace_EffectDeliverSpan(t *testing.T) {
+	const secret = "hunter2-secret"
+	tp, sr := newRecorder()
+	rec := &recorder{fail: func(int) error { return Permanent(errors.New("rejected " + secret)) }}
+	r, _ := effectRig(t, rec, func(o *Options) {
+		o.TracerProvider = tp
+		o.Redactor = newSecretRedactor(t, secret)
+	}, fakellm.Script(writeThenNotify))
+	r.defineAllowing("a", []string{"countWrite", "notify"}, []string{"notify"})
+	ag := r.start("a", "go")
+	r.run()
+	r.waitOutbox(ag.ID, "failed")
+
+	ds := spansNamed(sr, "workflow.effect_deliver")
+	if len(ds) != 1 {
+		t.Fatalf("effect spans = %d, want 1", len(ds))
+	}
+	d := ds[0]
+	if attrOf(d, "workflow.effect.name") != "notify" || attrOf(d, "workflow.agent_id") != ag.ID || attrOf(d, "workflow.attempt") != "1" {
+		t.Fatalf("attrs = %v", d.Attributes())
+	}
+	if d.Status().Description != "rejected [REDACTED]" {
+		t.Fatalf("status = %q", d.Status().Description)
+	}
+	for _, s := range sr.Ended() {
+		if strings.Contains(everything(s), secret) || strings.Contains(everything(s), "bob@x") {
+			t.Fatalf("span %s carries a secret or an argument: %s", s.Name(), everything(s))
+		}
+	}
+}
