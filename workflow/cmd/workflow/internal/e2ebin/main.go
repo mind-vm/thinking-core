@@ -14,6 +14,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/cmd/workflow/cli"
 )
 
@@ -76,6 +77,26 @@ func gate() agentloop.Capability {
 	}
 }
 
+// notify is an Effect that records each delivery by appending its key to
+// notify.log. Delivered after the phase commit, so a phase that dies leaves
+// no line.
+func notify() workflow.Effect {
+	dir := os.Getenv("E2E_COUNT_DIR")
+	return workflow.Effect{
+		Class:  sandbox.Irreversible,
+		Prompt: "declare function notify(to: string): void;",
+		Deliver: func(_ context.Context, d workflow.Delivery) error {
+			f, err := os.OpenFile(filepath.Join(dir, "notify.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = fmt.Fprintf(f, "%s\n", d.Key)
+			return err
+		},
+	}
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -83,7 +104,7 @@ func main() {
 		"countWrite": counting("countWrite", sandbox.Write),
 		"countSend":  counting("countSend", sandbox.Irreversible),
 		"gate":       gate(),
-	}})
+	}, Effects: map[string]workflow.Effect{"notify": notify()}})
 	stop()
 	os.Exit(code)
 }

@@ -23,9 +23,12 @@ var errFenced = errors.New("workflow: agent changed during the phase")
 type commitSpec struct {
 	// Agent is the agent as the phase read it: its epoch and version are
 	// the fence.
-	Agent   Agent
-	From    Status
-	Phase   *pgstore.Phase
+	Agent Agent
+	From  Status
+	Phase *pgstore.Phase
+	// Effects are the intents the phase's script recorded; they are written
+	// with the phase or not at all.
+	Effects *effectStage
 	Flush   bool
 	Verdict verdict
 	RunID   string
@@ -85,6 +88,14 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 	if s.Flush {
 		if err := s.Phase.Flush(ctx, tx); err != nil {
 			return err
+		}
+		if err := e.enqueueEffects(ctx, tx, s.Agent, s.Effects.staged()); err != nil {
+			return err
+		}
+		if e.hooks.afterFlush != nil {
+			if err := e.hooks.afterFlush(); err != nil {
+				return err
+			}
 		}
 	}
 

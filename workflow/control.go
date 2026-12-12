@@ -309,6 +309,13 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 		return fmt.Errorf("workflow: abandon inputs: %w", err)
 	}
 	if hard {
+		// What the agent promised and nobody has delivered is taken back; a
+		// soft kill lets it go, because those effects were approved and
+		// committed before anyone said stop.
+		if _, err := tx.Exec(ctx,
+			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status = 'pending'`, ag.ID); err != nil {
+			return fmt.Errorf("workflow: cancel effects: %w", err)
+		}
 		// In the same transaction as the status: delivered only if it commits.
 		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, killChannel, ag.ID); err != nil {
 			return fmt.Errorf("workflow: notify kill: %w", err)

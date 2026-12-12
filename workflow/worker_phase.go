@@ -302,7 +302,7 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 	// again, and one that was dropped carries sequence numbers of steps
 	// that never existed.
 	phase := e.store.BeginPhase()
-	l := e.loopFor(ag, def, phase)
+	l, stage := e.loopFor(ag, def, phase)
 	req := agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, Resume: st.resume}
 	res, err := l.Step(ctx, req)
 
@@ -351,7 +351,7 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 		return outStop, nil
 	}
 
-	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job}
+	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job}
 	switch v.Action {
 	case actCommit:
 		spec.Flush = true

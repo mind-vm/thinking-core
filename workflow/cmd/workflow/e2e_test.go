@@ -146,6 +146,13 @@ func testDBURL(t *testing.T, pool *pgxpool.Pool) string {
 
 func newStack(t *testing.T, packs string, replies ...string) *stack {
 	t.Helper()
+	return newStackAllowing(t, packs, "", replies...)
+}
+
+// newStackAllowing is newStack with a definition that allowlists the named
+// irreversible functions (a JSON list body such as `"notify"`).
+func newStackAllowing(t *testing.T, packs, allow string, replies ...string) *stack {
+	t.Helper()
 	pool := pgtest.New(t)
 	st := &stack{t: t, pool: pool, llm: fakellm.New(t, replies...), counts: t.TempDir()}
 	bins := t.TempDir()
@@ -175,7 +182,7 @@ func newStack(t *testing.T, packs string, replies ...string) *stack {
 		t.Fatal("tenant create printed no id and token")
 	}
 	defFile := filepath.Join(t.TempDir(), "def.json")
-	if err := os.WriteFile(defFile, []byte(`{"id":"mailer","model":"m","packs":[`+packs+`]}`), 0o644); err != nil {
+	if err := os.WriteFile(defFile, []byte(`{"id":"mailer","model":"m","packs":[`+packs+`],"allow_irreversible":[`+allow+`]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out := st.run("definition", "put", "--tenant", tenantID, "--file", defFile); !strings.Contains(out, "version 1") {
@@ -466,5 +473,61 @@ func TestWorkerExitsWhenOverItsMemoryLimitE2E(t *testing.T) {
 	}
 	if code := p.cmd.ProcessState.ExitCode(); code != 3 {
 		t.Fatalf("exit code = %d, want 3", code)
+	}
+}
+
+// TestCrashAfterEffectE2E is what the outbox exists for. The worker is killed
+// while a phase is in flight, after the script has called notify and before
+// anything was committed. Without the outbox the mail would already be out,
+// and the re-run would send it again; with it nothing was sent by the dead
+// worker, and the next one delivers once.
+func TestCrashAfterEffectE2E(t *testing.T) {
+	st := newStackAllowing(t, `"countWrite","notify","gate"`, `"notify"`,
+		fakellm.Script("countWrite(\"a\");\nnotify(\"bob@x\");\ngate(\"x\");\nanswer(\"done\")"))
+	base := st.server()
+	flags := []string{"--phase-window=1s", "--phase-timeout=5s", "--job-timeout=8s", "--rescue-after=10s"}
+	worker := st.worker(nil, flags...)
+	id := st.startAgent(base)
+
+	deadline := time.Now().Add(wait)
+	for {
+		if _, err := os.Stat(filepath.Join(st.counts, "gate.entered")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the worker never reached the gate")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := worker.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-worker.done
+	if n := count(t, st.counts, "notify"); n != 0 {
+		t.Fatalf("the dead worker delivered %d times, want 0: nothing was committed", n)
+	}
+	var queued int
+	if err := st.pool.QueryRow(context.Background(), `SELECT count(*) FROM outbox`).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("outbox rows after the crash = %d (%v), want 0", queued, err)
+	}
+
+	st.worker([]string{"E2E_GATE_OPEN=1"}, flags...)
+	st.waitStatus(base, id, "completed", 100*time.Second)
+	deadline = time.Now().Add(wait)
+	for count(t, st.counts, "notify") == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Give a duplicate the time it would need to show up.
+	time.Sleep(500 * time.Millisecond)
+
+	if n := count(t, st.counts, "notify"); n != 1 {
+		t.Errorf("notify was delivered %d times across both workers, want exactly once", n)
+	}
+	if w := count(t, st.counts, "countWrite"); w != 1 {
+		t.Errorf("the write ran %d times, want exactly once (the replay cache)", w)
+	}
+	var status string
+	if err := st.pool.QueryRow(context.Background(), `SELECT status FROM outbox`).Scan(&status); err != nil || status != "delivered" {
+		t.Errorf("outbox row = %q (%v), want delivered", status, err)
 	}
 }
