@@ -21,7 +21,6 @@ var opts = Options{
 		"anschreiben":    {Description: "Schreibt das Anschreiben zur Rechnung."},
 	},
 	Effects: map[string]bool{"notify": true},
-	Packs:   map[string]bool{"createInvoice": true, "zahlungsstatus": true, "check": true, "f": true, "g": true},
 }
 
 func gen(t *testing.T, code string) *Graph {

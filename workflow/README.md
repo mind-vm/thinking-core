@@ -221,15 +221,17 @@ a principal with the role the script named. Migrations 0011 to 0015 add the
 tables.
 
 **Diagram.** `GET /v1/workflows/{id}/diagram` and `workflow diagram` draw a
-workflow from its code; nothing is stored. Which calls are drawn as effects and
-which as steps comes from the host's `Options.Effects` and `Capabilities`, so
-**the API server and the worker must be given the same `Effects`** (and
-capabilities): a server without them draws `notify` as a plain step while the
-worker delivers it as an effect. `workflow diagram --file def.json
+workflow from its code; nothing is stored. A call to a function the script does
+not declare and the language and sandbox do not provide (`createInvoice`,
+`crm.lookup`) is drawn as a step named by its path: it can only be a pack
+function, and no capability is built to find out. What the diagram cannot know
+is which of them are effects, so **the API server and the worker must be given
+the same `Effects`**: a server without them draws `notify` as a plain step while
+the worker delivers it as an effect. `workflow diagram --file def.json
 [--definitions dir] [--format flowjson|mermaid] [--out file]` works offline
 (the directory supplies the agents' descriptions); with `--tenant ID
 --definition X [--version N]` it reads the stored version. Both need a binary
-built with the host's functions, as `serve` does.
+built with the host's effects, as `serve` does.
 
 ## HTTP API
 

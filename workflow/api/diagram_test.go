@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/examples/rechnungsfreigabe/host"
@@ -161,5 +164,56 @@ func TestDiagramRefusals(t *testing.T) {
 		if code := e.call(tc.token, "GET", tc.path, nil, &out); code != tc.want || !strings.Contains(out["error"], tc.msg) {
 			t.Errorf("%s = %d %v, want %d containing %q", tc.name, code, out, tc.want, tc.msg)
 		}
+	}
+}
+
+// A diagram is drawn without building any capability: one whose Build panics
+// or blocks must not touch the request, and the functions it would bind (an
+// AlwaysOn one, a dotted one) are found in the script.
+func TestDiagramBuildsNoCapability(t *testing.T) {
+	built := make(chan struct{}, 1)
+	boom := agentloop.Capability{Name: "boom", AlwaysOn: true, Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+		built <- struct{}{}
+		panic("a diagram must not build capabilities")
+	}}
+	e := newEnvWith(t, func(o *workflow.Options) { o.Capabilities["boom"] = boom }, false, 0)
+	var out map[string]any
+	code := `const a = crm.lookup(input.id);
+const b = alwaysOnFn(a);
+return { b };`
+	if c := e.call(e.tokenA, "PUT", "/v1/definitions/wf", map[string]any{"kind": "workflow", "code": code, "packs": []string{"boom"}}, &out); c != http.StatusCreated {
+		t.Fatalf("PUT = %d %v", c, out)
+	}
+	var env diagram.Envelope
+	if c := e.call(e.tokenA, "GET", "/v1/workflows/wf/diagram", nil, &env); c != http.StatusOK {
+		t.Fatalf("GET = %d", c)
+	}
+	var ids []string
+	for _, n := range env.Diagram.Nodes {
+		ids = append(ids, n.ID)
+	}
+	if want := "/code:crm.lookup,/code:alwaysOnFn,/end:1"; strings.Join(ids, ",") != want {
+		t.Errorf("nodes = %v, want %s", ids, want)
+	}
+	select {
+	case <-built:
+		t.Error("a capability was built to draw the diagram")
+	default:
+	}
+
+	// What the caller gets is its own: writing into it does not reach the
+	// next reader through the cache.
+	first, err := e.eng.Diagram(context.Background(), e.tenA.ID, "wf", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Diagram.Nodes[0].Data["label"] = "changed"
+	first.Diagram.Nodes = first.Diagram.Nodes[:1]
+	second, err := e.eng.Diagram(context.Background(), e.tenA.ID, "wf", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Diagram.Nodes) != 3 || second.Diagram.Nodes[0].Data["label"] == "changed" {
+		t.Errorf("the cache was written through: %+v", second.Diagram.Nodes[0])
 	}
 }

@@ -1,6 +1,7 @@
 package diagram
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -13,6 +14,11 @@ import (
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
+// ErrInternal marks a failure of the generator itself, as opposed to a script
+// it refuses: the first is the server's fault (a 500), the second the
+// author's (a 400).
+var ErrInternal = errors.New("the diagram could not be generated (internal error)")
+
 // Generate derives the diagram of a workflow script.
 //
 // It refuses what scriptcheck.CheckWorkflow refuses: the check is what
@@ -24,7 +30,7 @@ func Generate(code string, o Options) (g *Graph, err error) {
 	// and a panic here must refuse the diagram, not take down the caller.
 	defer func() {
 		if r := recover(); r != nil {
-			g, err = nil, fmt.Errorf("the diagram could not be generated (internal error: %v)", r)
+			g, err = nil, fmt.Errorf("%w: %v", ErrInternal, r)
 		}
 	}()
 	agents := map[string]bool{}
@@ -217,6 +223,16 @@ func (b *builder) prepass(body *ast.BlockStatement) {
 		case *ast.Binding:
 			if id, ok := x.Target.(*ast.Identifier); ok {
 				name = id.Name.String()
+			} else {
+				// Destructuring declares every identifier in the pattern.
+				// Taking the defaults' references along too only makes a
+				// name local, which draws a call as a plain step, never a
+				// step that is not there.
+				patternNames(reflect.ValueOf(x.Target), func(n string) { b.local[n] = true })
+			}
+		case *ast.CatchStatement:
+			if id, ok := x.Parameter.(*ast.Identifier); ok {
+				name = id.Name.String()
 			}
 		case *ast.FunctionLiteral:
 			if x.Name != nil {
@@ -225,7 +241,7 @@ func (b *builder) prepass(body *ast.BlockStatement) {
 		}
 		if name != "" && !b.local[name] {
 			b.local[name] = true
-			if b.opt.Effects[name] || b.opt.Packs[name] {
+			if b.opt.Effects[name] {
 				b.g.Warnings = append(b.g.Warnings, warnShadow(b.pos(n.Idx0()).Line, name))
 			}
 		}
@@ -391,20 +407,24 @@ func (b *builder) kindOf(c *ast.CallExpression) string {
 	switch name := calleeName(c); name {
 	case "agent", "approve", "all", "race", "sleep", "continueAsNew", "stage":
 		return name
-	case "":
-		return ""
-	default:
-		if b.local[name] {
-			return ""
-		}
-		if b.opt.Effects[name] {
-			return kindEffect
-		}
-		if b.opt.Packs[name] {
-			return callPack
-		}
 	}
-	return ""
+	// A pack call is any call whose callee is rooted in a free identifier: one
+	// the script does not declare, the workflow does not give it and the
+	// language and the sandbox do not install. In a script CheckWorkflow
+	// accepted, such a name that no pack binds throws a ReferenceError when it
+	// is called, so every one that runs is a host function behind the gate.
+	// That is what the worker gates, found without building a single
+	// capability: building runs host code (it may block, fail for want of a
+	// run, or leak), misses functions an AlwaysOn capability or an Install
+	// binds, and the answer would differ between the server and the worker.
+	path, root := calleePath(c)
+	if root == "" || b.local[root] || nonPackGlobals[root] {
+		return ""
+	}
+	if path == root && b.opt.Effects[root] {
+		return kindEffect
+	}
+	return callPack
 }
 
 // strong calls are the ones that wait or act on the world; unlike a plain
@@ -425,7 +445,7 @@ func countable(c *ast.CallExpression) bool {
 }
 
 func (b *builder) calleeText(c *ast.CallExpression) string {
-	if n := calleeName(c); n != "" {
+	if n, _ := calleePath(c); n != "" {
 		return n
 	}
 	return b.nodeText(c.Callee)
@@ -641,7 +661,7 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		name := calleeName(c)
 		n = b.newNode(kindEffect, name, name, c.Idx0(), c.Idx1(), map[string]any{"function": name})
 	case callPack:
-		name := calleeName(c)
+		name, _ := calleePath(c)
 		n = b.newNode(kindCode, name, name, c.Idx0(), c.Idx1(), map[string]any{"function": name})
 	default:
 		// A thunk's call that the diagram has no name for.

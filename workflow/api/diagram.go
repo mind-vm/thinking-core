@@ -23,15 +23,20 @@ func (s *Server) getDiagram(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `format must be "flowjson" or "mermaid"`)
 		return
 	}
-	g, meta, err := s.eng.DiagramGraph(r.Context(), tenantOf(r), r.PathValue("id"), version)
+	if format == "mermaid" {
+		m, err := s.eng.DiagramMermaid(r.Context(), tenantOf(r), r.PathValue("id"), version)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(m))
+		return
+	}
+	env, err := s.eng.Diagram(r.Context(), tenantOf(r), r.PathValue("id"), version)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if format == "mermaid" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte(g.Mermaid()))
-		return
-	}
-	writeJSON(w, http.StatusOK, g.Envelope(meta))
+	writeJSON(w, http.StatusOK, env)
 }

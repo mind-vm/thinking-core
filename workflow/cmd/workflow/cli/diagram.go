@@ -58,27 +58,16 @@ func runDiagram(ctx context.Context, args []string, stdout, stderr io.Writer, op
 	}
 
 	var (
-		g    *diagram.Graph
-		meta diagram.Meta
-		err  error
+		b   []byte
+		err error
 	)
 	if offline {
-		g, meta, err = offlineDiagram(opts, *file, *defDir)
+		b, err = offlineDiagram(opts, *file, *defDir, *format)
 	} else {
-		g, meta, err = storedDiagram(ctx, opts, *tenant, *def, *version)
+		b, err = storedDiagram(ctx, opts, *tenant, *def, *version, *format)
 	}
 	if err != nil {
 		return err
-	}
-
-	var b []byte
-	if *format == "mermaid" {
-		b = []byte(g.Mermaid())
-	} else {
-		if b, err = json.MarshalIndent(g.Envelope(meta), "", "  "); err != nil {
-			return err
-		}
-		b = append(b, '\n')
 	}
 	if *out != "" {
 		return os.WriteFile(*out, b, 0o644)
@@ -87,39 +76,62 @@ func runDiagram(ctx context.Context, args []string, stdout, stderr io.Writer, op
 	return err
 }
 
-func offlineDiagram(opts Options, file, dir string) (*diagram.Graph, diagram.Meta, error) {
+func render(g *diagram.Graph, meta diagram.Meta, format string) ([]byte, error) {
+	if format == "mermaid" {
+		return []byte(g.Mermaid()), nil
+	}
+	return indentEnvelope(g.Envelope(meta))
+}
+
+func indentEnvelope(env diagram.Envelope) ([]byte, error) {
+	b, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func offlineDiagram(opts Options, file, dir, format string) ([]byte, error) {
 	d, err := readDefinitionFile(file)
 	if err != nil {
-		return nil, diagram.Meta{}, err
+		return nil, err
 	}
 	if d.Kind != workflow.KindWorkflow {
-		return nil, diagram.Meta{}, fmt.Errorf("definition %s is an agent, not a workflow", d.ID)
+		return nil, fmt.Errorf("definition %s is an agent, not a workflow", d.ID)
 	}
 	var dirDefs *definitionDir
 	if dir != "" {
 		if dirDefs, err = readDefinitionDir(dir); err != nil {
-			return nil, diagram.Meta{}, err
+			return nil, err
 		}
 	}
 	g, err := workflow.DiagramOf(workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}, d, agentDefinitions(d, dirDefs))
 	if err != nil {
-		return nil, diagram.Meta{}, fmt.Errorf("%s: %w", file, err)
+		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	return g, diagram.Meta{Workflow: d.ID, CodeHash: workflow.CodeHash(d.Code)}, nil
+	return render(g, diagram.Meta{Workflow: d.ID, CodeHash: workflow.CodeHash(d.Code)}, format)
 }
 
-func storedDiagram(ctx context.Context, opts Options, tenant, id string, version int) (*diagram.Graph, diagram.Meta, error) {
+func storedDiagram(ctx context.Context, opts Options, tenant, id string, version int, format string) ([]byte, error) {
 	pool, err := connect(ctx)
 	if err != nil {
-		return nil, diagram.Meta{}, err
+		return nil, err
 	}
 	defer pool.Close()
-	// The host's own functions, so a stored diagram is drawn as the server
+	// The host's own effects, so a stored diagram is drawn as the server
 	// serves it; no workers are started, so no model is needed.
 	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Capabilities: opts.Capabilities, Effects: opts.Effects})
 	if err != nil {
-		return nil, diagram.Meta{}, err
+		return nil, err
 	}
-	return eng.DiagramGraph(ctx, tenant, id, version)
+	if format == "mermaid" {
+		m, err := eng.DiagramMermaid(ctx, tenant, id, version)
+		return []byte(m), err
+	}
+	env, err := eng.Diagram(ctx, tenant, id, version)
+	if err != nil {
+		return nil, err
+	}
+	return indentEnvelope(env)
 }
