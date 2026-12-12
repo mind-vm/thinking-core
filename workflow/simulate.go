@@ -60,8 +60,18 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	if err := in.Scenario.Validate(); err != nil {
 		return nil, fmt.Errorf("workflow: scenario: %w", err)
 	}
+	// A scenario that says workflow: and a definition that is an agent (or the
+	// reverse) would run one thing and check the expectations of another.
+	if wf := in.Definition.Kind == KindWorkflow; wf != in.Scenario.IsWorkflow() {
+		return nil, fmt.Errorf("%w: scenario %q runs a %s, but definition %s is a %s", ErrInvalidDefinition,
+			in.Scenario.Name, kindName(in.Scenario.IsWorkflow()), in.Definition.ID, kindName(wf))
+	}
 	if in.Definition.Kind == KindWorkflow {
-		return nil, fmt.Errorf("workflow: definition: %s", errWorkflowSimulation)
+		// What publishing checks, so a draft is refused here for the reason it
+		// would be refused there, not run into confusing gaps.
+		if err := checkWorkflowDefinition(in.Definition); err != nil {
+			return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
+		}
 	}
 	if _, err := parseTenantPolicy(in.Policy); err != nil {
 		return nil, err
@@ -86,6 +96,13 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 		ID: in.Definition.ID, Version: in.Definition.Version, Draft: len(in.Scenario.Definition) > 0,
 	}, results)
 	return redactReport(op, rep)
+}
+
+func kindName(workflow bool) string {
+	if workflow {
+		return "workflow"
+	}
+	return "agent"
 }
 
 // ErrUnknownPack is the refusal of a definition that names a pack no
@@ -285,7 +302,24 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 
 		req := agentloop.StepRequest{
 			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simSession},
-			Message: sc.Input, OnEvent: rec.onEvent,
+			OnEvent: rec.onEvent,
+		}
+		if def.Kind == KindWorkflow {
+			// The engine's own start: the input is the run's user step and
+			// state.input, and the script is the definition's with the model
+			// never asked. One function, so a simulated instance cannot start
+			// differently from a real one.
+			msg, state, err := startMessage(def, StartSpec{Input: sc.Input})
+			if err != nil {
+				fail("%v", err)
+				return
+			}
+			req.Message, req.Script = msg, wrapWorkflow(def.Code)
+			if state != nil {
+				req.InitialState = json.RawMessage(state.(string))
+			}
+		} else {
+			req.Message = sc.InputText()
 		}
 		if len(sc.State) > 0 {
 			b, err := json.Marshal(sc.State)
@@ -303,7 +337,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 				return
 			}
 			sr, err := l.Step(ctx, req)
-			req.Message, req.InitialState, req.Resume = "", nil, nil
+			req.Message, req.InitialState, req.Script, req.Resume = "", nil, "", nil
 			if err != nil && ctx.Err() != nil {
 				fail("the run was stopped after %s of real time (Options.SimulationTimeout): %v", o.SimulationTimeout, ctx.Err())
 				return
@@ -355,6 +389,14 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 	res.WaitingFor = waiting
 	res.Approvals, res.Inputs = approvals, inputs
 	res.Calls, res.Effects, res.Gaps = rec.report(func(name string) bool { _, ok := o.Effects[name]; return ok })
+	if def.Kind == KindWorkflow {
+		res.Stages = rec.stages()
+		if res.Status == scenario.StatusCompleted && json.Valid([]byte(answer)) {
+			// The program's return value, as the engine stores it in
+			// agents.output; the same text is also the answer.
+			res.Output, _ = clipRaw(json.RawMessage(answer))
+		}
+	}
 	res.Unused = answers.Unused()
 	res.Model = scenario.ModelUsage{Calls: model.Calls()}
 	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(sc.StartTime()).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}

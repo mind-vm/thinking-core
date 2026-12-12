@@ -101,8 +101,8 @@ func (e *Engine) simulateJob(ctx context.Context, args SimulationRunArgs, scJSON
 	if err != nil {
 		return res, fmt.Errorf("stored scenario: %w", err)
 	}
-	var doc definitionDoc
-	if err := json.Unmarshal([]byte(defJSON), &doc); err != nil {
+	doc, err := readSnapshot(defJSON)
+	if err != nil {
 		return res, fmt.Errorf("stored definition: %w", err)
 	}
 	if _, err := parseTenantPolicy(json.RawMessage(polJSON)); err != nil {

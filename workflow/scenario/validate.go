@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // modelProbeMsg is why `model: real` is refused: a scenario that quietly ran
@@ -27,19 +28,41 @@ func (s *Scenario) Validate() error {
 	if s.Name == "" {
 		add("name", "is required")
 	}
-	switch {
-	case s.Agent == "" && len(s.Definition) == 0:
-		add("agent", "name a definition (id or id@version) or give an inline definition")
-	case s.Agent != "" && len(s.Definition) != 0:
-		add("definition", "agent and definition are exclusive")
+	named := 0
+	for _, n := range []string{s.Agent, s.Workflow} {
+		if n != "" {
+			named++
+		}
 	}
-	if s.Input == "" {
+	if len(s.Definition) != 0 {
+		named++
+	}
+	switch {
+	case named == 0:
+		add("agent", "name an agent (agent: id or id@version), a workflow (workflow: id or id@version), or give an inline definition")
+	case named > 1:
+		add("definition", "agent, workflow and definition are exclusive: name exactly one")
+	}
+	wf := s.IsWorkflow()
+	switch {
+	case len(s.Input) == 0:
 		add("input", "is required")
+	case wf && !json.Valid(s.Input):
+		add("input", "is not valid JSON")
+	case !wf && s.InputText() == "":
+		add("input", "an agent's input is a non-empty string")
+	}
+	if wf {
+		validateWorkflowParts(s, add)
+	} else if e := s.Expect; e != nil && (e.Stages != nil || e.Output != nil) {
+		add("expect", "stages and output are a workflow's; this scenario runs an agent")
 	}
 
 	switch s.ModelKind() {
 	case ModelScripted:
-		if len(s.LLM) == 0 {
+		// A workflow's script is its author's: the model is never asked, so a
+		// list of replies would be dead text that reads as being used.
+		if len(s.LLM) == 0 && !wf {
 			add("llm", "model scripted needs at least one reply")
 		}
 	case ModelReal:
@@ -58,6 +81,13 @@ func (s *Scenario) Validate() error {
 	}
 
 	for _, name := range sortedFuncNames(s.Functions) {
+		if strings.HasPrefix(name, "wf.") {
+			// wf.stage and wf.continueAsNew are the engine's own, answered by
+			// their simulation. An answer here would let a scenario change what
+			// stage() does and so what the workflow is shown to have reached.
+			add("functions."+name, "the wf. functions are the workflow vocabulary and are answered by the engine, not by a scenario")
+			continue
+		}
 		validateFunc("functions."+name, s.Functions[name], add)
 	}
 
@@ -84,6 +114,18 @@ func (s *Scenario) Validate() error {
 		validateExpect(s.Expect, add)
 	}
 	return errors.Join(errs...)
+}
+
+func validateWorkflowParts(s *Scenario, add func(string, string, ...any)) {
+	if len(s.LLM) > 0 {
+		add("llm", "a workflow never calls a model; remove it")
+	}
+	if len(s.Followups) > 0 {
+		add("followups", "a workflow takes no messages; remove it")
+	}
+	if len(s.State) > 0 {
+		add("state", "a workflow's state is its input; give input instead")
+	}
 }
 
 func validateFunc(p string, f FuncAnswer, add func(string, string, ...any)) {
@@ -157,6 +199,14 @@ func validateExpect(e *Expect, add func(string, string, ...any)) {
 			add(p, "needs a call name")
 		}
 		validateCount(p, c.Count, add)
+	}
+	for i, n := range e.Stages {
+		if n == "" {
+			add("expect.stages["+strconv.Itoa(i)+"]", "needs a stage name")
+		}
+	}
+	if e.Output != nil && !json.Valid(e.Output) {
+		add("expect.output", "is not valid JSON")
 	}
 	for i, n := range e.Never {
 		if n == "" {

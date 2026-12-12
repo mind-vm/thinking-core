@@ -1,0 +1,17 @@
+# continueAsNew hands the next run its input. The simulation ends the run at
+# its answer; the request that would start the next one is the call's argument.
+name: wf-continue
+definition:
+  id: pager
+  kind: workflow
+  code: |
+    stage("page");
+    return continueAsNew({ page: input.page + 1 });
+input: { page: 1 }
+expect:
+  status: completed
+  stages: [page]
+  output: null
+  calls:
+    - { call: wf.continueAsNew, args: [ { page: 2 } ], count: 1 }
+  effects: []

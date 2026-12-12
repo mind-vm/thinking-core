@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,7 +43,8 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	fs := newFlags("simulate", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, simulateUsage); fs.PrintDefaults() }
 	scen := fs.String("scenario", "", "scenario file (YAML or JSON), or a directory of them")
-	defFile := fs.String("definition", "", "definition JSON, as for `definition put`; used when the scenario names an agent")
+	defFile := fs.String("definition", "", "definition JSON, as for `definition put`; used when the scenario names it")
+	defDir := fs.String("definitions", "", "a directory of definition JSON files; the scenario's agent: or workflow: is found there by id (a version after @ is ignored: a file has one)")
 	polFile := fs.String("policy", "", "tenant policy JSON (tenants.policy); default {}")
 	runs := fs.Int("runs", 1, "times each scenario runs")
 	out := fs.String("out", "", "write the JSON report here instead of stdout")
@@ -74,15 +74,18 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	}
 	var fileDef *workflow.Definition
 	if *defFile != "" {
-		raw, err := os.ReadFile(*defFile)
+		d, err := readSimDefinition(*defFile)
 		if err != nil {
 			return usageErr("%v", err)
 		}
-		d, err := parseDefinition(raw)
-		if err != nil {
-			return usageErr("%s: %v", *defFile, err)
-		}
 		fileDef = &d
+	}
+	var dirDefs *definitionDir
+	if *defDir != "" {
+		var err error
+		if dirDefs, err = readDefinitionDir(*defDir); err != nil {
+			return usageErr("%v", err)
+		}
 	}
 	var policy json.RawMessage
 	if *polFile != "" {
@@ -114,7 +117,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		if err := sc.Validate(); err != nil {
 			return usageErr("%s: %v", f, err)
 		}
-		def, err := resolveDefinition(sc, fileDef)
+		def, err := resolveDefinition(sc, fileDef, dirDefs)
 		if err != nil {
 			return usageErr("%s: %v", f, err)
 		}
@@ -128,7 +131,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Policy: policy, Runs: *runs})
 		if err != nil {
 			fmt.Fprintf(stderr, "workflow simulate: %s: %v\n", j.file, err)
-			if errors.Is(err, workflow.ErrUnknownPack) {
+			if errors.Is(err, workflow.ErrUnknownPack) || errors.Is(err, workflow.ErrInvalidDefinition) {
 				return exitSimUsage
 			}
 			return exitSimInfra
@@ -195,42 +198,106 @@ func scenarioFiles(path string) (files []string, isDir bool, err error) {
 	return files, true, nil
 }
 
-func parseDefinition(raw []byte) (workflow.Definition, error) {
-	var df definitionFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&df); err != nil {
-		return workflow.Definition{}, err
+// readSimDefinition reads a definition file as `definition put` does, so the
+// definition simulated is the one that would be published, workflow code and
+// all.
+func readSimDefinition(path string) (workflow.Definition, error) {
+	return readDefinitionFile(path)
+}
+
+// parseInlineDefinition reads a scenario's own definition. Unlike a file it
+// may leave out the id (the report calls it a draft).
+func parseInlineDefinition(raw []byte) (workflow.Definition, error) {
+	var peek struct {
+		ID string `json:"id"`
 	}
-	// Dropping these silently would simulate an agent the author did not write.
-	if df.Kind == workflow.KindWorkflow || df.Code != "" || df.CodeFile != "" || len(df.Agents) > 0 || df.Description != "" {
-		return workflow.Definition{}, errors.New("a workflow definition cannot be simulated yet")
+	_ = json.Unmarshal(raw, &peek)
+	if peek.ID == "" {
+		raw = withDraftID(raw)
 	}
-	if df.ID == "" || df.Model == "" {
-		return workflow.Definition{}, errors.New("a definition needs an id and a model")
+	return parseDefinitionFile(raw, "definition", "")
+}
+
+func withDraftID(raw []byte) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return raw // the strict parse reports what is wrong
 	}
-	return workflow.Definition{ID: df.ID, Model: df.Model, SystemPrompt: df.SystemPrompt,
-		Packs: df.Packs, AllowIrreversible: df.AllowIrreversible, Limits: df.Limits, Pricing: df.Pricing}, nil
+	m["id"] = json.RawMessage(`"draft"`)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+// definitionDir is a directory's definition files by id. A file that does not
+// parse is remembered, not fatal: the directory may hold other JSON, and only
+// the one a scenario needs has to be good.
+type definitionDir struct {
+	dir  string
+	defs map[string]workflow.Definition
+	bad  []string
+}
+
+func readDefinitionDir(dir string) (*definitionDir, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	d := &definitionDir{dir: dir, defs: map[string]workflow.Definition{}}
+	from := map[string]string{}
+	for _, e := range ents {
+		if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		def, err := readDefinitionFile(path)
+		if err != nil {
+			d.bad = append(d.bad, err.Error())
+			continue
+		}
+		if prev, dup := from[def.ID]; dup {
+			return nil, fmt.Errorf("%s: definition %q is in %s and %s", dir, def.ID, prev, path)
+		}
+		from[def.ID], d.defs[def.ID] = path, def
+	}
+	return d, nil
 }
 
 // resolveDefinition prefers what the scenario carries: an inline draft is the
 // thing under test, and a flag silently overriding it would test something
-// else.
-func resolveDefinition(sc *scenario.Scenario, fileDef *workflow.Definition) (workflow.Definition, error) {
+// else. Then --definition, then --definitions by id.
+func resolveDefinition(sc *scenario.Scenario, fileDef *workflow.Definition, dirDefs *definitionDir) (workflow.Definition, error) {
 	if len(sc.Definition) > 0 {
-		d, err := parseDefinition(sc.Definition)
+		d, err := parseInlineDefinition(sc.Definition)
 		if err != nil {
 			return d, fmt.Errorf("definition: %w", err)
 		}
 		return d, nil
 	}
-	if fileDef == nil {
-		return workflow.Definition{}, fmt.Errorf("scenario names agent %q but gives no definition: add a `definition:` to the scenario or pass --definition FILE", sc.Agent)
+	field, ref := "agent", sc.Agent
+	if sc.Workflow != "" {
+		field, ref = "workflow", sc.Workflow
 	}
-	if id, _, _ := strings.Cut(sc.Agent, "@"); id != fileDef.ID {
-		return workflow.Definition{}, fmt.Errorf("scenario names agent %q but --definition is %q", sc.Agent, fileDef.ID)
+	id, _, _ := strings.Cut(ref, "@")
+	if fileDef != nil && fileDef.ID == id {
+		return *fileDef, nil
 	}
-	return *fileDef, nil
+	if dirDefs != nil {
+		if d, ok := dirDefs.defs[id]; ok {
+			return d, nil
+		}
+		msg := fmt.Sprintf("scenario names %s %q, which --definitions %s does not hold", field, ref, dirDefs.dir)
+		if len(dirDefs.bad) > 0 {
+			msg += "; files that did not read: " + strings.Join(dirDefs.bad, "; ")
+		}
+		return workflow.Definition{}, errors.New(msg)
+	}
+	if fileDef != nil {
+		return workflow.Definition{}, fmt.Errorf("scenario names %s %q but --definition is %q", field, ref, fileDef.ID)
+	}
+	return workflow.Definition{}, fmt.Errorf("scenario names %s %q but gives no definition: add a `definition:` to the scenario or pass --definition FILE or --definitions DIR", field, ref)
 }
 
 func runLine(name string, r scenario.Result) string {

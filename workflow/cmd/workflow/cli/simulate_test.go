@@ -155,3 +155,44 @@ func TestSimulateRunsAreIdenticalAndOutWritesAFile(t *testing.T) {
 		t.Errorf("runs differ:\n%s\n%s", a, b)
 	}
 }
+
+// A workflow is found by id in --definitions, its code read from the file it
+// names, and its stages and output checked.
+func TestSimulateWorkflowFromDefinitionsDir(t *testing.T) {
+	dir := t.TempDir()
+	defs := filepath.Join(dir, "defs")
+	_ = os.Mkdir(defs, 0o755)
+	write(t, defs, "pager.js", "stage(\"one\");\nstage(\"two\");\nreturn { n: input.n * 2 };\n")
+	write(t, defs, "pager.json", `{"id":"pager","kind":"workflow","code_file":"pager.js"}`)
+	write(t, defs, "other.json", `{"id":"clerk","model":"m"}`)
+	write(t, defs, "broken.json", `{"nonsense":`)
+	good := write(t, dir, "good.yaml", "name: wf\nworkflow: pager@3\ninput: { n: 21 }\nexpect:\n  status: completed\n  stages: [one, two]\n  output: { n: 42 }\n")
+	bad := write(t, dir, "bad.yaml", "name: wf-bad\nworkflow: pager\ninput: { n: 1 }\nexpect:\n  stages: [two, one]\n")
+
+	code, out, errs := sim(t, "--scenario", good, "--definitions", defs)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errs)
+	}
+	var rep struct {
+		Runs []struct {
+			Stages []string
+			Output json.RawMessage
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Runs) != 1 || len(rep.Runs[0].Stages) != 2 || !strings.Contains(strings.Join(strings.Fields(string(rep.Runs[0].Output)), ""), `{"n":42}`) {
+		t.Fatalf("report: %v %s", err, out)
+	}
+	if code, _, errs = sim(t, "--scenario", bad, "--definitions", defs); code != 1 || !strings.Contains(errs, "failed stages") {
+		t.Errorf("wrong stage order: exit %d, stderr %s", code, errs)
+	}
+
+	// Naming an agent that is a workflow is a file to fix, not a broken simulator.
+	mismatch := write(t, dir, "mismatch.yaml", "name: m\nagent: pager\ninput: hi\nllm:\n  - text: x\n")
+	if code, _, errs = sim(t, "--scenario", mismatch, "--definitions", defs); code != 2 {
+		t.Errorf("kind mismatch: exit %d, stderr %s", code, errs)
+	}
+	missing := write(t, dir, "missing.yaml", "name: m\nworkflow: ghost\ninput: 1\n")
+	if code, _, errs = sim(t, "--scenario", missing, "--definitions", defs); code != 2 || !strings.Contains(errs, "broken.json") {
+		t.Errorf("unknown workflow: exit %d, stderr %s", code, errs)
+	}
+}
