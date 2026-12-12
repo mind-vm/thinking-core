@@ -419,11 +419,29 @@ func TestCrashMidPhaseE2E(t *testing.T) {
 		t.Fatalf("after the crash the agent is %q, want running (the phase was never committed)", a.Status)
 	}
 
+	// The killed process never got to count the phase out.
+	var dead int
+	if err := st.pool.QueryRow(context.Background(), `SELECT unfinished_phases FROM agents WHERE id = $1`, id).Scan(&dead); err != nil {
+		t.Fatal(err)
+	}
+	if dead != 1 {
+		t.Fatalf("after the kill unfinished_phases = %d, want 1", dead)
+	}
+
 	// The second process lets the gate through. The agent must finish on its
 	// own, once River's rescuer (every 30s, on the leader) frees the job.
 	st.worker([]string{"E2E_GATE_OPEN=1"}, flags...)
 	st.waitStatus(base, id, "completed", 100*time.Second)
 
+	// The killed process left its phase counted in; the second one's commit
+	// must have cleared it, or one crash would be remembered forever.
+	var unfinished int
+	if err := st.pool.QueryRow(context.Background(), `SELECT unfinished_phases FROM agents WHERE id = $1`, id).Scan(&unfinished); err != nil {
+		t.Fatal(err)
+	}
+	if unfinished != 0 {
+		t.Errorf("unfinished_phases = %d after completion, want 0", unfinished)
+	}
 	if w := count(t, st.counts, "countWrite"); w != 1 {
 		t.Errorf("the write ran %d times across both processes, want exactly once (the replay cache)", w)
 	}
@@ -432,5 +450,21 @@ func TestCrashMidPhaseE2E(t *testing.T) {
 	// and the answer ended the run, so nothing asked the model again.
 	if n := len(st.llm.Requests()); n != 1 {
 		t.Errorf("model received %d requests, want exactly 1", n)
+	}
+}
+
+// A worker over its memory limit leaves by itself with status 3, so the
+// restart policy and the crash counter see a death they can tell from an
+// error. A limit of 1 MB is below what any Go process holds at start.
+func TestWorkerExitsWhenOverItsMemoryLimitE2E(t *testing.T) {
+	st := newStack(t, ``)
+	p := start(t, st.env, st.realBin, "serve", "--role=worker", "--migrate=false", "--memory-limit=1000000")
+	select {
+	case <-p.done:
+	case <-time.After(wait):
+		t.Fatal("the worker did not exit above its memory limit")
+	}
+	if code := p.cmd.ProcessState.ExitCode(); code != 3 {
+		t.Fatalf("exit code = %d, want 3", code)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,6 +24,7 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/api"
+	"github.com/mind-vm/thinking-core/workflow/internal/memwatch"
 	"github.com/mind-vm/thinking-core/workflow/migrate"
 )
 
@@ -244,6 +246,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	jobTimeout := fs.Duration("job-timeout", 0, "cap on one job, above phase-window + phase-timeout (default 10m)")
 	rescueAfter := fs.Duration("rescue-after", 0, "a running job older than this is taken from its presumed-dead worker, above job-timeout (default job-timeout + 1m)")
 	grace := fs.Duration("shutdown-timeout", 30*time.Second, "how long running phases may finish after SIGTERM")
+	memLimit := fs.Uint64("memory-limit", 0, "bytes of memory the worker may use before it exits (roles all, worker); 0 reads the container's cgroup limit")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -291,6 +294,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 			return err
 		}
 		log.Info("workers started", "workers", *workers, "role", *role)
+		startMemWatch(ctx, log, eng, *memLimit)
 	} else {
 		log.Warn("role server runs no workers and no periodic sweep: agents advance only while a worker or all process is running")
 	}
@@ -356,4 +360,36 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		runErr = nil
 	}
 	return runErr
+}
+
+// exit is os.Exit, a variable so a test can observe the watchdog's decision.
+var exit = os.Exit
+
+// exitMemory is the status of a worker that left because it neared its memory
+// limit, distinct from 1 (an error) so an operator can tell the two apart.
+const exitMemory = 3
+
+// startMemWatch ends the process, deliberately, shortly before the kernel
+// would do it. limit 0 means whatever the container's cgroup says; with no
+// limit anywhere there is nothing to watch.
+func startMemWatch(ctx context.Context, log *slog.Logger, eng *workflow.Engine, limit uint64) {
+	if limit == 0 {
+		l, ok := memwatch.Limit(os.DirFS("/"))
+		if !ok {
+			return
+		}
+		limit = l
+	}
+	memwatch.Apply(limit)
+	log.Info("memory watchdog on", "limit_bytes", strconv.FormatUint(limit, 10))
+	go memwatch.Watch(ctx, limit, 0.9, memwatch.Sample, func() {
+		log.Error("worker memory is near its limit; exiting before the kernel kills it", "limit_bytes", limit)
+		// Stop, not StopAndCancel: a phase that is cancelled returns cleanly
+		// and is not counted as a crash, and the phase that ate the memory
+		// is exactly the one that must be (agents.unfinished_phases).
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = eng.Stop(sctx)
+		cancel()
+		exit(exitMemory)
+	})
 }

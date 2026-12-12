@@ -19,7 +19,7 @@ OpenAI-wire endpoint, configured the way `agentloop` is (`OPENAI_API_KEY`,
 `OPENAI_BASE_URL`, `OPENAI_CHAT_MODEL`, `OPENAI_MAX_RETRIES`).
 
 ```sh
-docker compose -f deploy/compose.yaml up --build     # Postgres + `serve --role=all`
+docker compose -f deploy/compose.yaml up --build     # Postgres + `serve --role=server` + a worker (mem_limit 1g)
 
 export WORKFLOW_DATABASE_URL='postgres://postgres:postgres@localhost:5432/workflow?sslmode=disable'
 go run ./cmd/workflow tenant create --name acme       # prints id and token, once
@@ -85,6 +85,19 @@ literal computed key) and `this[...]` at the top of a script are refused with a
 `script check:` result that says what to write instead, and nothing of that
 script runs. It is a second line behind the sandbox's own stubs, not a proof:
 a name assembled from pieces still meets the runtime.
+
+**Poison agents.** A script that exhausts memory kills the worker running it
+every time, and the sweep would hand the agent to the next worker forever.
+So a phase is counted in (`agents.unfinished_phases`) before it runs and out
+again on every way it leaves alive (a retry, a snooze, a fence, a shutdown);
+a commit zeroes it. What is left is the number of times a worker died in this
+agent's phases, and an agent that has done it more than `Options.MaxCrashes`
+(default 3) times is failed, with that reason, instead of run a fourth time.
+A worker also watches itself: with a memory limit (`serve --memory-limit`
+bytes, or the container's cgroup `memory.max`) it sets Go's soft limit to 80%
+and exits with status 3 at 90%, so the death is its own and the restart policy
+(`deploy/compose.yaml` runs the worker as its own service with `mem_limit: 1g`)
+brings it back.
 
 ## HTTP API
 
