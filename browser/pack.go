@@ -187,29 +187,35 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 			dx, dy := optNum(c, 0), optNum(c, 1)
 			return nil, evalVoid("scroll", fmt.Sprintf("window.scrollBy(%d,%d)", dx, dy))
 		}),
-		spec("sleep", sandbox.Compute, func(c sandbox.Call) error {
-			if c.Arg(0) == nil {
-				return fmt.Errorf("browser.sleep: ms is required")
-			}
-			return nil
-		}, func(c sandbox.Call) (any, error) {
-			ms := c.Int(0, 0)
-			if ms <= 0 {
+		func() sandbox.FuncSpec {
+			sp := spec("sleep", sandbox.Compute, func(c sandbox.Call) error {
+				if c.Arg(0) == nil {
+					return fmt.Errorf("browser.sleep: ms is required")
+				}
+				return nil
+			}, func(c sandbox.Call) (any, error) {
+				ms := c.Int(0, 0)
+				if ms <= 0 {
+					return nil, nil
+				}
+				wait := time.Duration(ms) * time.Millisecond
+				if wait > maxSleep {
+					wait = maxSleep
+				}
+				timer := time.NewTimer(wait)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return nil, fmt.Errorf("browser.sleep: %w", ctx.Err())
+				}
 				return nil, nil
-			}
-			wait := time.Duration(ms) * time.Millisecond
-			if wait > maxSleep {
-				wait = maxSleep
-			}
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				return nil, fmt.Errorf("browser.sleep: %w", ctx.Err())
-			}
-			return nil, nil
-		}),
+			})
+			// A simulation runs on a virtual clock; waiting in wall time only slows
+			// the run, and the real call returns nothing either way.
+			sp.Simulate = func(sandbox.Call, *sandbox.SimState) (any, error) { return nil, nil }
+			return sp
+		}(),
 		spec("mark", sandbox.Read, need("mark"), func(c sandbox.Call) (any, error) {
 			var marks []Mark
 			if err := d.Eval(ctx, somJS+";__som.install()", &marks); err != nil {

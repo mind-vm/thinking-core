@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mind-vm/thinking-core/browser"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -626,5 +627,25 @@ func TestBrowserAskReclassificationIsPolicyNeutral(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Fatalf("found %d of ask/askMarks", seen)
+	}
+}
+
+// A simulation runs on a virtual clock, so browser.sleep returns at once
+// instead of waiting in wall time, and never touches the driver.
+func TestSimulatedBrowserSleepReturnsAtOnce(t *testing.T) {
+	d := &fakeDriver{}
+	s := sandbox.New(browser.Pack(context.Background(), d, nil))
+	s.SetPolicy(sandbox.AllowAll)
+	st, _ := sandbox.NewSimState(nil)
+	s.SetGate(sandbox.GateConfig{Simulation: &sandbox.Simulation{State: st}})
+	start := time.Now()
+	if _, err := s.Execute(`browser.sleep(60000)`); err != nil {
+		t.Fatalf("sleep: %v", err)
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("simulated sleep took %v", el)
+	}
+	if len(d.calls) != 0 {
+		t.Fatalf("driver calls = %v, want none", d.calls)
 	}
 }
