@@ -273,3 +273,117 @@ func TestStore_StepsAfterAndSession(t *testing.T) {
 		t.Errorf("Get = %+v", s)
 	}
 }
+
+func deferAll(string) bool { return true }
+
+// A deferred Put is the outbox's receipt: it must not outlive a phase that
+// never committed, or the retry is answered from cache and the intent is lost.
+func TestPhaseCalls_DeferredPutWaitsForFlush(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	k := sandbox.CallKey{Session: sess, Seq: 7, Index: 0}
+	p := h.st.BeginPhase()
+	p.DeferPuts(deferAll)
+	want := sandbox.CallRecord{Name: "send", ArgsHash: "h", Result: json.RawMessage(`{"ok":true}`)}
+	if err := p.Calls().Put(ctx, k, want); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := h.st.Calls().Get(ctx, k); ok {
+		t.Fatal("deferred Put was visible to another reader before Flush")
+	}
+	got, ok, err := p.Calls().Get(ctx, k)
+	if err != nil || !ok || got.Name != "send" || string(got.Result) != `{"ok":true}` {
+		t.Fatalf("the phase cannot read its own deferred Put: %+v %v %v", got, ok, err)
+	}
+	flush(t, h, p)
+	got, ok, _ = h.st.Calls().Get(ctx, k)
+	if !ok || got.Name != "send" || got.ArgsHash != "h" || string(got.Result) != `{"ok":true}` {
+		t.Fatalf("after Flush a fresh reader sees %+v %v", got, ok)
+	}
+}
+
+func TestPhaseCalls_DiscardedPhaseLeavesNoRow(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	p := h.st.BeginPhase()
+	p.DeferPuts(deferAll)
+	if err := p.Calls().Put(ctx, sandbox.CallKey{Session: sess, Seq: 7, Index: 0}, sandbox.CallRecord{Name: "send"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, h, "SELECT count(*) FROM pack_calls"); n != 0 {
+		t.Errorf("%d rows after a dropped phase, want 0", n)
+	}
+}
+
+func TestPhaseCalls_RolledBackFlushLeavesNoRow(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	p := h.st.BeginPhase()
+	p.DeferPuts(deferAll)
+	_ = p.Calls().Put(ctx, sandbox.CallKey{Session: sess, Seq: 7, Index: 0}, sandbox.CallRecord{Name: "send"})
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Flush(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, h, "SELECT count(*) FROM pack_calls"); n != 0 {
+		t.Errorf("%d rows after a rolled-back flush, want 0", n)
+	}
+	// The retry flushes the same phase again.
+	flush(t, h, p)
+	if n := count(t, h, "SELECT count(*) FROM pack_calls"); n != 1 {
+		t.Errorf("%d rows after the retried flush, want 1", n)
+	}
+}
+
+func TestPhaseCalls_DeferredPutAndForgetSameSeq(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	p := h.st.BeginPhase()
+	p.DeferPuts(deferAll)
+	c := p.Calls()
+	old := sandbox.CallKey{Session: sess, Seq: 7, Index: 0}
+	fresh := sandbox.CallKey{Session: sess, Seq: 7, Index: 1}
+	_ = c.Put(ctx, old, sandbox.CallRecord{Name: "a", Result: json.RawMessage(`1`)})
+	_ = c.Forget(ctx, sess, 7)
+	if _, ok, _ := c.Get(ctx, old); ok {
+		t.Error("the phase still reads a deferred record it forgot")
+	}
+	_ = c.Put(ctx, fresh, sandbox.CallRecord{Name: "b", Result: json.RawMessage(`2`)})
+	if _, ok, _ := c.Get(ctx, fresh); !ok {
+		t.Error("the phase cannot read a deferred Put made after its Forget")
+	}
+	flush(t, h, p)
+	if _, ok, _ := h.st.Calls().Get(ctx, old); ok {
+		t.Error("the record put before the Forget survived")
+	}
+	if _, ok, _ := h.st.Calls().Get(ctx, fresh); !ok {
+		t.Error("the record put after the Forget was forgotten by Flush")
+	}
+	if n := count(t, h, "SELECT count(*) FROM pack_calls WHERE forgotten_at IS NULL"); n != 1 {
+		t.Errorf("%d live rows, want 1", n)
+	}
+}
+
+func TestPhaseCalls_NonMatchingPutStillAutocommits(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	p := h.st.BeginPhase()
+	p.DeferPuts(func(name string) bool { return name == "outbox" })
+	c := p.Calls()
+	plain := sandbox.CallKey{Session: sess, Seq: 7, Index: 0}
+	held := sandbox.CallKey{Session: sess, Seq: 7, Index: 1}
+	_ = c.Put(ctx, plain, sandbox.CallRecord{Name: "readFile"})
+	_ = c.Put(ctx, held, sandbox.CallRecord{Name: "outbox"})
+	if _, ok, _ := h.st.Calls().Get(ctx, plain); !ok {
+		t.Error("a non-matching Put was held back")
+	}
+	if _, ok, _ := h.st.Calls().Get(ctx, held); ok {
+		t.Error("a matching Put was not held back")
+	}
+}

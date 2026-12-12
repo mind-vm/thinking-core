@@ -93,3 +93,17 @@ func TestPhaseCalls_CallCacheContract(t *testing.T) {
 		NewCache: func() sandbox.CallCache { h.reset(); return h.st.BeginPhase().Calls() },
 	})
 }
+
+// With every Put deferred the cache must still behave as a cache to the
+// phase that holds it.
+func TestPhaseCalls_DeferredCallCacheContract(t *testing.T) {
+	h := newHarness(t)
+	agentlooptest.CallCacheContract(t, agentlooptest.CallCacheHarness{
+		NewCache: func() sandbox.CallCache {
+			h.reset()
+			p := h.st.BeginPhase()
+			p.DeferPuts(func(string) bool { return true })
+			return p.Calls()
+		},
+	})
+}
