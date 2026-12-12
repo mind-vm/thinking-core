@@ -146,6 +146,9 @@ is `tenants.policy.approvers`, e.g.
 the first matching rule decides (a rule with neither key matches all), and a
 call no rule matches needs the role `approver`. A principal without the role
 gets `403` and the approval stays pending; the tenant token may decide anything.
+A workflow's `approve("role", data, {ttl})` is addressed to its role (`approvals.role`):
+only that role, or the tenant token, may decide it, and the rules above are not
+consulted. A no, and an expiry, are `false` to the script, not an error.
 Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 `409`, `ErrForbidden` `403`, a malformed request `400`.
 

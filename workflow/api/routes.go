@@ -47,6 +47,7 @@ type approvalJSON struct {
 	AgentID        string          `json:"agent_id"`
 	Func           string          `json:"func"`
 	Class          string          `json:"class"`
+	Role           string          `json:"role,omitempty"`
 	Question       string          `json:"question"`
 	Reason         string          `json:"reason,omitempty"`
 	Targets        []string        `json:"targets"`
@@ -281,7 +282,7 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]approvalJSON, len(list))
 	for i, a := range list {
-		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Question: a.Question, Reason: a.Reason,
+		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Role: a.Role, Question: a.Question, Reason: a.Reason,
 			Targets: a.Targets, Payload: a.Payload, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
 			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt}
 	}

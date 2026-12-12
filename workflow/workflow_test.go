@@ -122,13 +122,12 @@ func TestWorkflow_ThrowFailsWithReason(t *testing.T) {
 	}
 }
 
-// agent() and approve() pass the static check, which is the diagram's, but
+// agent() passes the static check, which is the diagram's, but
 // nothing runs them yet; a script that calls one must fail at once with a
 // message that says why and not wait for a child that cannot exist.
 func TestWorkflow_NotYetBuiltinsFailClearly(t *testing.T) {
 	for _, tc := range []struct{ name, code, want string }{
 		{"agent", `return agent("clerk", {});`, "agent() is not available"},
-		{"approve", `return approve("finance", {});`, "approve() is not available"},
 		{"all", `return all([() => agent("clerk", {})]);`, "all() is not available"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -460,7 +459,10 @@ func TestWorkflow_PackSimulationGaps(t *testing.T) {
 			t.Errorf("wfBuiltins names %s, which the pack does not bind", n)
 		}
 	}
-	if len(names) != len(wfBuiltins) {
+	if !names[wfApprove] || wfBuiltins[wfApprove] {
+		t.Errorf("%s must be bound and must not be a builtin: it is asked every time and its cache record is not deferred", wfApprove)
+	}
+	if len(names) != len(wfBuiltins)+1 {
 		t.Errorf("the pack binds %v but wfBuiltins lists %d: workflowPolicy would ask about the difference", names, len(wfBuiltins))
 	}
 }
