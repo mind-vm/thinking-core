@@ -57,6 +57,26 @@ declare function sendEmail(msg: { to: string; subject: string; body: string }): 
 			Ask: func(c sandbox.Call) string {
 				return fmt.Sprintf("Allow the agent to send an email to %s (subject: %s)?", asString(c.Map(0)["to"]), asString(c.Map(0)["subject"]))
 			},
+			// A simulated send is a record in the world, not a mail: a scenario
+			// asserts on sendEmail/sent, and nothing leaves the process.
+			Simulate: func(c sandbox.Call, st *sandbox.SimState) (any, error) {
+				obj := c.Map(0)
+				sent := []any{}
+				if v, ok := st.Get("sendEmail/sent"); ok {
+					if l, ok := v.([]any); ok {
+						sent = l
+					}
+				}
+				sent = append(sent, map[string]any{
+					"to":      asString(obj["to"]),
+					"subject": asString(obj["subject"]),
+					"body":    asString(obj["body"]),
+				})
+				if err := st.Put("sendEmail/sent", sent); err != nil {
+					return nil, err
+				}
+				return true, nil
+			},
 			Handler: func(c sandbox.Call) (any, error) {
 				obj := c.Map(0)
 				if send == nil {

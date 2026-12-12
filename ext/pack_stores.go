@@ -46,8 +46,9 @@ stores.read(id) — Return the full text of one document.
 		},
 		Funcs: []sandbox.FuncSpec{
 			{
-				Name:  "stores.list",
-				Class: sandbox.Read,
+				Name:         "stores.list",
+				Class:        sandbox.Read,
+				NoSimulation: "the indexed documents are the world's own data; the scenario answers stores.list",
 				Handler: func(sandbox.Call) (any, error) {
 					if backend == nil {
 						return nil, fmt.Errorf("stores.list: no stores backend configured")
@@ -64,8 +65,9 @@ stores.read(id) — Return the full text of one document.
 				},
 			},
 			{
-				Name:  "stores.read",
-				Class: sandbox.Read,
+				Name:         "stores.read",
+				Class:        sandbox.Read,
+				NoSimulation: "a document's text is the world's own data; the scenario answers stores.read",
 				Validate: func(c sandbox.Call) error {
 					if c.String(0) == "" {
 						return fmt.Errorf("stores.read: documentId is required")

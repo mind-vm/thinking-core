@@ -150,55 +150,61 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 		},
 		Funcs: []sandbox.FuncSpec{
 			{
-				Name:  "readFile",
-				Class: sandbox.Read,
+				Name:     "readFile",
+				Simulate: w.simulateFor("readFile"),
+				Class:    sandbox.Read,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.readFile(c.String(0), c.Map(1)), nil
+					return w.real().readFile(c.String(0), c.Map(1)), nil
 				},
 			},
 			{
 				Name:      "writeFile",
+				Simulate:  w.simulateFor("writeFile"),
 				Class:     sandbox.Write,
 				Targets:   w.mutationTargets,
-				Validate:  func(c sandbox.Call) error { return w.validateWrite(c.String(0)) },
+				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateWrite(c.String(0)) },
 				Ask:       askToModify,
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.writeFile(c.String(0), c.String(1)), nil
+					return w.real().writeFile(c.String(0), c.String(1)), nil
 				},
 			},
 			{
 				Name:      "editFile",
+				Simulate:  w.simulateFor("editFile"),
 				Class:     sandbox.Write,
 				Targets:   w.mutationTargets,
-				Validate:  func(c sandbox.Call) error { return w.validateEdit(c.String(0), c.String(1), c.Map(3)) },
+				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateEdit(c.String(0), c.String(1), c.Map(3)) },
 				Ask:       askToModify,
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.editFile(c.String(0), c.String(1), c.String(2), c.Map(3)), nil
+					return w.real().editFile(c.String(0), c.String(1), c.String(2), c.Map(3)), nil
 				},
 			},
 			{
-				Name:  "listDir",
-				Class: sandbox.Read,
+				Name:     "listDir",
+				Simulate: w.simulateFor("listDir"),
+				Class:    sandbox.Read,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.listDir(c.String(0)), nil
+					return w.real().listDir(c.String(0)), nil
 				},
 			},
 			{
-				Name:  "glob",
-				Class: sandbox.Read,
+				Name:     "glob",
+				Simulate: w.simulateFor("glob"),
+				Class:    sandbox.Read,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.globFiles(c.String(0)), nil
+					return w.real().globFiles(c.String(0)), nil
 				},
 			},
 			{
-				Name:  "grep",
-				Class: sandbox.Read,
+				Name:     "grep",
+				Simulate: w.simulateFor("grep"),
+				Class:    sandbox.Read,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.grep(c.String(0), c.Map(1)), nil
+					return w.real().grep(c.String(0), c.Map(1)), nil
 				},
 			},
 		},
@@ -263,11 +269,11 @@ func (w *workspace) markRead(rel string) {
 // requireRead refuses a mutation of a file the run has not looked at.
 // The refusal names the file and the one call that unblocks it: in this
 // loop the error string is the only documentation the model re-reads.
-func (w *workspace) requireRead(tool, rel string) error {
-	if !w.opts.RequireReadBeforeWrite || w.read[rel] {
+func (w *wsRun) requireRead(tool, rel string) error {
+	if !w.opts.RequireReadBeforeWrite || w.wasRead(rel) {
 		return nil
 	}
-	if _, err := w.root.Stat(rel); err != nil {
+	if _, err := w.b.Stat(rel); err != nil {
 		return nil // a new file has nothing to read
 	}
 	return fmt.Errorf("%s: %s has not been read this run — call readFile(%q) first, then edit what it actually contains", tool, rel, rel)

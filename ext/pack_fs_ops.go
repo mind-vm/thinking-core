@@ -15,13 +15,13 @@ import (
 
 // --- reading --------------------------------------------------------
 
-func (w *workspace) readFile(name string, opts map[string]any) string {
+func (w *wsRun) readFile(name string, opts map[string]any) string {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("readFile: %v", err)
 	}
 
-	info, err := w.root.Stat(rel)
+	info, err := w.b.Stat(rel)
 	if err != nil {
 		w.throw("readFile: %v", err)
 	}
@@ -30,7 +30,7 @@ func (w *workspace) readFile(name string, opts map[string]any) string {
 	}
 	w.markRead(rel)
 
-	data, err := w.root.ReadFile(rel)
+	data, err := w.b.ReadFile(rel)
 	if err != nil {
 		w.throw("readFile: %v", err)
 	}
@@ -79,13 +79,13 @@ func sliceLines(text string, offset, limit int) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func (w *workspace) listDir(name string) []map[string]any {
+func (w *wsRun) listDir(name string) []map[string]any {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("listDir: %v", err)
 	}
 
-	entries, err := fs.ReadDir(w.root.FS(), rel)
+	entries, err := fs.ReadDir(w.b.FS(), rel)
 	if err != nil {
 		w.throw("listDir: %v", err)
 	}
@@ -126,12 +126,12 @@ func joinRel(dir, name string) string {
 // validateWrite is everything about a writeFile that can be known before
 // anyone is asked: a path that resolves, is not a directory, is not refused,
 // and has been read when the run must read first.
-func (w *workspace) validateWrite(name string) error {
+func (w *wsRun) validateWrite(name string) error {
 	rel, err := w.rel(name)
 	if err != nil {
 		return fmt.Errorf("writeFile: %v", err)
 	}
-	if info, err := w.root.Stat(rel); err == nil && info.IsDir() {
+	if info, err := w.b.Stat(rel); err == nil && info.IsDir() {
 		return fmt.Errorf("writeFile: %s is a directory", rel)
 	}
 	if err := w.refuse("writeFile", rel); err != nil {
@@ -140,7 +140,7 @@ func (w *workspace) validateWrite(name string) error {
 	return w.requireRead("writeFile", rel)
 }
 
-func (w *workspace) writeFile(name string, content string) bool {
+func (w *wsRun) writeFile(name string, content string) bool {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("writeFile: %v", err)
@@ -148,11 +148,11 @@ func (w *workspace) writeFile(name string, content string) bool {
 	w.beforeWrite(rel)
 
 	if dir := path.Dir(rel); dir != "." && dir != "/" {
-		if err := w.root.MkdirAll(dir, 0o755); err != nil {
+		if err := w.b.MkdirAll(dir, 0o755); err != nil {
 			w.throw("writeFile: %v", err)
 		}
 	}
-	if err := w.root.WriteFile(rel, []byte(content), 0o644); err != nil {
+	if err := w.b.WriteFile(rel, []byte(content), 0o644); err != nil {
 		w.throw("writeFile: %v", err)
 	}
 
@@ -171,8 +171,8 @@ func (w *workspace) writeFile(name string, content string) bool {
 // A find that matches nothing, or matches in more places than the caller
 // realised, is a mistaken edit: refusing it costs one turn, while making it
 // costs a wrong file the agent believes is right.
-func (w *workspace) editText(rel, find string, all bool) (text string, count int, err error) {
-	data, err := w.root.ReadFile(rel)
+func (w *wsRun) editText(rel, find string, all bool) (text string, count int, err error) {
+	data, err := w.b.ReadFile(rel)
 	if err != nil {
 		return "", 0, fmt.Errorf("editFile: %v", err)
 	}
@@ -187,7 +187,7 @@ func (w *workspace) editText(rel, find string, all bool) (text string, count int
 	return text, count, nil
 }
 
-func (w *workspace) validateEdit(name, find string, opts map[string]any) error {
+func (w *wsRun) validateEdit(name, find string, opts map[string]any) error {
 	rel, err := w.rel(name)
 	if err != nil {
 		return fmt.Errorf("editFile: %v", err)
@@ -205,7 +205,7 @@ func (w *workspace) validateEdit(name, find string, opts map[string]any) error {
 	return err
 }
 
-func (w *workspace) editFile(name, find, replace string, opts map[string]any) int {
+func (w *wsRun) editFile(name, find, replace string, opts map[string]any) int {
 	rel, err := w.rel(name)
 	if err != nil {
 		w.throw("editFile: %v", err)
@@ -228,10 +228,10 @@ func (w *workspace) editFile(name, find, replace string, opts map[string]any) in
 	// Preserve the file's own mode; an edit should not quietly make a
 	// script non-executable.
 	perm := os.FileMode(0o644)
-	if info, err := w.root.Stat(rel); err == nil {
+	if info, err := w.b.Stat(rel); err == nil {
 		perm = info.Mode().Perm()
 	}
-	if err := w.root.WriteFile(rel, []byte(text), perm); err != nil {
+	if err := w.b.WriteFile(rel, []byte(text), perm); err != nil {
 		w.throw("editFile: %v", err)
 	}
 
@@ -244,7 +244,7 @@ func (w *workspace) editFile(name, find, replace string, opts map[string]any) in
 
 // --- searching ------------------------------------------------------
 
-func (w *workspace) globFiles(pattern string) []string {
+func (w *wsRun) globFiles(pattern string) []string {
 	if strings.TrimSpace(pattern) == "" {
 		w.throw("glob: a pattern is required")
 	}
@@ -256,7 +256,7 @@ func (w *workspace) globFiles(pattern string) []string {
 	return matches
 }
 
-func (w *workspace) grep(pattern string, opts map[string]any) []map[string]any {
+func (w *wsRun) grep(pattern string, opts map[string]any) []map[string]any {
 	if strings.TrimSpace(pattern) == "" {
 		w.throw("grep: a pattern is required")
 	}
@@ -283,7 +283,7 @@ func (w *workspace) grep(pattern string, opts map[string]any) []map[string]any {
 		if len(hits) >= limit {
 			return false
 		}
-		data, err := w.root.ReadFile(rel)
+		data, err := w.b.ReadFile(rel)
 		if err != nil || int64(len(data)) > w.opts.maxFileBytes() || isBinary(data) {
 			return true
 		}
@@ -331,7 +331,7 @@ func isBinary(data []byte) bool {
 //
 // It walks the root's own fs.FS, so the traversal is confined by the
 // same mechanism every other primitive here relies on.
-func (w *workspace) walk(pattern string, visit func(rel string) bool) ([]string, error) {
+func (w *wsRun) walk(pattern string, visit func(rel string) bool) ([]string, error) {
 	var (
 		// Initialised, not nil: a nil slice crosses into JS as null, and
 		// `glob(...).length` on a pattern that matched nothing should be
@@ -343,7 +343,7 @@ func (w *workspace) walk(pattern string, visit func(rel string) bool) ([]string,
 		maxWalk = w.opts.maxWalkFiles()
 	)
 
-	err := fs.WalkDir(w.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(w.b.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// One unreadable directory should not abandon the search.
 			if d != nil && d.IsDir() {

@@ -37,13 +37,10 @@ func functionPaths(rt *goja.Runtime, skip map[string]bool) map[string]bool {
 	return out
 }
 
-// The gate is only a guarantee while it is the only way to bind a Go
-// function. A pack that installs one by hand in Install (rt.Set of a raw
-// closure) reaches the host without a policy, a grant or an event — so this
-// builds every pack of the module with fakes and requires that each function
-// the sandbox ends up holding, beyond the core's own, was registered through
-// Func.
-func TestEveryPackFunctionIsGated(t *testing.T) {
+// everyPack builds every pack of the module with fakes, so the coverage tests
+// below hold the same list: a pack added to one is held to the other.
+func everyPack(t *testing.T) []sandbox.Pack {
+	t.Helper()
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +69,17 @@ func TestEveryPackFunctionIsGated(t *testing.T) {
 		mcpPack,
 	}
 	packs = append(packs, sandbox.SkillDiscoveryPack(nil), sandbox.HelpPack())
+	return packs
+}
+
+// The gate is only a guarantee while it is the only way to bind a Go
+// function. A pack that installs one by hand in Install (rt.Set of a raw
+// closure) reaches the host without a policy, a grant or an event — so this
+// builds every pack of the module with fakes and requires that each function
+// the sandbox ends up holding, beyond the core's own, was registered through
+// Func.
+func TestEveryPackFunctionIsGated(t *testing.T) {
+	packs := everyPack(t)
 
 	core := map[string]bool{}
 	for k := range functionPaths(sandbox.New().Runtime(), nil) {
@@ -149,6 +157,50 @@ func TestForeignTextFunctionsAreUntrusted(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"documentSearch", "mcp.gh.create_issue", "mcp.gh.ping"} {
+		if !seen[n] {
+			t.Errorf("%s was not registered, so the check above proved nothing about it", n)
+		}
+	}
+}
+
+// Every function a pack binds states how a simulation answers it: Simulate, or
+// NoSimulation with a reason. A pack that states neither is a gap in every
+// simulation, silently, so the list is the same one the gating test holds.
+func TestEveryPackFunctionCanBeSimulated(t *testing.T) {
+	sb := sandbox.New(everyPack(t)...)
+	// The sandbox package's own packs state their positions in a separate
+	// change (C2a); until it lands they would fail here for a reason that is
+	// not this package's. Delete this set then, so the list is the whole list.
+	sandboxOwned := map[string]bool{"fetch": true, "http": true, "skillList": true, "skillGet": true, "help": true}
+	var specs []sandbox.FuncSpec
+	for _, sp := range sb.Specs() {
+		if !sandboxOwned[sp.Name] {
+			specs = append(specs, sp)
+		}
+	}
+	if gaps := sandbox.SimulationGaps(specs); gaps != nil {
+		t.Errorf("functions with no stated simulation position: %v", gaps)
+	}
+	// The packs that own their semantics must answer; the rest must say why not.
+	want := map[string]bool{ // true: Simulate
+		"readFile": true, "writeFile": true, "editFile": true, "listDir": true, "glob": true, "grep": true,
+		"sendEmail": true, "secret": true,
+		"exec": false, "documentSearch": false, "stores.list": false, "stores.read": false,
+		"mcp.gh.create_issue": false, "mcp.gh.ping": false,
+	}
+	seen := map[string]bool{}
+	for _, sp := range sb.Specs() {
+		if w, ok := want[sp.Name]; ok {
+			seen[sp.Name] = true
+			if (sp.Simulate != nil) != w {
+				t.Errorf("%s: Simulate present = %v, want %v", sp.Name, sp.Simulate != nil, w)
+			}
+			if !w && len(sp.NoSimulation) < 20 {
+				t.Errorf("%s: NoSimulation needs a reason, got %q", sp.Name, sp.NoSimulation)
+			}
+		}
+	}
+	for n := range want {
 		if !seen[n] {
 			t.Errorf("%s was not registered, so the check above proved nothing about it", n)
 		}

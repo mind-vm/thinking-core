@@ -194,6 +194,10 @@ func (m *mcpServer) spec(bridge string, t mcpTool) sandbox.FuncSpec {
 		Name:   name,
 		Global: bridge + "." + t.fn,
 		Class:  class,
+		// A tool's reply is the remote server's data and its effect is the
+		// remote server's; the pack cannot know either. Recorded answers
+		// (phase 2.2) are how a scenario stands in for the server.
+		NoSimulation: "an MCP tool's answer and effect belong to the remote server; the scenario answers it, or a recorded answer does (phase 2.2)",
 		// A tool's reply is whatever the remote server (or the data behind
 		// it) says, whether or not the tool only reads.
 		Untrusted: true,

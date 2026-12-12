@@ -55,6 +55,19 @@ declare function secret(name: string): string;`,
 			},
 			Ask:      func(c sandbox.Call) string { return fmt.Sprintf("Allow the agent to read the secret %q?", c.String(0)) },
 			GrantKey: func(c sandbox.Call) string { return c.String(0) },
+			// Sensitive calls are not cached, so this runs again on a re-run: it
+			// only reads, which keeps it idempotent. A seeded value lets a
+			// scenario exercise the redaction of a known secret; the default is
+			// a placeholder that is plainly not one.
+			Simulate: func(c sandbox.Call, st *sandbox.SimState) (any, error) {
+				name := c.String(0)
+				if v, ok := st.Get("secret/" + name); ok {
+					if s, ok := v.(string); ok {
+						return s, nil
+					}
+				}
+				return "simulated-secret-" + name, nil
+			},
 			Handler: func(c sandbox.Call) (any, error) {
 				name := c.String(0)
 				if get == nil {
