@@ -157,7 +157,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
 | `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
 | `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`; `201` |
-| `GET /v1/agents?status=` | the tenant's agents, newest first (at most 1000) |
+| `GET /v1/agents?status=&parent=` | the tenant's agents, newest first (at most 1000); `parent` lists the agents one workflow instance started with `agent()`, each of which names it in `parent_id` |
 | `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |
 | `POST /v1/agents/{id}/messages` | `{message}`; `409` for a workflow instance, which takes no messages |
 | `POST /v1/agents/{id}/pause`, `/resume`, `/kill` | resume takes an optional `{message}`, kill an optional `{hard}`; all answer with the agent |

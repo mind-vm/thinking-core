@@ -171,6 +171,14 @@ type hooks struct {
 	snooze func() time.Duration
 	// webhookTick replaces the dispatcher's five-second poll.
 	webhookTick time.Duration
+	// afterParentLock runs inside a phase's commit transaction between the
+	// lock on the agent's parent and the lock on the agent. It is where a test
+	// makes a writer arrive that wants the child while the commit holds only
+	// the parent: with the locks in the other order that writer and this commit
+	// wait for each other.
+	afterParentLock func(agentID string, to Status)
+	// afterBulkLock runs inside a bulk kill after each row it locked.
+	afterBulkLock func(agentID string)
 	// afterFlush runs inside the commit transaction once the phase's steps
 	// and effects are written; an error rolls the commit back.
 	afterFlush func() error
@@ -518,47 +526,93 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 
-	def, err := loadDefinition(ctx, tx, tenantID, spec.Definition, spec.Version)
+	id, _, err := e.startTx(ctx, tx, tenantID, spec, nil)
 	if err != nil {
 		return Agent{}, err
-	}
-	watched, err := lockOpenVersion(ctx, tx, tenantID, def)
-	if err != nil {
-		return Agent{}, err
-	}
-	message, state, err := startMessage(def, spec)
-	if err != nil {
-		return Agent{}, err
-	}
-	var id string
-	if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
-		return Agent{}, err
-	}
-	// The session first: the agent row, the steps and the grants all refer to it.
-	if err := e.store.CreateSession(ctx, tx, id, def.Model, def.sessionPrompt()); err != nil {
-		return Agent{}, err
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, watched) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, watched); err != nil {
-		return Agent{}, fmt.Errorf("workflow: insert agent: %w", err)
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
-		id, message, state); err != nil {
-		return Agent{}, fmt.Errorf("workflow: insert inbox: %w", err)
-	}
-	if err := statusEvent(ctx, tx, Agent{ID: id, TenantID: tenantID, DefinitionID: def.ID, DefinitionVersion: def.Version, Watched: watched},
-		StatusCreated, StatusRunning, map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
-		return Agent{}, err
-	}
-	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: id}, nil); err != nil {
-		return Agent{}, fmt.Errorf("workflow: enqueue first phase: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Agent{}, err
 	}
 	return e.Get(ctx, tenantID, id)
+}
+
+// childOf says which call of which instance an agent is started for, and the
+// id it must have. Nil for an agent a person or a trigger starts.
+type childOf struct {
+	ParentID string
+	Seq      int64
+	Index    int
+	// ID is derived from the call, so starting the same call twice names the
+	// same agent.
+	ID string
+	// Sources are the parent's untrusted function names (see wfEnv.sources).
+	Sources []string
+}
+
+// startTx is Start inside a transaction the caller owns: the session, the
+// agent row, its first message and its first job. A child is started this way
+// from its parent's commit, which is what makes it exist exactly when the
+// parent's record of having asked for it does.
+//
+// created is false when a child's row already existed (a commit that is
+// repeated); nothing else is written then, so the child is not told its first
+// message twice.
+func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec StartSpec, parent *childOf) (id string, created bool, err error) {
+	def, err := loadDefinition(ctx, tx, tenantID, spec.Definition, spec.Version)
+	if err != nil {
+		return "", false, err
+	}
+	watched, err := lockOpenVersion(ctx, tx, tenantID, def)
+	if err != nil {
+		return "", false, err
+	}
+	message, state, err := startMessage(def, spec)
+	if err != nil {
+		return "", false, err
+	}
+	if parent != nil {
+		id = parent.ID
+	} else if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
+		return "", false, err
+	}
+	// The session first: the agent row, the steps and the grants all refer to it.
+	if err := e.store.CreateSession(ctx, tx, id, def.Model, def.sessionPrompt()); err != nil {
+		return "", false, err
+	}
+	var parentID *string
+	var parentSeq *int64
+	var parentIndex *int
+	sources := []string{}
+	if parent != nil {
+		parentID, parentSeq, parentIndex = &parent.ParentID, &parent.Seq, &parent.Index
+		if parent.Sources != nil {
+			sources = parent.Sources
+		}
+	}
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		 ON CONFLICT DO NOTHING`,
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources)
+	if err != nil {
+		return "", false, fmt.Errorf("workflow: insert agent: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return id, false, nil
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
+		id, message, state); err != nil {
+		return "", false, fmt.Errorf("workflow: insert inbox: %w", err)
+	}
+	if err := statusEvent(ctx, tx, Agent{ID: id, TenantID: tenantID, DefinitionID: def.ID, DefinitionVersion: def.Version, Watched: watched},
+		StatusCreated, StatusRunning, map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
+		return "", false, err
+	}
+	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: id}, nil); err != nil {
+		return "", false, fmt.Errorf("workflow: enqueue first phase: %w", err)
+	}
+	return id, true, nil
 }
 
 // Get returns an agent of the tenant. An agent of another tenant is

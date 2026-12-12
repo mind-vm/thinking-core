@@ -127,6 +127,9 @@ func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID 
 		return cause
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	if err := lockParentOf(ctx, tx, agentID); err != nil {
+		return cause
+	}
 	ag, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, agentID))
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return cause
@@ -140,6 +143,9 @@ func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID 
 		if err := statusEvent(ctx, tx, ag, ag.Status, StatusFailed, map[string]any{
 			"from": ag.Status, "to": StatusFailed, "failure": cause.Error(),
 		}); err != nil {
+			return cause
+		}
+		if err := e.onEnded(ctx, tx, agentID, false); err != nil {
 			return cause
 		}
 	}
@@ -269,6 +275,9 @@ func (e *Engine) failCrashed(ctx context.Context, job *river.Job[PhaseArgs], ag 
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	if err := lockParentOf(ctx, tx, ag.ID); err != nil {
+		return err
+	}
 	cur, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, ag.ID))
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
@@ -282,6 +291,9 @@ func (e *Engine) failCrashed(ctx context.Context, job *river.Job[PhaseArgs], ag 
 		if err := statusEvent(ctx, tx, cur, cur.Status, StatusFailed, map[string]any{
 			"from": cur.Status, "to": StatusFailed, "failure": failure,
 		}); err != nil {
+			return err
+		}
+		if err := e.onEnded(ctx, tx, ag.ID, false); err != nil {
 			return err
 		}
 		e.log.Error("workflow: agent failed: it keeps stopping its workers", "agent", ag.ID, "crashes", crashes)
@@ -375,7 +387,9 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 	}
 
 	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID}
-	if def.Kind == KindWorkflow && err == nil && res.Outcome == agentloop.OutcomeAnswered {
+	// What an instance returned, and what a child answered, is read by whoever
+	// waits for it; any other agent's answer is in its steps.
+	if (def.Kind == KindWorkflow || ag.ParentID != "") && err == nil && res.Outcome == agentloop.OutcomeAnswered {
 		spec.Answered, spec.Output = true, &res.FinalText
 	}
 	switch v.Action {

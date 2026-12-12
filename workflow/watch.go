@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -159,31 +158,8 @@ func (e *Engine) KillVersion(ctx context.Context, tenantID, id string, version i
 		if err != nil {
 			return err
 		}
-		for _, aid := range ids {
-			ag, err := lockAgent(ctx, tx, tenantID, aid)
-			if err != nil {
-				return err
-			}
-			if err := e.killTx(ctx, tx, ag, hard); err != nil {
-				if errors.Is(err, ErrState) {
-					continue
-				}
-				return err
-			}
-			if err := e.killDescendants(ctx, tx, ag, hard); err != nil {
-				return err
-			}
-			n++
-		}
-		return nil
+		n, err = e.bulkKill(ctx, tx, ids, hard)
+		return err
 	})
 	return n, err
-}
-
-// killDescendants is the seam for killing the child agents of a killed
-// workflow instance. Children arrive with agent(); until then there are none,
-// and the function does nothing. A child of another version of another
-// definition is killed too: it exists only for the instance that started it.
-func (e *Engine) killDescendants(ctx context.Context, tx pgx.Tx, parent Agent, hard bool) error {
-	return nil
 }

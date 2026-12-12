@@ -85,6 +85,19 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 
+	// A child's parent is locked first: the end of this phase may be the end of
+	// the child, which wakes the parent, and a kill of the parent is already
+	// holding the parent while it waits for the child (see children.go). The
+	// parent id read from the agent as the phase loaded it is enough, because
+	// a parent never changes.
+	if s.Agent.ParentID != "" {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, s.Agent.ParentID); err != nil {
+			return fmt.Errorf("workflow: lock parent: %w", err)
+		}
+	}
+	if e.hooks.afterParentLock != nil {
+		e.hooks.afterParentLock(s.Agent.ID, s.Verdict.Status)
+	}
 	var epoch, version int64
 	err = tx.QueryRow(ctx, `SELECT epoch, version FROM agents WHERE id = $1 FOR UPDATE`, s.Agent.ID).Scan(&epoch, &version)
 	switch {
@@ -138,10 +151,39 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		if err := e.enqueueEffects(ctx, tx, s.Agent, s.Effects.staged()); err != nil {
 			return err
 		}
+		// Not when the run ends here, for good (an end) or into the next run (an
+		// answer, which a continueAsNew turns into running): its children
+		// would be started only to be stopped, or left running for nobody.
+		if !isEnded(v.Status) && !s.Answered {
+			if err := e.startChildren(ctx, tx, s.Agent, s.Effects.stagedSpawns()); err != nil {
+				return err
+			}
+		}
 		if e.hooks.afterFlush != nil {
 			if err := e.hooks.afterFlush(); err != nil {
 				return err
 			}
+		}
+	}
+
+	// A wait for agents is decided here, under the parent's lock, and not only
+	// by the child that ends later: a child may have ended already (the wait
+	// can list agents an earlier phase started), and the child that ends next
+	// would find the agent still running, wake nobody, and leave it waiting
+	// for good.
+	if v.Status == StatusWaiting && v.Suspension != nil && v.Suspension.Reason == sandbox.SuspendEvent && !s.KeepWaiting {
+		var p waitPayload
+		if err := json.Unmarshal(v.Suspension.Payload, &p); err != nil {
+			return fmt.Errorf("workflow: agent %s suspended at a wait that cannot be read: %w", s.Agent.ID, err)
+		}
+		done, value, err := e.evaluateWait(ctx, tx, s.Agent.TenantID, s.Agent.ID, p)
+		if err != nil {
+			return err
+		}
+		if done {
+			v.Status, v.Reason = StatusRunning, ""
+			r := e.deliveredResume(v.Suspension.Call, value)
+			s.PendingResume = &r
 		}
 	}
 
@@ -214,6 +256,14 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 			}); err != nil {
 				return err
 			}
+		}
+	}
+	// An end written by this commit is news to the agent's children and to the
+	// agent waiting for it. Killed is not decided here: a kill is its own
+	// transaction.
+	if v.Status == StatusCompleted || v.Status == StatusFailed {
+		if err := e.onEnded(ctx, tx, s.Agent.ID, false); err != nil {
+			return err
 		}
 	}
 	if s.Warning != "" {

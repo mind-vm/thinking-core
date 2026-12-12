@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 )
 
 // A workflow is published, read back, started with an input and read as
@@ -210,4 +212,48 @@ func joinValues(m map[string]any) string {
 		}
 	}
 	return b.String()
+}
+
+// A workflow that starts an agent shows it: the child names its parent, and
+// the parent's children are listed by the filter, in the tenant's own view.
+func TestChildrenOverHTTP(t *testing.T) {
+	e := newEnv(t, true, 0, fakellm.Script(`answer("five")`))
+	tok := e.tokenA
+	e.define(tok, "clerk")
+	if code := e.call(tok, "PUT", "/v1/definitions/boss", map[string]any{
+		"kind": "workflow", "agents": []string{"clerk"}, "code": `return agent("clerk", "count to five");`,
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("PUT = %d", code)
+	}
+	var a struct {
+		ID       string
+		ParentID string `json:"parent_id"`
+		Output   *string
+	}
+	if code := e.call(tok, "POST", "/v1/agents", map[string]any{"definition": "boss", "input": nil}, &a); code != http.StatusCreated || a.ParentID != "" {
+		t.Fatalf("POST = %d %+v", code, a)
+	}
+	e.waitStatus(tok, a.ID, "completed")
+	e.call(tok, "GET", "/v1/agents/"+a.ID, nil, &a)
+	if a.Output == nil || *a.Output != `"five"` {
+		t.Fatalf("output = %v", a.Output)
+	}
+
+	var list struct {
+		Agents []struct {
+			ID       string
+			ParentID string `json:"parent_id"`
+			Status   string
+		}
+	}
+	if code := e.call(tok, "GET", "/v1/agents?parent="+a.ID, nil, &list); code != http.StatusOK ||
+		len(list.Agents) != 1 || list.Agents[0].ParentID != a.ID || list.Agents[0].Status != "completed" {
+		t.Fatalf("children = %d %+v", code, list)
+	}
+	if code := e.call(tok, "GET", "/v1/agents?parent="+a.ID+"&status=failed", nil, &list); code != http.StatusOK || len(list.Agents) != 0 {
+		t.Fatalf("children filtered by status = %d %+v", code, list)
+	}
+	if code := e.call(e.tokenB, "GET", "/v1/agents?parent="+a.ID, nil, nil); code != http.StatusNotFound {
+		t.Fatalf("another tenant listed the children: %d", code)
+	}
 }

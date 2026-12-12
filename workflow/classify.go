@@ -169,6 +169,8 @@ func suspended(s *sandbox.Suspension) (verdict, bool) {
 		v.Status, v.Reason = StatusWaiting, ReasonApproval
 	case sandbox.SuspendInput:
 		v.Status, v.Reason = StatusWaiting, ReasonInput
+	case sandbox.SuspendEvent:
+		v.Status, v.Reason = StatusWaiting, ReasonAgents
 	case sandbox.SuspendSleep:
 		var p sandbox.SleepPayload
 		if err := json.Unmarshal(s.Payload, &p); err != nil || p.Until.IsZero() {

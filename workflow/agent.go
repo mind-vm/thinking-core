@@ -25,8 +25,10 @@ const (
 
 // Why an agent is waiting or paused, stored in agents.waiting_reason.
 const (
-	ReasonApproval      = "approval"
-	ReasonInput         = "input"
+	ReasonApproval = "approval"
+	ReasonInput    = "input"
+	// ReasonAgents is a workflow instance waiting for the agents it started.
+	ReasonAgents        = "agents"
 	ReasonMaxIterations = "max_iterations"
 	ReasonBudget        = "budget"
 	// ReasonPricing is a pause because the definition's pricing cannot be read.
@@ -60,6 +62,10 @@ type Limits struct {
 	// BudgetMicros is what an agent of this definition may spend when it
 	// was started without a budget of its own. Nil is no limit.
 	BudgetMicros *int64 `json:"budget_micros,omitempty"`
+	// MaxChildren caps the agents one run of a workflow may start with
+	// agent(): a loop that spawns without bound would fill the queue and the
+	// budget before anyone looked. It can only lower the engine's default.
+	MaxChildren int `json:"max_children,omitempty"`
 }
 
 // The kinds of definition. An agent is started with a message and thinks by
@@ -140,7 +146,13 @@ type Agent struct {
 	Output *string
 	// Watched marks an instance started while its version's watch was open.
 	// It is fixed at start: closing the watch later does not unwatch it.
-	Watched          bool
+	Watched bool
+	// ParentID is the instance whose agent() call started this agent, empty
+	// for one that was started by a person or a trigger.
+	ParentID string
+	// ParentSources are the parent's functions that return foreign text, for
+	// the taint check of an agent whose task the parent wrote.
+	ParentSources    []string
 	BudgetMicros     *int64
 	BudgetUsedMicros int64
 	CreatedAt        time.Time

@@ -167,22 +167,65 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		return sandbox.Allow()
 	}
 	names := specs.taintSources()
+	child := ag.ParentID != ""
+	if child && !slices.Contains(names, "wf.wait") {
+		// What the workflow that started this agent got back from other
+		// agents is foreign text here too: its script may have handed it on.
+		names = append(names, "wf.wait")
+	}
 	if len(names) == 0 {
 		return sandbox.Allow()
 	}
+	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
 	results, err := h.CallResults(ctx, ag.ID, names, taintSourceLimit)
 	var trusted []string
 	if err == nil {
 		trusted, err = h.HumanTexts(ctx, ag.ID)
 	}
 	if err != nil {
-		return sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
+		return fail
+	}
+	skipFirstUser := false
+	if child {
+		// A child's first message is what its parent's script computed, which
+		// may be another agent's answer. It is not text a person wrote, so it
+		// is not trusted; what the person gave the workflow is, through the
+		// parent's own texts.
+		if len(trusted) > 0 {
+			trusted = trusted[1:]
+		} else {
+			skipFirstUser = true // not committed yet: it is in this phase's buffer
+		}
+		// The parent's own untrusted functions too, not only the child's
+		// names: what a workflow read and passed on as the child's task is
+		// foreign text the child's own sandbox knows nothing about.
+		parentNames := append([]string(nil), names...)
+		for _, n := range ag.ParentSources {
+			if !slices.Contains(parentNames, n) {
+				parentNames = append(parentNames, n)
+			}
+		}
+		parentResults, perr := h.CallResults(ctx, ag.ParentID, parentNames, taintSourceLimit)
+		var parentTexts []string
+		if perr == nil {
+			parentTexts, perr = h.HumanTexts(ctx, ag.ParentID)
+		}
+		if perr != nil {
+			return fail
+		}
+		results = append(results, parentResults...)
+		trusted = append(trusted, parentTexts...)
 	}
 	if written != nil {
 		for _, st := range written() {
-			if st.SessionID == ag.ID && (st.StepType == "user" || st.StepType == "resume") {
-				trusted = append(trusted, st.Content)
+			if st.SessionID != ag.ID || (st.StepType != "user" && st.StepType != "resume") {
+				continue
 			}
+			if skipFirstUser && st.StepType == "user" {
+				skipFirstUser = false
+				continue
+			}
+			trusted = append(trusted, st.Content)
 		}
 	}
 	trusted = append(trusted, def.SystemPrompt)

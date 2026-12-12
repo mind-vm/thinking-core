@@ -20,7 +20,7 @@ const agentCols = `id::text, tenant_id::text, definition_id, definition_version,
 	coalesce(waiting_reason, ''), wake_at, suspension::text, pending_resume::text, coalesce(failure, ''),
 	budget_micros, budget_used_micros, created_at, updated_at,
 	coalesce((SELECT d.kind FROM definitions d WHERE d.tenant_id = agents.tenant_id AND d.id = agents.definition_id AND d.version = agents.definition_version), 'agent'),
-	coalesce(stage, ''), output, watched`
+	coalesce(stage, ''), output, watched, coalesce(parent_id::text, ''), parent_sources`
 
 func scanAgent(row pgx.Row) (Agent, error) {
 	var (
@@ -29,7 +29,7 @@ func scanAgent(row pgx.Row) (Agent, error) {
 		susp, resm *string
 	)
 	err := row.Scan(&a.ID, &a.TenantID, &a.DefinitionID, &a.DefinitionVersion, &status, &a.Epoch, &a.Version, &a.RunID,
-		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &a.Stage, &a.Output, &a.Watched)
+		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &a.Stage, &a.Output, &a.Watched, &a.ParentID, &a.ParentSources)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Agent{}, ErrNotFound
 	}
