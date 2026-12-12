@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -400,10 +401,16 @@ func TestPutDefinition_RejectsMalformedPricingAndBudget(t *testing.T) {
 		"typo'd field":  {Pricing: []byte(`{"input_micros_per_mtok": 3, "output_micro_per_mtok": 3}`)},
 		"negative":      {Pricing: []byte(`{"input_micros_per_mtok": -3}`)},
 		"neg budget":    {Limits: Limits{BudgetMicros: i64(-1)}},
+		"no model":      {Model: "-"},
 	} {
-		d.ID, d.Model = "bad", "m"
-		if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, d); err == nil {
-			t.Errorf("%s: stored", name)
+		d.ID = "bad"
+		if d.Model == "-" {
+			d.Model = ""
+		} else {
+			d.Model = "m"
+		}
+		if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, d); !errors.Is(err, ErrInvalidDefinition) {
+			t.Errorf("%s: err = %v, want ErrInvalidDefinition", name, err)
 		}
 	}
 	if n := r.count(`SELECT count(*) FROM definitions WHERE id = 'bad'`); n != 0 {

@@ -85,13 +85,13 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	return redactReport(op, rep)
 }
 
-// ErrUnknownPack is Simulate's refusal of a definition that names a pack no
-// capability provides: input to fix, not a failure of the simulator.
+// ErrUnknownPack is the refusal of a definition that names a pack no
+// capability provides, by Simulate and by PutDefinition: input to fix.
 var ErrUnknownPack = errors.New("workflow: unknown pack")
 
-// checkPacks refuses a definition naming a pack nobody provides. The engine
-// ignores such a name, so in a simulation a typo would surface only as
-// confusing gaps; here the person writing the scenario can fix it at once.
+// checkPacks refuses a definition naming a pack nobody provides. Building a
+// sandbox skips such a name, so a typo would otherwise surface only as a tool
+// the agent's prompt never mentions, or in a simulation as confusing gaps.
 func checkPacks(o Options, packs []string) error {
 	known := map[string]bool{"sleep": true, "input": true}
 	for _, c := range agentloop.DefaultCapabilities(nil, "") {
