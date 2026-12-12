@@ -1,6 +1,6 @@
 # Fachkonzept Phase 2: Simulation und Workflows als Code
 
-Stand: 12.12.2026 · Status: abgestimmt in der Richtung, Details offen (Abschnitt 24) · Grundlage:
+Stand: 12.12.2026 · Status: 2.0 und 2.1 ausgeliefert; Rest abgestimmt in der Richtung, Details offen (Abschnitt 24) · Grundlage:
 [Fachkonzept](fachkonzept.md), [Bericht Phase 1.1](bericht-phase-1-1.md)
 
 ## 0. Worum es geht
@@ -59,6 +59,31 @@ Phase 2 macht aus diesem Prinzip zwei Regeln:
 - **Regel 2: Ein Workflow ist deterministischer Code.** Er erreicht die Welt
   nur über Agents, Effects und gegatete Funktionen, so wie eine Mutation nur
   über Actions.
+
+## Abweichungen, die ausgeliefert wurden (Stand Phase 2.0/2.1)
+
+- **Read ist in Simulationen nie echt**, auch nicht mit `Real`, bis der
+  Schattenlauf (2.5) die Regeln dafür klärt. Write, External und
+  Irreversible laufen in einer Simulation unter keinen Umständen echt.
+- **Compute mit erklärter Haltung ist nicht echt.** Eine Compute-Funktion,
+  die `Simulate` oder `NoSimulation` angibt (z. B. `ai`, `aiJSON`), läuft in
+  einer Simulation nur echt, wenn der Host es ausdrücklich erlaubt. `ask` und
+  `sleep` bleiben echt, weil sie in der Engine nur suspendieren; der Treiber
+  beantwortet die Suspension.
+- **`browser.ask` und `browser.askMarks` sind jetzt `Read`**, weil sie die
+  geöffnete Seite lesen; für die Policy macht das keinen Unterschied.
+- **Simulationen von `Sensitive`-Funktionen müssen idempotent sein.** Deren
+  Ergebnisse werden nicht gecacht, deshalb laufen sie bei jeder Wiederholung
+  erneut.
+- **`expect.approvals` ist eine exakte Menge**, `expect.effects` eine
+  Teilmenge; `calls` und `never` zählen jeden Aufruf, auch abgelehnte.
+- **`model: real` wird in 2.1 abgelehnt**; Modell-Proben kommen mit 2.2.
+- **Der Injection-Korpus läuft durch Simulator und Engine.** Beide Hälften
+  stimmen in allen 16 Fällen überein.
+- **Unbekannte Packs:** Eine Simulation lehnt eine Definition mit
+  unbekanntem Pack ab. Beim Speichern einer Definition geht das nicht, weil
+  der speichernde Prozess die Packs der Worker nicht kennen muss; dort warnt
+  der Worker.
 
 ## Teil A: Simulation
 
@@ -626,8 +651,8 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 
 | Phase | Inhalt | Voraussetzung |
 | --- | --- | --- |
-| **2.0 Simulation im Core** | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
-| **2.1 Szenario-Runner** | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
+| **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
+| **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
 | **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
 | **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
@@ -657,11 +682,13 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2. **Prompt-Änderung:** Darf `agent()` ein Ausgabe-Schema erzwingen, das den
    Prompt des Unter-Agents ändert? Das wäre eine Prompt-Änderung und braucht
    dann einen Bench.
-3. **Simulationen fremder Packs:** Wer schreibt die Simulationen für
-   MCP-Tools? Deren Server kennen wir nicht. Vorschlag: für MCP nur
-   aufgezeichnete Antworten (Modus 4), keine Standard-Simulation.
-4. **Kosten der Modell-Probe:** Sollen Simulationen das Budget des Tenants
-   belasten oder ein eigenes Budget haben?
+3. ~~Simulationen fremder Packs~~ — umgesetzt: MCP-Tools haben keine
+   Standard-Simulation (`NoSimulation`); das Szenario beantwortet sie, in 2.2
+   kommen aufgezeichnete Antworten dazu.
+4. **Kosten der Modell-Probe:** Umgesetzt ist ein eigenes Konto pro
+   Simulation (`simulations.cost_micros`), das Agent-Budgets nie berührt; in
+   2.1 kostet eine Simulation nichts, weil das Modell geskriptet ist. Ein
+   Monatsbudget pro Tenant für Simulationen kommt mit 2.2. Bitte bestätigen.
 5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
    Wiederholung aufgezeichneter Läufe?
 
