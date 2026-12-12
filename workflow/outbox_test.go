@@ -191,10 +191,10 @@ func TestOutbox_FencedPhaseLeavesNoIntent(t *testing.T) {
 	if n := r.callRows(ag.ID, "notify"); n != 0 {
 		t.Fatalf("pack_calls rows for notify after a fenced phase = %d, want 0: the retry would be answered from the cache and the effect lost", n)
 	}
+	// The re-run is the worker's: the agent's job is still queued, and a
+	// direct runPhase here would race it and lose to the fence.
 	r.run()
-	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
-		t.Fatalf("re-run act = %v, %v", out, err)
-	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
 	r.waitOutbox(ag.ID, "delivered")
 	if n := rec.count(); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
@@ -222,10 +222,10 @@ func TestOutbox_FailedCommitIsStagedAgain(t *testing.T) {
 	if n := r.callRows(ag.ID, "notify") + len(r.outbox(ag.ID)); n != 0 {
 		t.Fatalf("a rolled-back phase left %d notify rows (cache + outbox), want 0", n)
 	}
+	// The re-run is the worker's: the agent's job is still queued, and a
+	// direct runPhase here would race it and lose to the fence.
 	r.run()
-	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
-		t.Fatalf("re-run act = %v, %v", out, err)
-	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
 	r.waitOutbox(ag.ID, "delivered")
 	if n := rec.count(); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
