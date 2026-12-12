@@ -242,6 +242,11 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 			return SimulationRecord{}, err
 		}
 	}
+	// Refused here, as Simulate refuses it, because the engine ignores a pack
+	// nobody provides: a typo would otherwise be a gap in a finished report.
+	if err := checkPacks(e.opts, def.Packs); err != nil {
+		return SimulationRecord{}, invalidf("definition: %v", err)
+	}
 	defJSON, err := json.Marshal(docOf(def, draft))
 	if err != nil {
 		return SimulationRecord{}, err

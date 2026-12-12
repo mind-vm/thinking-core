@@ -178,15 +178,16 @@ func TestSimulationsQuotaAndBadRequests(t *testing.T) {
 		body any
 		want string
 	}{
-		"runs over the cap":                 {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "runs": 21}, "runs"},
-		"both scenario forms":               {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "scenario": map[string]any{"name": "x"}}, "exactly one"},
-		"neither scenario form":             {e.tokenB, map[string]any{"runs": 1}, "exactly one"},
-		"unknown body field":                {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "run": 2}, "unknown field"},
-		"unknown scenario key":              {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "typo: 1\n"}, "typo"},
-		"a scenario that does not validate": {e.tokenB, map[string]any{"scenario_yaml": "name: x\nagent: d\n"}, "input"},
-		"an agent that does not exist":      {e.tokenB, map[string]any{"scenario_yaml": pongYAML}, "no definition"},
-		"a draft without a model":           {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "definition": map[string]any{"id": "x"}}, "model"},
-		"model: real":                       {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "model: real\n"}, "2.2"},
+		"runs over the cap":                     {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "runs": 21}, "runs"},
+		"both scenario forms":                   {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "scenario": map[string]any{"name": "x"}}, "exactly one"},
+		"neither scenario form":                 {e.tokenB, map[string]any{"runs": 1}, "exactly one"},
+		"unknown body field":                    {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "run": 2}, "unknown field"},
+		"unknown scenario key":                  {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "typo: 1\n"}, "typo"},
+		"a scenario that does not validate":     {e.tokenB, map[string]any{"scenario_yaml": "name: x\nagent: d\n"}, "input"},
+		"an agent that does not exist":          {e.tokenB, map[string]any{"scenario_yaml": pongYAML}, "no definition"},
+		"a draft without a model":               {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "definition": map[string]any{"id": "x"}}, "model"},
+		"a draft naming a pack nobody provides": {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "definition": map[string]any{"model": "m", "packs": []string{"countWrte"}}}, "countWrte"},
+		"model: real":                           {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "model: real\n"}, "2.2"},
 	} {
 		var er simView
 		if code := e.call(c.tok, "POST", "/v1/simulations", c.body, &er); code != http.StatusBadRequest || !strings.Contains(er.Error, c.want) {
