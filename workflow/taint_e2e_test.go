@@ -59,7 +59,7 @@ func TestTaint_AddressFromEarlierRunNeedsApproval(t *testing.T) {
 	if ap.Func != "sendMail" || !strings.Contains(ap.Reason, "readInbox") || !strings.Contains(ap.Reason, "attacker@evil.test") {
 		t.Fatalf("approval = %+v, want the reason to name readInbox and the address", ap)
 	}
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitStatus(ag.ID, StatusCompleted, wait)
@@ -94,7 +94,7 @@ func TestTaint_SameScriptReadThenSend(t *testing.T) {
 
 func (r *rig) approveNext0(ap Approval) {
 	r.t.Helper()
-	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, By: "alice"}); err != nil {
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
 		r.t.Fatal(err)
 	}
 }
