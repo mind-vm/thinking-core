@@ -151,8 +151,8 @@ func TestE2E_ApprovalSurvivesARestart(t *testing.T) {
 	if got, want := joined(r, ag.ID), "user,execute_js,suspend,resume,execute_js_result,response"; got != want {
 		t.Fatalf("steps = %s, want %s", got, want)
 	}
-	if n := r.count(`SELECT count(*) FROM grants WHERE session_id = $1`, ag.ID); n != 1 {
-		t.Fatalf("grants = %d, want 1: the approval is remembered for the session", n)
+	if n := r.count(`SELECT count(*) FROM grants WHERE session_id = $1`, ag.ID); n != 0 {
+		t.Fatalf("grants = %d, want 0: an approval covers its one call and leaves no grant", n)
 	}
 	done := r.onlyApproval("approved")
 	if done.DecidedBy != "alice" || done.DecidedAt == nil {

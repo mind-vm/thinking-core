@@ -71,6 +71,13 @@ handlers do not run again. Each rescue uses one of the job's five attempts.
 `TestCrashMidPhaseE2E` kills a worker between a finished write and a call that
 never returns, and checks the write ran once and the model was asked once.
 
+**Approvals.** A yes covers the one call it was asked about, and nothing a
+later script does: the next run's identical `send(...)` is asked again, as is a
+second identical call in the same script. The exception is a function whose
+grant is a host (every function under its grant name is `External`, as `fetch`
+is), so a host approved once, or by `allowUrls`, stays approved for the agent.
+MCP tools are not `External`, so each use of one is a fresh question.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or
