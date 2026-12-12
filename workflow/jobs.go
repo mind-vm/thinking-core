@@ -54,3 +54,41 @@ func phaseInsertOpts(at time.Time) *river.InsertOpts {
 	o.ScheduledAt = at
 	return &o
 }
+
+// QueueSimulations is the River queue simulation_run jobs run in. It is its
+// own queue with its own worker count so a burst of simulations cannot take a
+// slot from an agent, and the other way round.
+const QueueSimulations = "simulations"
+
+// simulationMaxAttempts is River's attempt budget for one simulated run. The
+// last attempt writes the run as an error instead of failing the job, so the
+// simulation always finishes.
+const simulationMaxAttempts = 3
+
+// SimulationRunArgs is the job that runs one run of one simulation. The
+// scenario, definition and policy are read from the simulations row, never
+// carried here: a retry on another process must run exactly what was
+// submitted.
+type SimulationRunArgs struct {
+	SimulationID string `json:"simulation_id" river:"unique"`
+	Run          int    `json:"run" river:"unique"`
+}
+
+func (SimulationRunArgs) Kind() string { return "simulation_run" }
+
+func (SimulationRunArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       QueueSimulations,
+		MaxAttempts: simulationMaxAttempts,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable,
+				rivertype.JobStatePending,
+				rivertype.JobStateRunning,
+				rivertype.JobStateRetryable,
+				rivertype.JobStateScheduled,
+			},
+		},
+	}
+}

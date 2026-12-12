@@ -120,6 +120,16 @@ type Options struct {
 	// script's inline sleeps, a slow Validate or a runaway loop can take.
 	SimulationTimeout time.Duration
 
+	// SimulationWorkers is how many simulated runs this process runs at once,
+	// beside the phase workers and not out of them. Default 2. Only an engine
+	// with Workers > 0 works the queue at all.
+	SimulationWorkers int
+
+	// MaxActiveSimulations is how many simulations a tenant may have queued
+	// or running before POST answers 429. Default 10. The cap is on
+	// simulations, not runs: runs per simulation are capped separately.
+	MaxActiveSimulations int
+
 	// Now is a clock seam for tests. Default time.Now.
 	Now func() time.Time
 }
@@ -163,6 +173,9 @@ type hooks struct {
 	// afterFlush runs inside the commit transaction once the phase's steps
 	// and effects are written; an error rolls the commit back.
 	afterFlush func() error
+	// beforeSimulate runs in a simulation job just before the run; a panic
+	// here is the build failing, which is what the last-attempt path is for.
+	beforeSimulate func(simulationID string, run int)
 }
 
 // New builds an Engine. It does not start working: call StartWorker.
@@ -202,6 +215,23 @@ func New(opts Options) (*Engine, error) {
 		return nil, fmt.Errorf("workflow: JobTimeout (%s) must exceed PhaseWindow + PhaseTimeout (%s), or River cancels jobs that are within their limits",
 			opts.JobTimeout, opts.PhaseWindow+opts.PhaseTimeout)
 	}
+	if opts.SimulationTimeout <= 0 {
+		// Capped by the job timeout, which a deployment may have shortened;
+		// an explicit value is checked below instead.
+		opts.SimulationTimeout = min(defaultSimulationTimeout, opts.JobTimeout/2)
+	}
+	// A run that the job's own limit cuts off would be retried as a crash
+	// instead of reported as a run that took too long.
+	if opts.SimulationTimeout >= opts.JobTimeout {
+		return nil, fmt.Errorf("workflow: SimulationTimeout (%s) must be below JobTimeout (%s), or River cancels a simulation that is within its limit",
+			opts.SimulationTimeout, opts.JobTimeout)
+	}
+	if opts.SimulationWorkers <= 0 {
+		opts.SimulationWorkers = 2
+	}
+	if opts.MaxActiveSimulations <= 0 {
+		opts.MaxActiveSimulations = 10
+	}
 	if opts.EffectTimeout <= 0 {
 		// Capped by the job timeout, which a deployment may have shortened
 		// for the phases' sake; an explicit value is checked below instead.
@@ -231,6 +261,9 @@ func New(opts Options) (*Engine, error) {
 	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
 	river.AddWorker(workers, &sweepWorker{e: e})
 	river.AddWorker(workers, &outboxWorker{e: e})
+	// Registered on every engine: River refuses to insert a kind it has no
+	// worker for, and an insert-only API process must be able to queue runs.
+	river.AddWorker(workers, &simulationWorker{e: e})
 	cfg := &river.Config{
 		Workers:              workers,
 		JobTimeout:           opts.JobTimeout,
@@ -241,6 +274,9 @@ func New(opts Options) (*Engine, error) {
 		cfg.Queues = map[string]river.QueueConfig{
 			QueueAgents:  {MaxWorkers: opts.Workers},
 			QueueEffects: {MaxWorkers: opts.EffectWorkers},
+			// Its own queue: model probes will be long, and an agent must
+			// never wait behind a test.
+			QueueSimulations: {MaxWorkers: opts.SimulationWorkers},
 		}
 		// Only a client that works jobs has a leader to run the timer, and
 		// running on start makes a restarted fleet look at once.

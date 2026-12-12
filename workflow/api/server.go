@@ -73,6 +73,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
 	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
 	mux.HandleFunc("PUT /v1/definitions/{id}", s.admin(s.putDefinition))
+	mux.HandleFunc("POST /v1/simulations", s.simulator(s.createSimulation))
+	mux.HandleFunc("GET /v1/simulations", s.simulator(s.listSimulations))
+	mux.HandleFunc("GET /v1/simulations/{id}", s.simulator(s.getSimulation))
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))
@@ -93,6 +96,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, workflow.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, workflow.ErrInvalid):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, workflow.ErrQuota):
+		writeError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, workflow.ErrState):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, workflow.ErrInvalidDefinition):
