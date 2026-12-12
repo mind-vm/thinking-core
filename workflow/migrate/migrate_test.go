@@ -2,6 +2,7 @@ package migrate_test
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"sync"
 	"testing"
@@ -39,7 +40,16 @@ func TestUpTwiceIsIdempotent(t *testing.T) {
 
 func TestConcurrentUpDoesNotFail(t *testing.T) {
 	ctx := context.Background()
-	pool := pgtest.Empty(t)
+	// Fewer connections than callers: each caller waiting for the advisory
+	// lock holds one, so Up must finish on the lock holder's connection
+	// alone. A larger pool hid a deadlock on machines with many CPUs.
+	cfg := pgtest.Empty(t).Config().Copy()
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
 	var wg sync.WaitGroup
 	errs := make(chan error, 4)
 	for range 4 {
