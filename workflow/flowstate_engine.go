@@ -1,0 +1,123 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/mind-vm/thinking-core/workflow/flowstate"
+)
+
+// flowEventTypes are the feed events the fold reads. The steps of the run
+// matter only for their run_id, which says where the current run starts, so
+// the query returns nothing else of them: a step's content can be large and
+// the fold never looks at it.
+var flowEventTypes = []string{
+	"call", "approval", "approval_decided",
+	"effect_queued", "effect_delivered", "effect_failed",
+	"agent_started", "agent_finished", "wait_timeout",
+}
+
+// FlowState is the state of a workflow instance on its own diagram: the
+// diagram of the version the instance was started with, never the newest, and
+// only the current run of it (a continueAsNew begins a new one). An instance
+// that is not a workflow is ErrNotFound, like one of another tenant: there is
+// no diagram to put a state on.
+func (e *Engine) FlowState(ctx context.Context, tenantID, id string) (flowstate.State, error) {
+	ag, err := e.Get(ctx, tenantID, id)
+	if err != nil {
+		return flowstate.State{}, err
+	}
+	if ag.Kind != KindWorkflow {
+		return flowstate.State{}, ErrNotFound
+	}
+	d, err := loadDefinition(ctx, e.pool, tenantID, ag.DefinitionID, ag.DefinitionVersion)
+	if err != nil {
+		return flowstate.State{}, err
+	}
+	r, _, err := e.renderDiagram(ctx, tenantID, d)
+	if err != nil {
+		return flowstate.State{}, err
+	}
+	events, err := e.flowEvents(ctx, tenantID, ag.ID)
+	if err != nil {
+		return flowstate.State{}, err
+	}
+	return flowstate.Fold(r.graph, flowstate.AgentView{
+		CodeHash: d.CodeHash, Status: string(ag.Status), WakeAt: ag.WakeAt, Failure: ag.Failure,
+	}, events), nil
+}
+
+// flowEvents reads the events of the instance's current run, oldest first.
+func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID string) ([]flowstate.Event, error) {
+	// Where the current run starts: the first event that carries its run_id.
+	// Events with no run (an approval, an effect) sit after it in the feed.
+	var from *int64
+	err := e.pool.QueryRow(ctx, `
+		SELECT min(id) FROM events WHERE tenant_id = $1 AND agent_id = $2
+		   AND payload->>'run_id' = (SELECT payload->>'run_id' FROM events
+		        WHERE tenant_id = $1 AND agent_id = $2 AND payload->>'run_id' IS NOT NULL ORDER BY id DESC LIMIT 1)`,
+		tenantID, agentID).Scan(&from)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: find the current run: %w", err)
+	}
+	if from == nil {
+		return nil, nil
+	}
+	rows, err := e.pool.Query(ctx, `
+		SELECT seq, type,
+		       CASE WHEN type = ANY($4) THEN payload::text ELSE json_build_object('run_id', payload->>'run_id')::text END,
+		       created_at FROM events
+		 WHERE tenant_id = $1 AND agent_id = $2 AND id >= $3
+		   AND (type = ANY($4) OR payload->>'run_id' IS NOT NULL)
+		 ORDER BY id`, tenantID, agentID, *from, flowEventTypes)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: read events for the state: %w", err)
+	}
+	defer rows.Close()
+	var out []flowstate.Event
+	for rows.Next() {
+		var seq *int64
+		var typ, raw string
+		var ev flowstate.Event
+		if err := rows.Scan(&seq, &typ, &raw, &ev.Time); err != nil {
+			return nil, err
+		}
+		var p struct {
+			RunID      string   `json:"run_id"`
+			Seq        *int64   `json:"seq"`
+			Index      *int     `json:"index"`
+			Name       string   `json:"name"`
+			Verdict    string   `json:"verdict"`
+			Error      string   `json:"error"`
+			Sites      [][2]int `json:"sites"`
+			Line       int      `json:"line"`
+			Col        int      `json:"col"`
+			Role       string   `json:"role"`
+			ApprovalID string   `json:"approval_id"`
+			Status     string   `json:"status"`
+			Stage      string   `json:"stage"`
+		}
+		// Content of a step is not needed and may be large; a payload that
+		// does not decode is left out rather than failing the picture.
+		if err := json.Unmarshal([]byte(raw), &p); err != nil && typ == "call" {
+			continue
+		}
+		ev.Type, ev.RunID, ev.Name, ev.Verdict, ev.Error = typ, p.RunID, p.Name, p.Verdict, p.Error
+		ev.Sites, ev.Role, ev.ApprovalID, ev.Status, ev.Stage = p.Sites, p.Role, p.ApprovalID, p.Status, p.Stage
+		if len(ev.Sites) == 0 && p.Line > 0 {
+			ev.Sites = [][2]int{{p.Line, p.Col}}
+		}
+		// agent_started names the script's call by the event's own seq and an
+		// index in the payload; the other events carry both in the payload.
+		s := p.Seq
+		if s == nil {
+			s = seq
+		}
+		if s != nil && p.Index != nil {
+			ev.Seq, ev.Index, ev.Keyed = *s, *p.Index, true
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}

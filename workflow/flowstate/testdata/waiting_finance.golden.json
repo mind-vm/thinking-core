@@ -1,0 +1,68 @@
+{
+  "code_hash": "h",
+  "nodes": {
+    "/agent:klassifizieren": {
+      "status": "done"
+    },
+    "prüfung/approval:finance": {
+      "status": "running",
+      "message": "wartet auf finance"
+    },
+    "prüfung/branch:über Limit": {
+      "status": "done"
+    },
+    "prüfung/end:1": {
+      "status": "idle"
+    },
+    "prüfung/stage:prüfung": {
+      "status": "done"
+    },
+    "rechnung/agent:anschreiben": {
+      "status": "idle"
+    },
+    "rechnung/code:createInvoice": {
+      "status": "idle"
+    },
+    "rechnung/fork:1": {
+      "status": "idle"
+    },
+    "rechnung/join:1": {
+      "status": "idle"
+    },
+    "rechnung/stage:rechnung": {
+      "status": "idle"
+    },
+    "versand/effect:notify": {
+      "status": "idle"
+    },
+    "versand/stage:versand": {
+      "status": "idle"
+    },
+    "zahlung/branch:bezahlt": {
+      "status": "idle"
+    },
+    "zahlung/code:zahlungsstatus": {
+      "status": "idle"
+    },
+    "zahlung/effect:notify": {
+      "status": "idle"
+    },
+    "zahlung/end:1": {
+      "status": "idle"
+    },
+    "zahlung/end:2": {
+      "status": "idle"
+    },
+    "zahlung/stage:zahlung": {
+      "status": "idle"
+    },
+    "zahlung/wait:1": {
+      "status": "idle"
+    }
+  },
+  "edges": {
+    "/agent:klassifizieren#out-\u003eprüfung/stage:prüfung": "done",
+    "prüfung/branch:über Limit#when:über Limit-\u003eprüfung/approval:finance": "active",
+    "prüfung/stage:prüfung#out-\u003eprüfung/branch:über Limit": "done"
+  }
+}

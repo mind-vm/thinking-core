@@ -15,6 +15,8 @@
 // visited node is in the catch.
 package diagram
 
+import "strings"
+
 // DiagramVersion is the version of the envelope and of the node, handle and
 // ID conventions in this package. A consumer that stored IDs or handles
 // (coverage, live state) must not read a diagram of another version.
@@ -81,6 +83,39 @@ const (
 	kindEnd      = "end"
 	kindCode     = "code"
 )
+
+// Exported names of the node kinds, for consumers that replay a run over the
+// graph (live state, coverage) and must tell a step from a branch.
+const (
+	KindStage    = kindStage
+	KindAgent    = kindAgent
+	KindApproval = kindApproval
+	KindBranch   = kindBranch
+	KindFork     = kindFork
+	KindJoin     = kindJoin
+	KindWait     = kindWait
+	KindEffect   = kindEffect
+	KindEnd      = kindEnd
+	KindCode     = kindCode
+)
+
+// JoinOf is the join that closes a fork. The two are numbered together per
+// stage (ordinal), and an ID cannot contain "/fork:" in its stage segment
+// (escapeID), so the pairing needs no table that restore() would have to keep
+// in step.
+func (g *Graph) JoinOf(fork string) (string, bool) {
+	stage, n, ok := strings.Cut(fork, "/fork:")
+	if !ok {
+		return "", false
+	}
+	j := stage + "/join:" + n
+	for _, x := range g.Nodes {
+		if x.ID == j {
+			return j, true
+		}
+	}
+	return "", false
+}
 
 // Graph is a generated diagram plus what is needed to find a node again from
 // a position in the code.
