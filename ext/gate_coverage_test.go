@@ -168,17 +168,7 @@ func TestForeignTextFunctionsAreUntrusted(t *testing.T) {
 // simulation, silently, so the list is the same one the gating test holds.
 func TestEveryPackFunctionCanBeSimulated(t *testing.T) {
 	sb := sandbox.New(everyPack(t)...)
-	// The sandbox package's own packs state their positions in a separate
-	// change (C2a); until it lands they would fail here for a reason that is
-	// not this package's. Delete this set then, so the list is the whole list.
-	sandboxOwned := map[string]bool{"fetch": true, "http": true, "skillList": true, "skillGet": true, "help": true}
-	var specs []sandbox.FuncSpec
-	for _, sp := range sb.Specs() {
-		if !sandboxOwned[sp.Name] {
-			specs = append(specs, sp)
-		}
-	}
-	if gaps := sandbox.SimulationGaps(specs); gaps != nil {
+	if gaps := sandbox.SimulationGaps(sb.Specs()); gaps != nil {
 		t.Errorf("functions with no stated simulation position: %v", gaps)
 	}
 	// The packs that own their semantics must answer; the rest must say why not.

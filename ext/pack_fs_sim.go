@@ -2,11 +2,13 @@ package ext
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 	"syscall"
-	"testing/fstest"
+	"time"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -24,6 +26,13 @@ import (
 // the prompt; and a copy of glob's "**" matching or editFile's counting rule
 // would drift the first time either is fixed. The parity table in
 // pack_fs_sim_test.go pins this against a real directory.
+//
+// Two limits, both deliberate. An empty directory cannot exist, because a
+// directory is only implied by the files under it, so a script that expects
+// to list a directory it just created with no file in it finds nothing. And a
+// file is stored as a JSON string in SimState, so bytes that are not valid
+// UTF-8 do not round-trip; base64 would keep them but make a seeded scenario
+// unreadable, and a workspace of text is what an agent reads and writes.
 
 const (
 	simFilePrefix = "workspace/"
@@ -144,34 +153,37 @@ func (w *workspace) simulateFor(name string) func(sandbox.Call, *sandbox.SimStat
 // the world is small and a stale copy would be a second source of truth.
 type simTree struct{ st *sandbox.SimState }
 
-func (t simTree) files() fstest.MapFS {
-	m := fstest.MapFS{}
+func (t simTree) files() simFS {
+	m := simFS{}
 	for _, k := range t.st.Keys(simFilePrefix) {
 		if v, _ := t.st.Get(k); v != nil {
 			if s, ok := v.(string); ok {
-				m[strings.TrimPrefix(k, simFilePrefix)] = &fstest.MapFile{Data: []byte(s), Mode: 0o644}
+				m[strings.TrimPrefix(k, simFilePrefix)] = s
 			}
 		}
 	}
 	return m
 }
 
-func (t simTree) FS() fs.FS { return simFS{t.files()} }
+func (t simTree) FS() fs.FS { return t.files() }
 
 func (t simTree) Stat(name string) (fs.FileInfo, error) {
 	m := t.files()
-	if err := simPathErr("statat", name, m); err != nil {
+	if err := m.missing("statat", name); err != nil {
 		return nil, err
 	}
-	return m.Stat(name)
+	return m.info(name), nil
 }
 
 func (t simTree) ReadFile(name string) ([]byte, error) {
 	m := t.files()
-	if err := simPathErr("openat", name, m); err != nil {
+	if err := m.missing("openat", name); err != nil {
 		return nil, err
 	}
-	return m.ReadFile(name)
+	if m.isDir(name) {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR}
+	}
+	return []byte(m[name]), nil
 }
 
 func (t simTree) MkdirAll(string, os.FileMode) error { return nil }
@@ -180,15 +192,34 @@ func (t simTree) WriteFile(name string, data []byte, _ os.FileMode) error {
 	return t.st.Put(simFilePrefix+name, string(data))
 }
 
-// simPathErr gives a missing path the text the OS gives through os.Root, so a
+// simFS is a read-only fs.FS over the files of the world (path to content).
+// It is written here rather than taken from testing/fstest so the production
+// package does not carry the testing tree. Directories are implied by the
+// files under them.
+type simFS map[string]string
+
+func (m simFS) isDir(name string) bool {
+	if name == "." {
+		return true
+	}
+	prefix := name + "/"
+	for k := range m {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// missing gives a missing path the text the OS gives through os.Root, so a
 // model that learned to recover from "no such file or directory" recovers the
 // same way in a simulation. nil means the path exists.
-func simPathErr(op, name string, m fstest.MapFS) error {
-	if _, err := m.Stat(name); err == nil {
+func (m simFS) missing(op, name string) error {
+	if _, ok := m[name]; ok || m.isDir(name) {
 		return nil
 	}
 	for dir := pathDir(name); dir != "."; dir = pathDir(dir) {
-		if f, ok := m[dir]; ok && !f.Mode.IsDir() {
+		if _, ok := m[dir]; ok {
 			return &fs.PathError{Op: op, Path: name, Err: syscall.ENOTDIR}
 		}
 	}
@@ -202,23 +233,116 @@ func pathDir(p string) string {
 	return "."
 }
 
-// simFS adapts a MapFS so the directory walk and listing report errors as the
-// OS does.
-type simFS struct{ m fstest.MapFS }
-
-func (f simFS) Open(name string) (fs.File, error) {
-	if err := simPathErr("openat", name, f.m); err != nil {
-		return nil, err
-	}
-	return f.m.Open(name)
+type simInfo struct {
+	name string
+	size int64
+	dir  bool
 }
 
-func (f simFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	if err := simPathErr("openat", name, f.m); err != nil {
+func (i simInfo) Name() string { return i.name }
+func (i simInfo) Size() int64  { return i.size }
+func (i simInfo) Mode() fs.FileMode {
+	if i.dir {
+		return fs.ModeDir | 0o755
+	}
+	return 0o644
+}
+func (i simInfo) ModTime() time.Time { return time.Time{} }
+func (i simInfo) IsDir() bool        { return i.dir }
+func (i simInfo) Sys() any           { return nil }
+
+func (m simFS) info(name string) fs.FileInfo {
+	base := name
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		base = name[i+1:]
+	}
+	if m.isDir(name) {
+		return simInfo{name: base, dir: true}
+	}
+	return simInfo{name: base, size: int64(len(m[name]))}
+}
+
+func (m simFS) Stat(name string) (fs.FileInfo, error) {
+	if err := m.missing("statat", name); err != nil {
 		return nil, err
 	}
-	if info, err := f.m.Stat(name); err == nil && !info.IsDir() {
+	return m.info(name), nil
+}
+
+func (m simFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if err := m.missing("openat", name); err != nil {
+		return nil, err
+	}
+	if !m.isDir(name) {
 		return nil, &fs.PathError{Op: "fdopendir", Path: name, Err: syscall.ENOTDIR}
 	}
-	return f.m.ReadDir(name)
+	prefix := ""
+	if name != "." {
+		prefix = name + "/"
+	}
+	seen := map[string]bool{}
+	var out []fs.DirEntry
+	for k := range m {
+		rest, ok := strings.CutPrefix(k, prefix)
+		if !ok {
+			continue
+		}
+		child, _, _ := strings.Cut(rest, "/")
+		if seen[child] {
+			continue
+		}
+		seen[child] = true
+		cp := prefix + child // a nested child is a directory by implication
+		out = append(out, fs.FileInfoToDirEntry(m.info(cp)))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out, nil
+}
+
+func (m simFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "openat", Path: name, Err: fs.ErrInvalid}
+	}
+	if err := m.missing("openat", name); err != nil {
+		return nil, err
+	}
+	if m.isDir(name) {
+		entries, _ := m.ReadDir(name)
+		return &simDirFile{info: m.info(name), entries: entries}, nil
+	}
+	return &simFile{info: m.info(name), r: strings.NewReader(m[name])}, nil
+}
+
+type simFile struct {
+	info fs.FileInfo
+	r    *strings.Reader
+}
+
+func (f *simFile) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f *simFile) Read(b []byte) (int, error) { return f.r.Read(b) }
+func (f *simFile) Close() error               { return nil }
+
+type simDirFile struct {
+	info    fs.FileInfo
+	entries []fs.DirEntry
+}
+
+func (d *simDirFile) Stat() (fs.FileInfo, error) { return d.info, nil }
+func (d *simDirFile) Close() error               { return nil }
+func (d *simDirFile) Read([]byte) (int, error) {
+	return 0, &fs.PathError{Op: "read", Path: d.info.Name(), Err: syscall.EISDIR}
+}
+
+func (d *simDirFile) ReadDir(n int) ([]fs.DirEntry, error) {
+	if n <= 0 || n >= len(d.entries) {
+		out := d.entries
+		d.entries = nil
+		if n > 0 && len(out) == 0 {
+			return nil, io.EOF
+		}
+		return out, nil
+	}
+	out := d.entries[:n]
+	d.entries = d.entries[n:]
+	return out, nil
 }
