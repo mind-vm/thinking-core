@@ -480,7 +480,7 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 - **Ein Workflow ist deterministischer Code; die Welt erreicht er nur über
   Agents, Effects und Freigaben** (Regel 2).
 - **Code ist die Quelle der Wahrheit, ein Graph nur eine Ansicht** (Abschnitt
-  17).
+  20).
 - **Instanzen laufen mit ihrer Startversion zu Ende** (Abschnitt 13).
 - **Ein Assistent darf Workflows entwerfen und simulieren, aber nie
   veröffentlichen; Abnahmekriterien kommen vor dem Code** (Abschnitte 16–18).
