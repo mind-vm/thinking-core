@@ -36,6 +36,31 @@ func SkillDiscoveryPack(skills []SkillInfo) Pack {
 		helpByName[sk.Name] = sk.Description
 	}
 
+	// Both are pure reads of the pack's own tables, so a simulation answers
+	// them with the same code: Handler and Simulate cannot drift apart.
+	skillList := func(Call) (any, error) {
+		b, _ := json.Marshal(skills)
+		var out any
+		_ = json.Unmarshal(b, &out)
+		return out, nil
+	}
+	skillGet := func(c Call) (any, error) {
+		name := c.String(0)
+		if name == "" {
+			return nil, fmt.Errorf("skillGet: name is required")
+		}
+		if desc, ok := c.Sandbox().HelpEntry(name); ok {
+			return desc, nil
+		}
+		if desc, ok := helpByName[name]; ok {
+			return desc, nil
+		}
+		return fmt.Sprintf("Skill %q not found. Call skillList() to see available skills.", name), nil
+	}
+	pure := func(h func(Call) (any, error)) func(Call, *SimState) (any, error) {
+		return func(c Call, _ *SimState) (any, error) { return h(c) }
+	}
+
 	return Pack{
 		Name:        "skills",
 		Description: "Skill discovery",
@@ -51,25 +76,8 @@ declare function skillGet(name: string): string;`,
 			"skillGet":  "skillGet(name) — Get detailed help for a skill. Returns description string.",
 		},
 		Funcs: []FuncSpec{
-			{Name: "skillList", Class: Read, Handler: func(Call) (any, error) {
-				b, _ := json.Marshal(skills)
-				var out any
-				_ = json.Unmarshal(b, &out)
-				return out, nil
-			}},
-			{Name: "skillGet", Class: Read, Handler: func(c Call) (any, error) {
-				name := c.String(0)
-				if name == "" {
-					return nil, fmt.Errorf("skillGet: name is required")
-				}
-				if desc, ok := c.Sandbox().HelpEntry(name); ok {
-					return desc, nil
-				}
-				if desc, ok := helpByName[name]; ok {
-					return desc, nil
-				}
-				return fmt.Sprintf("Skill %q not found. Call skillList() to see available skills.", name), nil
-			}},
+			{Name: "skillList", Class: Read, Handler: skillList, Simulate: pure(skillList)},
+			{Name: "skillGet", Class: Read, Handler: skillGet, Simulate: pure(skillGet)},
 		},
 	}
 }

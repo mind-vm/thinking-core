@@ -98,7 +98,15 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 		// are derived from the page and can carry an injected address or
 		// instruction; interaction functions only return an ack.
 		_, foreign := map[string]bool{"text": true, "value": true, "eval": true, "ask": true, "askMarks": true}[name]
-		return sandbox.FuncSpec{Name: "browser." + name, Class: class, Untrusted: foreign, Validate: validate, Handler: h}
+		fs := sandbox.FuncSpec{Name: "browser." + name, Class: class, Untrusted: foreign, Validate: validate, Handler: h}
+		// A page is not something a pack can make up, so no browser function
+		// has a default simulation: the scenario answers them, and an
+		// unanswered one is a gap with this reason. Compute (sleep) touches no
+		// page and needs no stance.
+		if class != sandbox.Compute {
+			fs.NoSimulation = "a page is not something a pack can make up; the scenario answers browser calls"
+		}
+		return fs
 	}
 	selector := argSpec{index: 0, name: "selector"}
 	optNum := func(c sandbox.Call, i int) int { return c.Int(i, 0) }
@@ -242,8 +250,12 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 	}
 
 	if hasVision {
+		// ask and askMarks are Read, not Compute: they screenshot the open
+		// page through the driver, so under "Compute runs real" a simulation
+		// would reach a real browser. DefaultPolicy and the engine policy treat
+		// Read and Compute alike, so the reclassification changes no verdict.
 		funcs = append(funcs,
-			spec("ask", sandbox.Compute, need("ask", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
+			spec("ask", sandbox.Read, need("ask", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
 				question := c.String(0)
 				shot, err := d.Screenshot(ctx)
 				if err != nil {
@@ -260,7 +272,7 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 				})
 				return answer, nil
 			}),
-			spec("askMarks", sandbox.Compute, need("askMarks", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
+			spec("askMarks", sandbox.Read, need("askMarks", argSpec{index: 0, name: "question"}), func(c sandbox.Call) (any, error) {
 				question := c.String(0)
 				// Mark, capture, then strip the boxes before asking: the
 				// model sees the marked page, the user's next frame is

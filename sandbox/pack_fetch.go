@@ -44,14 +44,17 @@ declare function allowUrls(domains: string | string[]): boolean;`,
 		},
 		Funcs: []FuncSpec{
 			{
-				Name:      "fetch",
-				Class:     External,
-				Untrusted: true,
-				Targets:   urlTarget,
-				Validate:  requireURL("fetch"),
-				Ask:       askHost,
-				GrantName: "fetch",
-				GrantKey:  hostKey,
+				Name:  "fetch",
+				Class: External,
+				// A response is the world's own data; a pack that invented
+				// one would make a simulation pass on a page nobody served.
+				NoSimulation: "a fetched page is the world's data, not something a pack can make up; the scenario answers fetch",
+				Untrusted:    true,
+				Targets:      urlTarget,
+				Validate:     requireURL("fetch"),
+				Ask:          askHost,
+				GrantName:    "fetch",
+				GrantKey:     hostKey,
 				Handler: func(c Call) (any, error) {
 					rawURL, sb := c.String(0), c.Sandbox()
 					var headers map[string]string
@@ -72,15 +75,17 @@ declare function allowUrls(domains: string | string[]): boolean;`,
 				// Behind require('http'). Its own policy name, so a policy can
 				// tell the verbs from a plain GET, but the same grants as
 				// fetch: approving a host for one approves it for the other.
-				Name:      "http",
-				Global:    "_http",
-				Class:     External,
-				Untrusted: true,
-				Targets:   urlTarget,
-				Validate:  requireURL("http"),
-				Ask:       askHost,
-				GrantName: "fetch",
-				GrantKey:  hostKey,
+				Name:   "http",
+				Global: "_http",
+				Class:  External,
+				// Same as fetch: the reply belongs to the server.
+				NoSimulation: "an HTTP reply is the world's data, not something a pack can make up; the scenario answers http",
+				Untrusted:    true,
+				Targets:      urlTarget,
+				Validate:     requireURL("http"),
+				Ask:          askHost,
+				GrantName:    "fetch",
+				GrantKey:     hostKey,
 				Handler: func(c Call) (any, error) {
 					rawURL, sb := c.String(0), c.Sandbox()
 					method, body := "GET", ""

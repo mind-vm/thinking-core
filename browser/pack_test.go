@@ -543,3 +543,88 @@ func TestPack_PageReadsAreUntrusted(t *testing.T) {
 		}
 	}
 }
+
+// A page is the world's data, so no browser function has a default answer
+// in a simulation. Every one says so, with a reason, except sleep (Compute),
+// which touches no page.
+func TestEveryBrowserFunctionCanBeSimulated(t *testing.T) {
+	vision := func(context.Context, []byte, string) (string, error) { return "x", nil }
+	p := browser.Pack(context.Background(), &fakeDriver{}, vision)
+	specs := sandbox.New(p).Specs()
+	if len(specs) < 10 {
+		t.Fatalf("only %d specs: the check would be vacuous", len(specs))
+	}
+	if gaps := sandbox.SimulationGaps(specs); gaps != nil {
+		t.Fatalf("browser functions with no simulation stance: %v", gaps)
+	}
+	for _, sp := range specs {
+		if sp.Class != sandbox.Compute && sp.NoSimulation == "" {
+			t.Errorf("%s: no NoSimulation reason", sp.Name)
+		}
+	}
+}
+
+// The driver is the real world here: an unanswered browser call in a
+// simulation must be a gap and must not reach it, vision calls included.
+func TestSimulatedBrowserCallsNeverReachTheDriver(t *testing.T) {
+	d := &fakeDriver{marksJSON: twoMarks, shot: []byte("PNG")}
+	vision := func(context.Context, []byte, string) (string, error) {
+		t.Error("vision called in a simulation")
+		return "", nil
+	}
+	s := sandbox.New(browser.Pack(context.Background(), d, vision))
+	s.SetPolicy(sandbox.AllowAll)
+	st, err := sandbox.NewSimState(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetGate(sandbox.GateConfig{Simulation: &sandbox.Simulation{State: st}})
+
+	for _, js := range []string{
+		`browser.text("h1")`, `browser.goto("https://example.com")`, `browser.click("a")`,
+		`browser.mark()`, `browser.ask("what?")`, `browser.askMarks("what?")`,
+	} {
+		_, err := s.Execute(js)
+		if err == nil || !strings.Contains(err.Error(), "is not available in this run") {
+			t.Errorf("%s: err = %v, want the gap message", js, err)
+		}
+	}
+	if len(d.calls) != 0 {
+		t.Fatalf("driver calls = %v, want none", d.calls)
+	}
+}
+
+// ask and askMarks were Compute and are Read so a simulation cannot run them
+// against a real browser. The reclassification must not move a policy
+// verdict: the default policy treats Read and Compute alike.
+func TestBrowserAskReclassificationIsPolicyNeutral(t *testing.T) {
+	vision := func(context.Context, []byte, string) (string, error) { return "x", nil }
+	specs := sandbox.New(browser.Pack(context.Background(), &fakeDriver{}, vision)).Specs()
+	policies := map[string]sandbox.Policy{
+		"default":      sandbox.DefaultPolicy{},
+		"allow-listed": sandbox.DefaultPolicy{AllowTools: []string{"browser.ask"}},
+	}
+	seen := 0
+	for _, sp := range specs {
+		if sp.Name != "browser.ask" && sp.Name != "browser.askMarks" {
+			continue
+		}
+		seen++
+		if sp.Class != sandbox.Read {
+			t.Errorf("%s: class %v, want Read", sp.Name, sp.Class)
+		}
+		for pn, p := range policies {
+			read := p.Decide(context.Background(), sandbox.Call{Name: sp.Name, Class: sandbox.Read})
+			compute := p.Decide(context.Background(), sandbox.Call{Name: sp.Name, Class: sandbox.Compute})
+			if read.Verdict != compute.Verdict || read.Reason != compute.Reason {
+				t.Errorf("%s under %s: Read %+v, Compute %+v", sp.Name, pn, read, compute)
+			}
+			if read.Verdict != sandbox.VerdictAllow {
+				t.Errorf("%s under %s: verdict %v, want Allow", sp.Name, pn, read.Verdict)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("found %d of ask/askMarks", seen)
+	}
+}
