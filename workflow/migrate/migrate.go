@@ -99,12 +99,24 @@ func Up(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}()
 
-	// River first: later migrations may reference its tables.
-	rm, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	// River first: later migrations may reference its tables. It runs in a
+	// transaction on the locked connection, not through the pool: callers
+	// waiting for the lock each hold a pooled connection, so with a pool no
+	// larger than the number of waiters the lock holder could never borrow
+	// one and every caller would hang (CI's 4-CPU runner did exactly that).
+	rm, err := rivermigrate.New(riverpgxv5.New(nil), nil)
 	if err != nil {
 		return fmt.Errorf("migrate: river: %w", err)
 	}
-	if _, err := rm.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate: river: %w", err)
+	}
+	if _, err := rm.MigrateTx(ctx, tx, rivermigrate.DirectionUp, nil); err != nil {
+		tx.Rollback(ctx) //nolint:errcheck // the migration error is the one to report
+		return fmt.Errorf("migrate: river: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("migrate: river: %w", err)
 	}
 
