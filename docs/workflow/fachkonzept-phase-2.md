@@ -638,9 +638,8 @@ und kleinen Daten.
 
 ## 21. Leitbeispiel
 
-Als Leitbeispiel dient die **Rechnungsfreigabe** aus Abschnitt 10. Es ist eine
-Annahme und bei der Abstimmung zu bestätigen oder durch einen echten Fall zu
-ersetzen. Sie deckt beides ab:
+Als Leitbeispiel dient die **Rechnungsfreigabe** aus Abschnitt 10 (bestätigt
+am 12.12.2026; ein besserer realer Fall ist nicht bekannt). Sie deckt beides ab:
 - einen festen Ablauf mit Schwelle, Freigabe und Frist;
 - zwei Stellen, an denen ein Agent urteilt: Klassifizierung und Anschreiben.
 
@@ -677,18 +676,15 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 
 ## 24. Offene Fragen
 
-1. **Leitbeispiel:** Ist die Rechnungsfreigabe ein realer Fall, oder gibt es
-   einen besseren?
+1. ~~Leitbeispiel~~ — entschieden, siehe unten.
 2. **Prompt-Änderung:** Darf `agent()` ein Ausgabe-Schema erzwingen, das den
    Prompt des Unter-Agents ändert? Das wäre eine Prompt-Änderung und braucht
    dann einen Bench.
 3. ~~Simulationen fremder Packs~~ — umgesetzt: MCP-Tools haben keine
    Standard-Simulation (`NoSimulation`); das Szenario beantwortet sie, in 2.2
    kommen aufgezeichnete Antworten dazu.
-4. **Kosten der Modell-Probe:** Umgesetzt ist ein eigenes Konto pro
-   Simulation (`simulations.cost_micros`), das Agent-Budgets nie berührt; in
-   2.1 kostet eine Simulation nichts, weil das Modell geskriptet ist. Ein
-   Monatsbudget pro Tenant für Simulationen kommt mit 2.2. Bitte bestätigen.
+4. ~~Kosten der Modell-Probe~~ — entschieden, siehe unten. Offen bleibt nur
+   die Höhe eines Monatsbudgets pro Tenant für Simulationen; es kommt mit 2.2.
 5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
    Wiederholung aufgezeichneter Läufe?
 
@@ -698,3 +694,6 @@ Entschieden am 12.12.2026:
 - **Der Assistent arbeitet von Anfang an über die API der Engine**, nicht
   lokal im CLI. Simulationen (`POST /v1/simulations`) sind deshalb Teil von
   Phase 2.1 und nicht nur ein CLI-Befehl.
+- **Simulationen haben ein eigenes Kostenkonto** (`simulations.cost_micros`)
+  und berühren Agent-Budgets nie.
+- **Leitbeispiel ist die Rechnungsfreigabe** (Abschnitt 21).
