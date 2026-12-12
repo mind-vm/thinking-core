@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
 )
 
 // ApprovalExpireArgs is the timer of one approval: the job runs at its
@@ -177,4 +178,82 @@ func (e *Engine) sweep(ctx context.Context) (int, error) {
 		return nil
 	})
 	return n, err
+}
+
+// WaitDeadlineArgs is the timer of one all/race wait that was given a timeout:
+// the job runs at the deadline and ends the wait if it is still the one the
+// instance is in. Like an approval's expiry it is a job so that it survives a
+// restart. (Seq, Index) name the wait's call, which is what lets a deadline
+// that fires after its wait was woken, and the instance has gone on to wait
+// for something else, find that it is not about that wait any more.
+type WaitDeadlineArgs struct {
+	AgentID string `json:"agent_id"`
+	Seq     int64  `json:"seq"`
+	Index   int    `json:"index"`
+}
+
+func (WaitDeadlineArgs) Kind() string { return "wait_deadline" }
+
+func (WaitDeadlineArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueAgents, MaxAttempts: maxAttempts}
+}
+
+// WaitDeadlineWorker delivers "timed out" to an instance whose wait is still
+// open at its deadline, and kills the children that had not ended.
+type WaitDeadlineWorker struct {
+	river.WorkerDefaults[WaitDeadlineArgs]
+	e *Engine
+}
+
+func (w *WaitDeadlineWorker) Work(ctx context.Context, job *river.Job[WaitDeadlineArgs]) error {
+	a := job.Args
+	var tenantID string
+	err := w.e.pool.QueryRow(ctx, `SELECT tenant_id::text FROM agents WHERE id = $1`, a.AgentID).Scan(&tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return w.e.withTx(ctx, func(tx pgx.Tx) error {
+		// The instance's lock first, like every writer: the deadline decides
+		// under the same lock as the commit and the child's end that could
+		// have woken it a moment earlier, and exactly one of them wins.
+		ag, err := lockAgent(ctx, tx, tenantID, a.AgentID)
+		if err != nil {
+			return err
+		}
+		// Past the wake-up this is the common case, not an error: the timer
+		// is never cancelled, and it must not touch a later wait of the same
+		// instance, which is told apart by the call.
+		if isEnded(ag.Status) || ag.Suspension == nil || ag.Suspension.Reason != sandbox.SuspendEvent ||
+			ag.Suspension.Call.Seq != a.Seq || ag.Suspension.Call.Index != a.Index || len(ag.PendingResume) > 0 {
+			return nil
+		}
+		if ag.Status == StatusPaused {
+			// Nothing wakes a paused instance; look again once it runs.
+			return river.JobSnooze(time.Minute)
+		}
+		if ag.Status != StatusWaiting || ag.WaitingReason != ReasonAgents {
+			return nil
+		}
+		p, ok := waitOf(ag)
+		if !ok {
+			return nil
+		}
+		wv, err := w.e.evaluateWait(ctx, tx, tenantID, ag.ID, p, true)
+		if err != nil {
+			return err
+		}
+		if err := w.e.wake(ctx, tx, ag, w.e.deliveredResume(ag.Suspension.Call, wv.Value), "wait deadline"); err != nil {
+			return err
+		}
+		seq := a.Seq
+		if err := addEvent(ctx, tx, tenantID, ag.ID, &seq, "wait_timeout", map[string]any{
+			"mode": p.Mode, "stage": p.Stage, "timeout_ms": p.TimeoutMs, "killed": wv.Kill,
+		}); err != nil {
+			return err
+		}
+		return w.e.killSiblings(ctx, tx, wv.Kill)
+	})
 }

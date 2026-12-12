@@ -1,0 +1,23 @@
+# all(): both agents are answered, and the script gets their answers in the
+# order it listed them, whichever the simulation ran first.
+name: wf-all-two-agents
+definition:
+  id: fan-out
+  kind: workflow
+  agents: [thinker, scorer]
+  code: |
+    stage("fan out");
+    const r = all([() => agent("thinker", "read it"), () => agent("scorer", "rate it")]);
+    stage("done");
+    return { thinker: r[0], scorer: r[1] };
+input: null
+agents:
+  thinker: { returns: "three lines" }
+  scorer: { returns: "7 of 10" }
+expect:
+  status: completed
+  stages: ["fan out", done]
+  output: { thinker: "three lines", scorer: "7 of 10" }
+  agents:
+    - { name: thinker, count: 1, status: completed }
+    - { name: scorer, count: 1, status: completed }

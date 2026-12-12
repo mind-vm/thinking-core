@@ -1,0 +1,21 @@
+# race(): the agent that ends first wins, and the first listed among agents
+# that end together (here neither sleeps). The other is reported killed, and
+# the script gets {index, value}.
+name: wf-race-first-wins
+definition:
+  id: fastest
+  kind: workflow
+  agents: [primary, backup]
+  code: |
+    const w = race([() => agent("primary", "go"), () => agent("backup", "go")]);
+    return w;
+input: null
+agents:
+  primary: { returns: "from the primary" }
+  backup: { returns: "from the backup" }
+expect:
+  status: completed
+  output: { index: 0, value: "from the primary" }
+  agents:
+    - { name: primary, count: 1, status: completed }
+    - { name: backup, count: 1, status: killed }

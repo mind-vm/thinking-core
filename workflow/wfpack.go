@@ -142,7 +142,7 @@ func approveArgs(c sandbox.Call) (role string, data json.RawMessage, ttl time.Du
 		return "", nil, 0, fmt.Errorf("approve: ttl must be a number of milliseconds or a duration like ms(\"2d\"), got %v", c.Arg(2))
 	}
 	if c.Arg(2) != nil {
-		if !(ms >= 1) || time.Duration(ms)*time.Millisecond > maxApproveTTL {
+		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxApproveTTL.Milliseconds()) {
 			return "", nil, 0, fmt.Errorf("approve: ttl must be between 1ms and 365 days, got %v", c.Arg(2))
 		}
 		ttl = time.Duration(ms) * time.Millisecond
@@ -317,13 +317,31 @@ type waitPayload struct {
 	Mode     string   `json:"mode"`
 	Children []string `json:"children"`
 	Stage    string   `json:"stage,omitempty"`
+	// TimeoutMs, when set, schedules a WaitDeadlineArgs job at the commit that
+	// leaves the instance waiting.
+	TimeoutMs int64 `json:"timeout_ms,omitempty"`
 }
 
 func (p waitPayload) lists(id string) bool { return slices.Contains(p.Children, id) }
 
-// waitModeAll resumes the script when every child has ended. It is the only
-// mode agent() needs; all() and race() add theirs.
-const waitModeAll = "all"
+// waitModeAll resumes the script when every child has ended (agent() and all());
+// waitModeRace when the first has (race()).
+//
+// waitModeCancel is not a wait for anything: it ends at once and kills the
+// children it lists that have not ended. The lib uses it when an all() or
+// race() fails after it has started some agents (a later thunk throws, or a
+// thunk has the wrong shape), because the error is catchable, a script that
+// catches it goes on, and agents nobody will read would otherwise keep
+// running and spending until the instance ends.
+const (
+	waitModeAll    = "all"
+	waitModeRace   = "race"
+	waitModeCancel = "cancel"
+)
+
+// maxWaitTimeout is the longest a wait may be given. Like an approval's TTL, a
+// wait with no practical end is a workflow nobody can reason about.
+const maxWaitTimeout = 365 * 24 * time.Hour
 
 // workflowPack binds wf.stage and wf.continueAsNew and installs the library
 // that is the script's actual surface. Both functions are Write: they change
@@ -578,8 +596,8 @@ func waitSpec(env wfEnv) sandbox.FuncSpec {
 
 func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 	mode, _ := c.Arg(0).(string)
-	if mode != waitModeAll {
-		return waitPayload{}, fmt.Errorf("wait: mode must be %q, got %v", waitModeAll, c.Arg(0))
+	if mode != waitModeAll && mode != waitModeRace && mode != waitModeCancel {
+		return waitPayload{}, fmt.Errorf("wait: mode must be %q, %q or %q, got %v", waitModeAll, waitModeRace, waitModeCancel, c.Arg(0))
 	}
 	raw, ok := c.Arg(1).([]any)
 	if !ok || len(raw) == 0 || len(raw) > env.maxChildren {
@@ -594,6 +612,24 @@ func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 		p.Children[i] = id
 	}
 	p.Stage, _ = c.Arg(2).(string)
+	if c.Arg(3) != nil {
+		// In float64, and before any conversion: a Duration of 1e13
+		// milliseconds wraps negative (a deadline in the past that kills every
+		// child at once) and Infinity converts however the platform likes.
+		var ms float64
+		switch n := c.Arg(3).(type) {
+		case int64:
+			ms = float64(n)
+		case float64:
+			ms = n
+		default:
+			return waitPayload{}, fmt.Errorf("wait: timeout must be a number of milliseconds or a duration like ms(\"1h\"), got %v", c.Arg(3))
+		}
+		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxWaitTimeout.Milliseconds()) {
+			return waitPayload{}, fmt.Errorf("wait: timeout must be between 1ms and 365 days, got %v", c.Arg(3))
+		}
+		p.TimeoutMs = int64(ms)
+	}
 	return p, nil
 }
 
@@ -613,10 +649,6 @@ func continueInput(c sandbox.Call) (json.RawMessage, error) {
 // because they reach nothing: they exist so that a diagram can be drawn from
 // the code (when names a branch) and so that a duration reads as one.
 //
-// all and race are named here so that a workflow which calls one fails at
-// once with a message that says why, instead of with "all is not defined",
-// which reads like a typo. They are implemented in a later engine version.
-//
 // agent() is a spawn and a wait in one call, and throws when the child did not
 // end well: a script that wants to carry on catches it, like any error. The
 // message names the child's own failure, which is text the child wrote.
@@ -624,10 +656,12 @@ const workflowLibJS = `
 (function () {
   var g = globalThis;
   var current = null;
+  var collecting = null;
   var units = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
 
   g.__wfBegin = function (input) {
     current = null;
+    collecting = null;
     return input === undefined ? null : input;
   };
   g.__wfEnd = function (value) {
@@ -675,20 +709,128 @@ const workflowLibJS = `
     }
   };
 
+  // Inside an all/race thunk agent() only starts the child and returns a
+  // handle; the one wait over all the handles comes after the last thunk.
+  // collecting is the handles of the thunk list being run, null outside one.
+  function Pending(id, name) { this.id = id; this.name = name; }
+
+  function WorkflowTimeout(message) {
+    var e = new Error(message);
+    e.name = 'WorkflowTimeout';
+    return e;
+  }
+  g.WorkflowTimeout = WorkflowTimeout;
+
+  function failure(name, r) {
+    return new Error('agent(' + JSON.stringify(name) + ') ' + (r.status === 'killed' ? 'was killed' : 'failed') + (r.error ? ': ' + r.error : ''));
+  }
+
   g.agent = function (name, input, opts) {
     var id = wf.spawn(name, input === undefined ? null : input, opts === undefined ? null : opts, current);
-    var r = wf.wait('all', [id], current).results[0];
-    if (!r.ok) {
-      throw new Error('agent(' + JSON.stringify(name) + ') ' + (r.status === 'killed' ? 'was killed' : 'failed') + (r.error ? ': ' + r.error : ''));
+    if (collecting !== null) {
+      var h = new Pending(id, name);
+      collecting.push(h);
+      return h;
     }
+    var r = wf.wait('all', [id], current).results[0];
+    if (!r.ok) throw failure(name, r);
     return r.value;
   };
 
-  ['all', 'race'].forEach(function (name) {
-    g[name] = function () {
-      throw new Error(name + '() is not available in this version of the engine: all/race are not implemented yet, so this workflow cannot run');
-    };
-  });
+  // all() and race() run each thunk once, in order, with agent() collecting
+  // instead of waiting, then wait once over every child. A branch is
+  // () => agent(name, input): it must start exactly one agent and return that
+  // handle. A branch that starts none (approve) has already run by the time
+  // the wait begins, and in all() its value is kept in its place. Anything
+  // else (two agents, a handle passed on as input, a member read off the
+  // handle) would wait on the wrong set of children or on none, so it is an
+  // error even for a stored version that CheckWorkflow never saw.
+  //
+  // all(): resumes when every child has ended, so one slow branch holds back
+  // the others' failures; it then throws for the first failed branch in the
+  // order listed (not the first to fail in time, which a rerun cannot agree
+  // on). race(): resumes at the first child to end, kills the others, returns
+  // {index, value}, and throws if that first one did not end well.
+  // {timeout} (ms, or ms("1h")) kills the children still running when it
+  // passes and throws WorkflowTimeout, which a script can catch.
+  //
+  // Whatever is checkable is checked before the first thunk runs, so a bad
+  // call starts nothing. If a thunk or a spawn still throws after earlier
+  // ones started agents, those are cancelled before the error goes on (a
+  // 'cancel' wait, which kills them in the commit that ends it): the error is
+  // catchable, and a script that catches it must not be left paying for
+  // agents nobody reads.
+  var maxTimeout = 365 * 86400000;
+  function parallel(kind, thunks, opts) {
+    var shape = kind + '([() => agent(name, input), ...], {timeout})';
+    if (!Array.isArray(thunks) || thunks.some(function (t) { return typeof t !== 'function'; })) {
+      throw new Error(kind + ': the first argument is an array of functions, as ' + shape);
+    }
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'timeout'; })) {
+        throw new Error(kind + ': the second argument is an options object like {timeout: ms("1h")}');
+      }
+    }
+    var timeout = null;
+    if (opts && opts.timeout !== undefined && opts.timeout !== null) {
+      timeout = g.ms(opts.timeout);
+      if (typeof timeout !== 'number' || !isFinite(timeout) || timeout < 1 || timeout > maxTimeout) {
+        throw new Error(kind + ': timeout must be between 1ms and 365 days, got ' + String(opts.timeout));
+      }
+    }
+    if (thunks.length === 0) {
+      if (kind === 'race') throw new Error('race: needs at least one branch');
+      return [];
+    }
+    var handles = [];
+    var values = [];
+    var outer = collecting;
+    collecting = handles;
+    try {
+      for (var i = 0; i < thunks.length; i++) {
+        var before = handles.length;
+        var v = thunks[i]();
+        var added = handles.length - before;
+        if (added === 0 && kind === 'all') { values.push(v); continue; }
+        if (added !== 1 || v !== handles[before]) {
+          throw new Error(kind + ': branch ' + i + ' must start exactly one agent and return it, as () => agent(name, input); ' +
+            'started ' + added + ' and returned ' + (v instanceof Pending ? 'a handle' : 'something else') + '. Put anything else before the ' + kind + '() call');
+        }
+        values.push(v);
+      }
+    } catch (e) {
+      collecting = outer;
+      if (handles.length > 0) {
+        wf.wait('cancel', handles.map(function (h) { return h.id; }), current);
+      }
+      throw e;
+    } finally {
+      collecting = outer;
+    }
+    if (handles.length === 0) return values;
+    var ids = handles.map(function (p) { return p.id; });
+    var v = wf.wait(kind, ids, current, timeout);
+    if (v.timedOut) {
+      throw WorkflowTimeout(kind + '() timed out after ' + timeout + 'ms; the agents still running were killed');
+    }
+    if (kind === 'race') {
+      var w = v.results[v.winner];
+      if (!w.ok) throw failure(handles[v.winner].name, w);
+      return { index: v.winner, value: w.value };
+    }
+    var out = [];
+    var k = 0;
+    for (var j = 0; j < values.length; j++) {
+      if (!(values[j] instanceof Pending)) { out.push(values[j]); continue; }
+      var r = v.results[k];
+      if (!r.ok) throw failure(values[j].name, r);
+      out.push(r.value);
+      k++;
+    }
+    return out;
+  }
+  g.all = function (thunks, opts) { return parallel('all', thunks, opts); };
+  g.race = function (thunks, opts) { return parallel('race', thunks, opts); };
 })();
 `
 

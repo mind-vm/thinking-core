@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/agentloopmem"
@@ -157,41 +158,130 @@ func (r *simRun) drive(ctx context.Context, d driveSpec) driveOut {
 }
 
 // resolveWait answers a wait for agents the way the engine's commit would once
-// they ended: it runs or stubs each child the wait lists, then delivers what
-// evaluateWait delivers (childEnd.result and deliveredValue are theirs). A nil
+// they ended: it runs or stubs each child the wait lists, decides the wait with
+// the engine's own rule (waitDecision) and delivers what evaluateWait delivers
+// (childEnd.result, unfinishedChildResult and deliveredValue are theirs). A nil
 // resume with a stop is a run that ends here instead: a child that waits for a
 // person nobody answered, or that the simulator could not carry out.
+//
+// The children a wait lists start together, so each runs from the same virtual
+// instant and takes as long as its own sleeps: after it ran, the clock goes
+// back to where the wait began, and when the wait is decided it moves on to
+// the instant of the decision (the slowest child for all, the quickest for
+// race, the timeout when that came first). That is what makes timeout_ms mean
+// something in a simulation: a child that sleeps past it is killed, as the
+// engine's deadline kills it.
+//
+// race: the winner is the child that ends first in virtual time, and the first
+// listed among equals. Every branch runs to its end, so the report shows what
+// a loser could have done before the real run killed it (its calls and effects
+// are in the report; its agents entry says killed).
 func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *effectStage) (*agentloop.Resume, *driveOut) {
 	var p waitPayload
-	if err := json.Unmarshal(s.Payload, &p); err != nil || p.Mode != waitModeAll {
+	if err := json.Unmarshal(s.Payload, &p); err != nil || (p.Mode != waitModeAll && p.Mode != waitModeRace && p.Mode != waitModeCancel) {
 		return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the run stopped at a wait the simulator cannot read (mode %q): %v", p.Mode, err)}
 	}
 	spawns := map[string]stagedSpawn{}
 	for _, sp := range stage.stagedSpawns() {
 		spawns[sp.ID] = sp
 	}
-	results := make([]map[string]any, 0, len(p.Children))
-	for _, id := range p.Children {
+	t0 := r.clock.Now()
+	type slot struct {
+		a   *simAgent
+		dur time.Duration
+	}
+	slots := make([]slot, len(p.Children))
+	for i, id := range p.Children {
 		sp, ok := spawns[id]
 		if !ok {
-			results = append(results, unknownChildResult(id))
 			continue
 		}
+		if p.Mode == waitModeCancel {
+			// Cancelled before it ever ran: nothing to run, and nothing the
+			// scenario was asked.
+			slots[i].a = r.cancelled(sp)
+			continue
+		}
+		_, ran := r.byID[id]
 		a, stop := r.child(ctx, sp)
 		if stop != nil {
 			return nil, stop
 		}
-		res := a.end.result()
-		if a.end.Status == StatusCompleted {
-			if ok, _ := res["ok"].(bool); !ok {
-				// The child ended well and its answer was refused at delivery
-				// (the output schema): the report says why the script threw.
-				a.entry.Failure, _ = res["error"].(string)
+		slots[i].a = a
+		if !ran {
+			slots[i].dur = r.clock.Now().Sub(t0)
+			r.clock.Set(t0)
+		}
+	}
+	ended := make([]bool, len(p.Children))
+	var decided time.Duration
+	first := true
+	for i, sl := range slots {
+		if sl.a == nil {
+			ended[i] = true
+			continue
+		}
+		ended[i] = p.Mode != waitModeCancel
+		switch {
+		case first:
+			decided, first = sl.dur, false
+		case p.Mode == waitModeRace && sl.dur < decided:
+			decided = sl.dur
+		case p.Mode == waitModeAll && sl.dur > decided:
+			decided = sl.dur
+		}
+	}
+	timedOut := false
+	if p.TimeoutMs > 0 && p.Mode != waitModeCancel && !first {
+		if limit := time.Duration(p.TimeoutMs) * time.Millisecond; decided > limit {
+			timedOut, decided = true, limit
+		}
+	}
+	// Where the wait is decided in time: a child has ended by then or it has
+	// not, and only the ones that have are read.
+	for i, sl := range slots {
+		if sl.a != nil && p.Mode != waitModeCancel {
+			ended[i] = sl.dur <= decided
+		}
+	}
+	if p.Mode == waitModeCancel {
+		decided = 0
+	}
+	_, winner := waitDecision(p.Mode, ended, timedOut)
+	if p.Mode == waitModeRace && winner >= 0 {
+		// A child that ended at the same instant as the winner is a loser all
+		// the same: the script is given only the winner's value, so the two
+		// readings cannot be told apart, and the report is the clearer for
+		// saying that exactly one branch won.
+		for i, sl := range slots {
+			if i != winner && sl.a != nil {
+				ended[i] = false
 			}
 		}
-		results = append(results, res)
 	}
-	value, err := deliveredValue(results)
+	results := make([]map[string]any, 0, len(p.Children))
+	for i, id := range p.Children {
+		sl := slots[i]
+		switch {
+		case sl.a == nil:
+			results = append(results, unknownChildResult(id))
+		case !ended[i]:
+			r.killed(sl.a, p.Mode, timedOut)
+			results = append(results, unfinishedChildResult(id, sl.a.end.Name, p.Mode, timedOut))
+		default:
+			res := sl.a.end.result()
+			if sl.a.end.Status == StatusCompleted {
+				if ok, _ := res["ok"].(bool); !ok {
+					// The child ended well and its answer was refused at delivery
+					// (the output schema): the report says why the script threw.
+					sl.a.entry.Failure, _ = res["error"].(string)
+				}
+			}
+			results = append(results, res)
+		}
+	}
+	r.clock.Set(t0.Add(decided))
+	value, err := deliveredValue(p.Mode, results, winner, timedOut)
 	if err != nil {
 		return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the value of a wait cannot be built: %v", err)}
 	}
@@ -204,6 +294,31 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 		}
 	}
 	return &agentloop.Resume{Call: s.Call, Kind: agentloop.ResumeDelivered, Value: value}, nil
+}
+
+// cancelled records a child the script gave up on before it ran. It is neither
+// run nor a gap: the scenario's answer for it is marked as asked, so a typo in
+// its name still shows as unused and a right name does not.
+func (r *simRun) cancelled(sp stagedSpawn) *simAgent {
+	if a, ok := r.byID[sp.ID]; ok {
+		return a
+	}
+	if r.byID == nil {
+		r.byID, r.runs, r.models, r.called = map[string]*simAgent{}, map[string]int{}, map[string]*scenario.ScriptedLLM{}, map[string]bool{}
+	}
+	a := &simAgent{entry: scenario.AgentEntry{Name: sp.Name, Source: scenario.AgentStub}}
+	a.end = childEnd{ID: sp.ID, Name: sp.Name}
+	r.agents = append(r.agents, a)
+	r.byID[sp.ID] = a
+	r.called[sp.Name] = true
+	return a
+}
+
+// killed marks a child the wait ended without as the engine's kill would.
+func (r *simRun) killed(a *simAgent, mode string, timedOut bool) {
+	why, _ := unfinishedChildResult(a.end.ID, a.end.Name, mode, timedOut)["error"].(string)
+	a.entry.Status, a.entry.Failure = scenario.StatusKilled, why
+	a.end.Status, a.end.Failure, a.end.Output = StatusKilled, why, nil
 }
 
 // child answers one agent() of the workflow: from the scenario's stub, from a

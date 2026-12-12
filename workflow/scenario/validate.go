@@ -247,9 +247,9 @@ func validateExpect(e *Expect, add func(string, string, ...any)) {
 		}
 		validateCount(p, a.Count, add)
 		switch a.Status {
-		case "", StatusCompleted, StatusFailed, StatusWaiting:
+		case "", StatusCompleted, StatusFailed, StatusWaiting, StatusKilled:
 		default:
-			add(p+".status", "%q is not completed, failed or waiting", a.Status)
+			add(p+".status", "%q is not completed, failed, waiting or killed", a.Status)
 		}
 	}
 	for i, n := range e.Stages {

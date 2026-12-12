@@ -45,6 +45,8 @@ const (
 	StatusFailed    = "failed"
 	StatusPaused    = "paused"
 	StatusError     = "error"
+	// StatusKilled is how an agent ends that a race or a deadline cut off.
+	StatusKilled = "killed"
 )
 
 // Approval decisions a scenario can give.

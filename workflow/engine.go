@@ -268,6 +268,7 @@ func New(opts Options) (*Engine, error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &phaseWorker{e: e})
 	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
+	river.AddWorker(workers, &WaitDeadlineWorker{e: e})
 	river.AddWorker(workers, &sweepWorker{e: e})
 	river.AddWorker(workers, &outboxWorker{e: e})
 	// Registered on every engine: River refuses to insert a kind it has no
