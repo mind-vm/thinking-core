@@ -93,6 +93,7 @@ func TestSimulateUsageErrorsExit2(t *testing.T) {
 	def := write(t, dir, "def.json", defJSON)
 	ok := write(t, dir, "ok.yaml", scn("ok", "", answerF, approve))
 	bad := write(t, dir, "bad.yaml", "name: x\nbogus: 1\n")
+	typo := write(t, dir, "typo.json", `{"id":"fetcher","model":"m","packs":["fecth"]}`)
 	other := write(t, dir, "other.json", `{"id":"other","model":"m"}`)
 
 	cases := []struct {
@@ -106,6 +107,7 @@ func TestSimulateUsageErrorsExit2(t *testing.T) {
 		{"no definition", []string{"--scenario", ok}, "--definition"},
 		{"wrong definition", []string{"--scenario", ok, "--definition", other}, `"other"`},
 		{"zero runs", []string{"--scenario", ok, "--definition", def, "--runs", "0"}, "--runs"},
+		{"unknown pack", []string{"--scenario", ok, "--definition", typo}, `"fecth"`},
 		{"bad policy", []string{"--scenario", ok, "--definition", def, "--policy", bad}, "not valid JSON"},
 	}
 	for _, c := range cases {
