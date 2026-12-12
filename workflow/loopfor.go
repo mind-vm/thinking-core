@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -83,6 +84,17 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 	// rolled-back phase would answer the re-run from the cache, and the
 	// intent would be lost.
 	stage := &effectStage{}
+	// A definition is stored by whichever process takes the request, which
+	// need not know the packs this worker was built with (an admin CLI is
+	// often the stock binary), so only a worker can tell that a pack is
+	// missing. Building the sandbox skips the name, and the agent runs
+	// without a tool its definition promised; say so once, loudly.
+	if err := checkPacks(e.opts, def.Packs); err != nil {
+		if _, seen := e.warned.LoadOrStore("pack\x00"+def.ID+"\x00"+strconv.Itoa(def.Version), true); !seen {
+			e.log.Warn("workflow: this worker cannot provide a pack the definition names; the agent runs without it",
+				"definition", def.ID, "version", def.Version, "error", err)
+		}
+	}
 	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok })
 	env := loopEnv{
 		client:   e.llmFor(ag, def),

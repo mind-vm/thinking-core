@@ -369,6 +369,16 @@ func TestAgentRoutesAndErrorMapping(t *testing.T) {
 	if code := e.call(tok, "PUT", "/v1/definitions/d", map[string]any{"system_prompt": "x"}, nil); code != 400 {
 		t.Errorf("definition without model = %d, want 400", code)
 	}
+	// What the engine refuses about a definition is the client's to fix: 400
+	// with the reason, not a 500 that hides it.
+	for name, body := range map[string]any{
+		"bad pricing": map[string]any{"model": "m", "pricing": map[string]any{"input_micros_per_mtok": -3}},
+	} {
+		var out map[string]any
+		if code := e.call(tok, "PUT", "/v1/definitions/bad", body, &out); code != 400 || out["error"] == "internal error" {
+			t.Errorf("PUT definition (%s) = %d %q, want 400 with the reason", name, code, out["error"])
+		}
+	}
 
 	var v1, v2 map[string]any
 	e.call(tok, "PUT", "/v1/definitions/d", map[string]any{"model": "m", "system_prompt": "one"}, &v1)

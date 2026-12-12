@@ -339,11 +339,16 @@ func (e *Engine) CreateTenant(ctx context.Context, name string) (Tenant, string,
 	return t, token, nil
 }
 
+// ErrInvalidDefinition wraps what PutDefinition refuses about its input: the
+// client's to fix, so the API answers 400 with the reason rather than a 500
+// that hides it.
+var ErrInvalidDefinition = errors.New("workflow: invalid definition")
+
 // PutDefinition publishes a new version of a definition and returns it with
 // the version the engine gave it.
 func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definition) (Definition, error) {
 	if d.ID == "" || d.Model == "" {
-		return Definition{}, errors.New("workflow: a definition needs an ID and a Model")
+		return Definition{}, fmt.Errorf("%w: a definition needs an ID and a Model", ErrInvalidDefinition)
 	}
 	limits, err := json.Marshal(d.Limits)
 	if err != nil {
@@ -356,10 +361,10 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	// Refused here so that a bad value cannot be stored: the meter can only
 	// fail closed on it, which pauses every agent of the definition.
 	if _, err := parsePricing(d.Pricing); err != nil {
-		return Definition{}, fmt.Errorf("workflow: definition %s: %w", d.ID, err)
+		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 	}
 	if d.Limits.BudgetMicros != nil && *d.Limits.BudgetMicros < 0 {
-		return Definition{}, fmt.Errorf("workflow: definition %s: limits.budget_micros must not be negative", d.ID)
+		return Definition{}, fmt.Errorf("%w: definition %s: limits.budget_micros must not be negative", ErrInvalidDefinition, d.ID)
 	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
