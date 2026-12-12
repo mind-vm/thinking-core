@@ -412,6 +412,10 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		// A pause for budget drops a phase that had not yet applied its
 		// resume, so the resume and the suspension it answers must survive.
 		spec.KeepWaiting = v.Status == StatusPaused
+		// Only a terminal drop writes its calls. A dropped phase that will be
+		// retried leaves them to the retry: most calls are already in the call
+		// cache, so the retry replays them as cached and records them in its own
+		// commit. A phase that ends the instance is never retried.
 		spec.CallsOnly = v.Status == StatusFailed
 	}
 	if v.Status == StatusSleeping && !v.WakeAt.After(e.now()) {

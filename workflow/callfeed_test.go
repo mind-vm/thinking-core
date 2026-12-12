@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
 	"slices"
 	"testing"
 
@@ -300,6 +301,29 @@ func TestCallFeed_TerminalDroppedPhaseWritesItsCalls(t *testing.T) {
 	}
 	if v := verdictsOf(r.callEvents(ag.ID)); len(v["f"]) != 1 {
 		t.Fatalf("calls = %v, want the one account", v)
+	}
+}
+
+// The same, through the worker: a script suspended for a reason the engine
+// cannot interpret ends the instance at once with nothing committed.
+func TestCallFeed_FailAtOnceWritesItsCalls(t *testing.T) {
+	weird := agentloop.Capability{
+		Name: "weird",
+		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
+			return []sandbox.Pack{{
+				Name: "weird", Prompt: "declare function weird(): string;",
+				Funcs: []sandbox.FuncSpec{{Name: "weird", Class: sandbox.Read, NoSimulation: "test",
+					Handler: func(sandbox.Call) (any, error) { return nil, sandbox.Suspend("nonsense", nil) }}},
+			}}, nil
+		},
+	}
+	r := newRig(t, func(o *Options) { o.Capabilities = map[string]agentloop.Capability{"weird": weird} })
+	r.defineWorkflow("w", `stage("a"); weird(); return 1;`, "weird")
+	r.run()
+	ag := r.startInstance("w", `{}`)
+	got := r.waitStatus(ag.ID, StatusFailed, wait)
+	if v := verdictsOf(r.callEvents(ag.ID)); len(v["wf.stage"]) != 1 {
+		t.Fatalf("calls = %v (failure %q), want the stage call", v, got.Failure)
 	}
 }
 
