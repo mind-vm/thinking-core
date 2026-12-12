@@ -1,0 +1,159 @@
+{
+  "report_version": 1,
+  "scenario": "rechnung-ueber-limit",
+  "definition": {
+    "id": "invoicing",
+    "version": 4,
+    "draft": false
+  },
+  "summary": {
+    "runs": 2,
+    "passed": 1
+  },
+  "runs": [
+    {
+      "run": 1,
+      "status": "waiting",
+      "waiting_for": {
+        "kind": "approval",
+        "call": "createInvoice",
+        "question": "Create invoice?",
+        "reason": "amount above limit",
+        "roles": [
+          "finance"
+        ]
+      },
+      "answer": "R-1",
+      "failure": "",
+      "calls": [
+        {
+          "seq": 3,
+          "index": 0,
+          "name": "crm.lookup",
+          "class": "read",
+          "args": [
+            "4711"
+          ],
+          "targets": [],
+          "verdict": "allow",
+          "source": "scenario",
+          "result": {
+            "id": "K-7"
+          },
+          "error": "",
+          "result_truncated": false
+        },
+        {
+          "seq": 3,
+          "index": 1,
+          "name": "exec",
+          "class": "exec",
+          "targets": [],
+          "verdict": "gap",
+          "source": "",
+          "error": "exec is not available in this run, so it was not called.",
+          "result_truncated": false
+        }
+      ],
+      "approvals": [
+        {
+          "call": "createInvoice",
+          "seq": 3,
+          "index": 2,
+          "question": "Create invoice?",
+          "reason": "amount above limit",
+          "roles": [
+            "finance"
+          ],
+          "answer": "approve"
+        }
+      ],
+      "inputs": [
+        {
+          "question": "Which customer?",
+          "answer": "Müller"
+        }
+      ],
+      "effects": [
+        {
+          "name": "sendEmail",
+          "class": "irreversible",
+          "args": [
+            {
+              "to": "a@b.c"
+            }
+          ],
+          "targets": [
+            "a@b.c"
+          ],
+          "outbox": false
+        }
+      ],
+      "gaps": [
+        {
+          "name": "exec",
+          "seq": 3,
+          "index": 1,
+          "why": "a command's output depends on the machine; answer it under functions:"
+        }
+      ],
+      "unused": [
+        "answers.approvals.deleteInvoice"
+      ],
+      "model": {
+        "calls": 2,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_micros": 0
+      },
+      "duration": {
+        "simulated_ms": 172800000,
+        "wall_ms": 41
+      },
+      "world": {
+        "workspace/notes.md": "hello"
+      },
+      "transcript": [
+        {
+          "seq": 1,
+          "type": "user",
+          "content": "Bitte Rechnung senden"
+        }
+      ],
+      "expect": {
+        "passed": false,
+        "checks": [
+          {
+            "check": "gaps",
+            "passed": false,
+            "detail": "[exec] had no answer"
+          }
+        ]
+      }
+    },
+    {
+      "run": 2,
+      "status": "completed",
+      "answer": "",
+      "failure": "",
+      "calls": [],
+      "approvals": [],
+      "inputs": [],
+      "effects": [],
+      "gaps": [],
+      "unused": [],
+      "model": {
+        "calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_micros": 0
+      },
+      "duration": {
+        "simulated_ms": 0,
+        "wall_ms": 0
+      },
+      "world": {},
+      "transcript": []
+    }
+  ]
+}

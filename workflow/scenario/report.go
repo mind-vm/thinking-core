@@ -1,0 +1,232 @@
+package scenario
+
+import "encoding/json"
+
+// ReportVersion is the shape of Report. Changes are additive only: a consumer
+// written against 1 keeps working, and the golden test fails when a field is
+// renamed or dropped by accident.
+const ReportVersion = 1
+
+// Known call verdicts. The report carries whatever string the gate recorded;
+// these are the ones a reader can rely on.
+const (
+	VerdictAllow = "allow"
+)
+
+// Report is the outcome of running one scenario N times.
+type Report struct {
+	ReportVersion int           `json:"report_version"`
+	Scenario      string        `json:"scenario"`
+	Definition    DefinitionRef `json:"definition"`
+	Summary       Summary       `json:"summary"`
+	Runs          []Result      `json:"runs"`
+}
+
+// DefinitionRef names what was simulated. Draft is true for an inline
+// definition that is not stored anywhere.
+type DefinitionRef struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+	Draft   bool   `json:"draft"`
+}
+
+// Summary counts runs; Passed means no error and, when the scenario has
+// expectations, all of them met.
+type Summary struct {
+	Runs   int `json:"runs"`
+	Passed int `json:"passed"`
+}
+
+// Result is one run. Status is completed, waiting, failed, paused, or error
+// for a run the driver itself could not carry out.
+type Result struct {
+	Run        int               `json:"run"`
+	Status     string            `json:"status"`
+	WaitingFor *WaitingForInfo   `json:"waiting_for,omitempty"`
+	Answer     string            `json:"answer"`
+	Failure    string            `json:"failure"`
+	Calls      []CallEntry       `json:"calls"`
+	Approvals  []ApprovalEntry   `json:"approvals"`
+	Inputs     []InputEntry      `json:"inputs"`
+	Effects    []EffectEntry     `json:"effects"`
+	Gaps       []Gap             `json:"gaps"`
+	Unused     []string          `json:"unused"`
+	Model      ModelUsage        `json:"model"`
+	Duration   Duration          `json:"duration"`
+	World      map[string]string `json:"world"`
+	Transcript []TranscriptEntry `json:"transcript"`
+	Expect     *ExpectResult     `json:"expect,omitempty"`
+}
+
+// WaitingForInfo says what a waiting run is blocked on: Kind is approval, ask
+// or sleep; Call is the function that asked.
+type WaitingForInfo struct {
+	Kind     string   `json:"kind"`
+	Call     string   `json:"call,omitempty"`
+	Question string   `json:"question,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Roles    []string `json:"roles,omitempty"`
+}
+
+// CallEntry is one gated call, identified by (Seq, Index) like the call
+// cache. Args and Result are absent for a sensitive call, and Result is
+// clipped (ResultTruncated).
+type CallEntry struct {
+	Seq             int               `json:"seq"`
+	Index           int               `json:"index"`
+	Name            string            `json:"name"`
+	Class           string            `json:"class"`
+	Args            []json.RawMessage `json:"args,omitempty"`
+	Targets         []string          `json:"targets"`
+	Verdict         string            `json:"verdict"`
+	Source          string            `json:"source"`
+	Result          json.RawMessage   `json:"result,omitempty"`
+	Error           string            `json:"error"`
+	ResultTruncated bool              `json:"result_truncated"`
+}
+
+// ApprovalEntry is one approval that was asked, with the answer the scenario
+// gave ("" when it had none, which is why the run waits).
+type ApprovalEntry struct {
+	Call     string   `json:"call"`
+	Seq      int      `json:"seq"`
+	Index    int      `json:"index"`
+	Question string   `json:"question"`
+	Reason   string   `json:"reason"`
+	Roles    []string `json:"roles"`
+	Answer   string   `json:"answer"`
+}
+
+// InputEntry is one ask() and the answer it got.
+type InputEntry struct {
+	Question string          `json:"question"`
+	Answer   json.RawMessage `json:"answer"`
+}
+
+// EffectEntry is something that would have left the system: an executed Write
+// or Irreversible call, or an engine effect (Outbox).
+type EffectEntry struct {
+	Name    string            `json:"name"`
+	Class   string            `json:"class"`
+	Args    []json.RawMessage `json:"args"`
+	Targets []string          `json:"targets"`
+	Outbox  bool              `json:"outbox"`
+}
+
+// Gap is a call nobody could answer. Why names the way out, in the author's
+// terms (what to put under functions:).
+type Gap struct {
+	Name  string `json:"name"`
+	Seq   int    `json:"seq"`
+	Index int    `json:"index"`
+	Why   string `json:"why"`
+}
+
+// ModelUsage is what the model cost; all zero for a scripted run.
+type ModelUsage struct {
+	Calls        int   `json:"calls"`
+	InputTokens  int   `json:"input_tokens"`
+	OutputTokens int   `json:"output_tokens"`
+	CostMicros   int64 `json:"cost_micros"`
+}
+
+// Duration separates the virtual time the run spanned from the real time it
+// took.
+type Duration struct {
+	SimulatedMs int64 `json:"simulated_ms"`
+	WallMs      int64 `json:"wall_ms"`
+}
+
+// TranscriptEntry is one step of the run's log, in order.
+type TranscriptEntry struct {
+	Seq     int    `json:"seq"`
+	Type    string `json:"type"`
+	Content string `json:"content"`
+}
+
+// ExpectResult is the verdict of Evaluate.
+type ExpectResult struct {
+	Passed bool    `json:"passed"`
+	Checks []Check `json:"checks"`
+}
+
+// Check is one expectation and what was found.
+type Check struct {
+	Check  string `json:"check"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail"`
+}
+
+// NewReport assembles a Report and makes it serialisable the way consumers
+// read it: every list is a list, never null, so a consumer indexing `.length`
+// or ranging over one does not have to guard.
+func NewReport(scenario string, def DefinitionRef, runs []Result) *Report {
+	r := &Report{ReportVersion: ReportVersion, Scenario: scenario, Definition: def}
+	r.Runs = make([]Result, len(runs))
+	for i, run := range runs {
+		run.normalize()
+		r.Runs[i] = run
+		if run.Passed() {
+			r.Summary.Passed++
+		}
+	}
+	r.Summary.Runs = len(runs)
+	return r
+}
+
+// Passed reports whether the run counts as a success: it ended in a status the
+// driver could produce and every expectation, if any, held.
+func (r *Result) Passed() bool {
+	if r.Status == StatusError {
+		return false
+	}
+	return r.Expect == nil || r.Expect.Passed
+}
+
+func (r *Result) normalize() {
+	if r.Calls == nil {
+		r.Calls = []CallEntry{}
+	}
+	for i := range r.Calls {
+		if r.Calls[i].Targets == nil {
+			r.Calls[i].Targets = []string{}
+		}
+	}
+	if r.Approvals == nil {
+		r.Approvals = []ApprovalEntry{}
+	}
+	for i := range r.Approvals {
+		if r.Approvals[i].Roles == nil {
+			r.Approvals[i].Roles = []string{}
+		}
+	}
+	if r.Inputs == nil {
+		r.Inputs = []InputEntry{}
+	}
+	if r.Effects == nil {
+		r.Effects = []EffectEntry{}
+	}
+	for i := range r.Effects {
+		if r.Effects[i].Targets == nil {
+			r.Effects[i].Targets = []string{}
+		}
+		if r.Effects[i].Args == nil {
+			r.Effects[i].Args = []json.RawMessage{}
+		}
+	}
+	if r.Gaps == nil {
+		r.Gaps = []Gap{}
+	}
+	if r.Unused == nil {
+		r.Unused = []string{}
+	}
+	if r.World == nil {
+		r.World = map[string]string{}
+	}
+	if r.Transcript == nil {
+		r.Transcript = []TranscriptEntry{}
+	}
+	if r.Expect != nil && r.Expect.Checks == nil {
+		r.Expect.Checks = []Check{}
+	}
+}
