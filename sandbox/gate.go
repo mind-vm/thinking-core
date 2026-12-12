@@ -160,7 +160,17 @@ type Call struct {
 	// addresses, the command), from FuncSpec.Targets.
 	Targets []string
 	// Index is the call's position among this script's gated calls, from 0.
-	Index   int
+	Index int
+	// Sites is where in the script this call was made, innermost first:
+	// Sites[0] is the "(" of the call itself, the rest are the open calls of
+	// the callers (a helper function's caller, and so on). Positions count
+	// from 1 and are relative to the code given to ExecuteTurnContext; Execute
+	// reports them against the code as written, undoing its auto-return.
+	// Only unnamed script frames count: a program the host runs by name is
+	// left out on purpose, and so are native frames. At most 16. Empty when
+	// the call did not come from a script. Additive and diagnostic: it is
+	// never part of a prompt.
+	Sites   []Pos
 	Session Session
 	// Sensitive is the function's FuncSpec.Sensitive, so an observer that
 	// stores results can leave this one out: a secret must not land in a log.
@@ -581,6 +591,7 @@ func (s *Sandbox) newCall(spec *FuncSpec, ctx context.Context, values []goja.Val
 		ctx:       ctx,
 		sb:        s,
 		values:    values,
+		Sites:     s.callSites(),
 	}
 	if spec.Targets != nil {
 		if t := spec.Targets(args); t != nil {
@@ -924,6 +935,7 @@ func (s *Sandbox) Authorize(ctx context.Context, name string, args ...any) error
 	c := Call{
 		Name: spec.Name, Class: spec.Class, Args: exported, Targets: []string{}, Index: index,
 		Session: s.session, Sensitive: spec.Sensitive, ctx: ctx, sb: s, values: values,
+		Sites: s.callSites(),
 	}
 	if spec.Targets != nil {
 		if t := spec.Targets(exported); t != nil {
@@ -966,6 +978,15 @@ func (s *Sandbox) emitCall(spec *FuncSpec, c Call, out *callOutcome, start time.
 	// production events never meets one it did not know.
 	if s.gate.Simulation != nil {
 		payload["simulated"] = out.simulated
+	}
+	// Likewise only when there is a position: a call made outside any script
+	// has none, and a consumer must not read a zero as line 0.
+	if len(c.Sites) > 0 {
+		sites := make([][2]int, len(c.Sites))
+		for i, p := range c.Sites {
+			sites[i] = [2]int{p.Line, p.Col}
+		}
+		payload["line"], payload["col"], payload["sites"] = c.Sites[0].Line, c.Sites[0].Col, sites
 	}
 	s.Emit(Event{
 		Kind:    EventCall,

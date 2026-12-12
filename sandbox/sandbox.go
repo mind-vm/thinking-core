@@ -52,6 +52,7 @@ type Sandbox struct {
 	specs         []*FuncSpec
 	specByName    map[string]*FuncSpec
 	calls         int             // gated calls made by the running script
+	site          siteBase        // reads call positions back into the caller's code
 	declined      map[string]bool // approvals a person refused during this sandbox's life
 	execCtx       context.Context // the running script's context; nil outside Execute
 	answered      bool            // answer() was called during this Execute
@@ -486,6 +487,7 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 		}()
 	}
 
+	s.site = autoReturnFix(code)
 	wrapped := wrapIIFE(code)
 	val, err := s.runtime.RunString(wrapped)
 	if herr := s.settleHalt(); herr != nil {
@@ -645,6 +647,7 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	// The script runs in a closure of its own, so a top-level const may be
 	// declared again next turn. state itself cannot be replaced (its setter
 	// throws), so what the script changed inside it is what carries.
+	s.site = siteBase{lines: strings.Count(code, "\n") + 1}
 	_, runErr := s.runtime.RunString("(function(){\n" + code + "\n})()")
 	// A halt is decided by what the sandbox recorded, never by the interrupt
 	// value: the exec timeout or the context may have interrupted after it,
