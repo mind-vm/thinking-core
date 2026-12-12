@@ -47,6 +47,12 @@ type env struct {
 // then stay where the API put them, which is what the state-change tests need.
 func newEnv(t *testing.T, workers bool, heartbeat time.Duration, replies ...string) *env {
 	t.Helper()
+	return newEnvWith(t, nil, workers, heartbeat, replies...)
+}
+
+// newEnvWith lets a test lay its own capabilities and effects over the engine's options.
+func newEnvWith(t *testing.T, tune func(*workflow.Options), workers bool, heartbeat time.Duration, replies ...string) *env {
+	t.Helper()
 	pool := pgtest.New(t)
 	srv := fakellm.New(t, replies...)
 	client, err := llm.NewOpenAI(llm.Config{APIKey: "k", BaseURL: srv.URL, ChatModel: "m", MaxRetries: -1})
@@ -60,6 +66,9 @@ func newEnv(t *testing.T, workers bool, heartbeat time.Duration, replies ...stri
 		Capabilities: map[string]agentloop.Capability{"countWrite": w, "countSend": s}}
 	if workers {
 		opts.LLM, opts.Workers = client, 2
+	}
+	if tune != nil {
+		tune(&opts)
 	}
 	eng, err := workflow.New(opts)
 	if err != nil {

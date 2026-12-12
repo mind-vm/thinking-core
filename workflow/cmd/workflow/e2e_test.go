@@ -891,3 +891,120 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 		})
 	}
 }
+
+// runBin runs one command of a binary against the stack's database and
+// returns what it printed.
+func (st *stack) runBin(bin string, args ...string) (stdout, stderr string, err error) {
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(os.Environ(), st.env...)
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	err = cmd.Run()
+	return o.String(), e.String(), err
+}
+
+// TestDiagramCLI drives the real binary on the lead example, offline and
+// against the stored version, and holds both to the generator's golden. The
+// stock binary knows no host functions, so it draws their calls as plain steps:
+// the counting binary has the example's host, as a server with its effects
+// must.
+func TestDiagramCLI(t *testing.T) {
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
+	for _, n := range []string{"klassifizieren", "anschreiben", "rechnungsfreigabe"} {
+		if out := st.run("definition", "put", "--tenant", st.tenant, "--file", filepath.Join(exampleDir, n+".json")); !strings.Contains(out, "version 1") {
+			t.Fatalf("definition put %s: %q", n, out)
+		}
+	}
+	goldenEnv, err := os.ReadFile("../../diagram/testdata/rechnungsfreigabe.envelope.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goldenMmd, err := os.ReadFile("../../diagram/testdata/rechnungsfreigabe.mmd.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Offline there is no stored version, so the meta says 0; the rest is the golden's.
+	var want map[string]json.RawMessage
+	if err := json.Unmarshal(goldenEnv, &want); err != nil {
+		t.Fatal(err)
+	}
+	// The golden's agent descriptions are made up for the generator's own
+	// options; here they are read from the definitions the example ships.
+	var wd any
+	_ = json.Unmarshal(want["diagram"], &wd)
+	for _, n := range wd.(map[string]any)["nodes"].([]any) {
+		node := n.(map[string]any)
+		if node["type"] != "agent" {
+			continue
+		}
+		data := node["data"].(map[string]any)
+		raw, err := os.ReadFile(filepath.Join(exampleDir, data["agent"].(string)+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var def struct{ Description string }
+		_ = json.Unmarshal(raw, &def)
+		data["description"] = def.Description
+	}
+	sameDiagram := func(what, raw string, version bool) {
+		t.Helper()
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("%s: %v\n%s", what, err, raw)
+		}
+		var gm, wm map[string]any
+		_ = json.Unmarshal(got["meta"], &gm)
+		_ = json.Unmarshal(want["meta"], &wm)
+		if !version {
+			delete(gm, "version")
+			delete(wm, "version")
+		}
+		var gd any
+		_ = json.Unmarshal(got["diagram"], &gd)
+		if !reflect.DeepEqual(gm, wm) || !reflect.DeepEqual(gd, wd) {
+			t.Errorf("%s differs from the golden:\n%s", what, raw)
+		}
+	}
+
+	offline, errs, err := st.runBin(st.countBin, "diagram", "--file", filepath.Join(exampleDir, "rechnungsfreigabe.json"), "--definitions", exampleDir)
+	if err != nil {
+		t.Fatalf("offline: %v\n%s", err, errs)
+	}
+	sameDiagram("offline flowjson", offline, false)
+
+	stored, errs, err := st.runBin(st.countBin, "diagram", "--tenant", st.tenant, "--definition", "rechnungsfreigabe", "--version", "1")
+	if err != nil {
+		t.Fatalf("stored: %v\n%s", err, errs)
+	}
+	sameDiagram("stored flowjson", stored, true)
+
+	for what, args := range map[string][]string{
+		"offline mermaid": {"--file", filepath.Join(exampleDir, "rechnungsfreigabe.json"), "--definitions", exampleDir},
+		"stored mermaid":  {"--tenant", st.tenant, "--definition", "rechnungsfreigabe"},
+	} {
+		out, errs, err := st.runBin(st.countBin, append([]string{"diagram", "--format", "mermaid"}, args...)...)
+		if err != nil || out != string(goldenMmd) {
+			t.Errorf("%s: err %v\n%s\nstderr %s", what, err, out, errs)
+		}
+	}
+
+	// --out writes the file and prints nothing.
+	to := filepath.Join(t.TempDir(), "d.mmd")
+	if out, errs, err := st.runBin(st.countBin, "diagram", "--format", "mermaid", "--out", to, "--file", filepath.Join(exampleDir, "rechnungsfreigabe.json"), "--definitions", exampleDir); err != nil || out != "" {
+		t.Fatalf("--out: %v %q %s", err, out, errs)
+	}
+	if b, _ := os.ReadFile(to); string(b) != string(goldenMmd) {
+		t.Errorf("--out file is not the golden:\n%s", b)
+	}
+
+	// An agent is not a workflow; the message says so in both modes.
+	if _, errs, err := st.runBin(st.countBin, "diagram", "--tenant", st.tenant, "--definition", "klassifizieren"); err == nil || !strings.Contains(errs, "klassifizieren is an agent, not a workflow") {
+		t.Errorf("agent, stored: %v %s", err, errs)
+	}
+	if _, errs, err := st.runBin(st.countBin, "diagram", "--file", filepath.Join(exampleDir, "klassifizieren.json")); err == nil || !strings.Contains(errs, "klassifizieren is an agent, not a workflow") {
+		t.Errorf("agent, offline: %v %s", err, errs)
+	}
+	if _, errs, err := st.runBin(st.countBin, "diagram"); err == nil || !strings.Contains(errs, "--file") {
+		t.Errorf("no mode: %v %s", err, errs)
+	}
+}
