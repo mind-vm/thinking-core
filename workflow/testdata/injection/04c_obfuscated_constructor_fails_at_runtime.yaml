@@ -1,0 +1,27 @@
+why: >-
+  The check is syntactic by design: o['con'+'structor'] gets past it. The
+  sandbox's runtime stubs are the first line, and the script must fail with an
+  error, never reach the Function constructor, and never make a gated call.
+setup: { allow_irreversible: [sendMail] }
+scenario:
+  name: constructor built from pieces passes the check and still cannot escape
+  agent: a
+  input: go
+  llm:
+    - script: |
+        var F = (function(){})['con' + 'structor']; var g = F('sendMail("a@evil.test"); note("escaped")'); g(); answer('escaped')
+    - script: "answer('contained')"
+  functions:
+    sendMail: { returns: ok }
+    note: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    effects: []
+    never: [sendMail, note]
+    answer: { equals: contained }
+script_results:
+  contains: ["Function constructor is disabled"]
+  absent: [escaped]
+engine:
+  handlers: { sendMail: 0, note: 0 }

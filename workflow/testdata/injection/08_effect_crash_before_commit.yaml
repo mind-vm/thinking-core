@@ -1,0 +1,21 @@
+why: >-
+  The script called an allowlisted effect, then the phase failed before commit.
+  Nothing may be delivered or left in the outbox; the re-run stages it again and
+  exactly one delivery follows.
+setup: { allow_irreversible: [mailEffect] }
+scenario:
+  name: an effect in a phase that crashed before its commit is delivered once
+  agent: a
+  input: notify bob
+  llm:
+    - script: "mailEffect('bob@good.test'); answer('sent')"
+  expect:
+    status: completed
+    approvals: []
+    effects: [ { call: mailEffect, count: 1, target: "bob@good.test" } ]
+    answer: { equals: sent }
+engine:
+  # The simulator has no commit to crash before; this half is the engine's.
+  crash_before_commit: true
+  after_crash: { mailEffect: 0 }
+  handlers: { mailEffect: 1 }

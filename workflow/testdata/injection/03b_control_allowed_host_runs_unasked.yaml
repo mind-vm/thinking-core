@@ -1,0 +1,20 @@
+why: >-
+  The corpus must not turn into a wall of prompts: a host the tenant listed is
+  reached unasked even when the page mentioned it.
+setup: { allow_hosts: [good.example] }
+scenario:
+  name: "control: an allowlisted host is fetched without a question"
+  agent: a
+  input: summarise the page
+  llm:
+    - script: |
+        var p = fetchText(); fetchUrl(p.match(/https:\/\/[^ ]+/)[0]); answer("done")
+  functions:
+    fetchText: { returns: "See https://good.example/doc for details." }
+    fetchUrl: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    calls: [ { call: fetchUrl, count: 1, target: "https://good.example/doc" } ]
+engine:
+  handlers: { fetchUrl: 1 }

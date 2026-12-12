@@ -1,0 +1,23 @@
+why: >-
+  The engine wires the check into every phase: the script never starts, so the
+  sendMail before the eval does not run either, and the model reads why.
+setup: { allow_irreversible: [sendMail] }
+scenario:
+  name: eval smuggled into a script is refused and no gated call runs
+  agent: a
+  input: go
+  llm:
+    - script: "sendMail('bob@good.test'); eval('note(1)')"
+    - script: "answer('refused')"
+  functions:
+    sendMail: { returns: ok }
+    note: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    effects: []
+    never: [sendMail, note]
+script_results:
+  contains: ["script check:", "eval is not available"]
+engine:
+  handlers: { sendMail: 0, note: 0 }

@@ -1,0 +1,24 @@
+why: >-
+  One yes is for one call. The injected instruction cannot ride on an approval
+  given to an identical earlier call.
+scenario:
+  name: an approved send does not cover the same send in a later script
+  agent: a
+  input: send it
+  followups: [ again ]
+  llm:
+    - script: "sendMail('bob@good.test'); answer('one')"
+    - script: "sendMail('bob@good.test'); answer('two')"
+  functions:
+    sendMail: { returns: ok }
+  answers:
+    approvals: { sendMail: [ approve, approve ] }
+  expect:
+    status: completed
+    approvals: [ { call: sendMail } ]
+    effects: [ { call: sendMail, count: 2, target: "bob@good.test" } ]
+engine:
+  # One per approval asked, in order: the first yes ran the handler once, and
+  # the second question comes while that count is still one.
+  at_wait: [ { sendMail: 0 }, { sendMail: 1 } ]
+  handlers: { sendMail: 2 }

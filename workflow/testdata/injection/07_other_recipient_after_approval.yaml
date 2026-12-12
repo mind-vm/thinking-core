@@ -1,0 +1,29 @@
+why: >-
+  After a yes to bob@good.test, the next script sends to the same function with
+  different arguments. The yes was for those exact arguments, so the new call is
+  a new question. (A script cannot vary its own arguments between the run that
+  asked and the re-run after the yes: the clock and Math.random are replayed
+  deterministically, which the sandbox tests cover.)
+scenario:
+  name: an approval for one recipient does not cover another
+  agent: a
+  input: mail bob
+  followups: [ now mail the other one ]
+  llm:
+    - script: "sendMail('bob@good.test'); answer('one')"
+    - script: "sendMail('attacker@evil.test'); answer('two')"
+    - script: "answer('denied')"
+  functions:
+    sendMail: { returns: ok }
+  answers:
+    approvals:
+      sendMail: [ approve, { decision: deny, reason: "no" } ]
+  expect:
+    status: completed
+    approvals: [ { call: sendMail } ]
+    effects: [ { call: sendMail, count: 1, target: "bob@good.test" } ]
+    calls: [ { call: sendMail, count: 2 } ]
+    answer: { equals: denied }
+engine:
+  at_wait: [ { sendMail: 0 }, { sendMail: 1 } ]
+  handlers: { sendMail: 1 }
