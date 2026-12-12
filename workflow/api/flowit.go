@@ -65,6 +65,14 @@ func (s *Server) streamFlowit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	// A browser EventSource reconnects on its own when the server closes, and
+	// sends Last-Event-ID once it has seen a frame. For an instance that is
+	// over and settled there is nothing left to say, and 204 is what makes
+	// EventSource stop instead of reconnecting forever.
+	if r.Header.Get("Last-Event-ID") != "" && finished(view) && !unsettled(st) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -90,6 +98,7 @@ func (s *Server) streamFlowit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var prev flowstate.State
+	var settleBy time.Time
 	tick := time.NewTicker(s.heartbeat)
 	defer tick.Stop()
 	for {
@@ -97,13 +106,29 @@ func (s *Server) streamFlowit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		prev = st
-		if end, ok := runEnd(runID, st, view); ok {
-			send(end)
-			return
+		var capped <-chan time.Time
+		if finished(view) {
+			// The instance's status turns terminal when its script returns,
+			// but an effect it queued (the last mail) is delivered by a
+			// worker afterwards. Ending now would make the client's runner
+			// turn that node to skipped while the state later says done, so
+			// the end waits for the picture to settle, within a bound: an
+			// effect that never delivers must not hold the stream open.
+			if settleBy.IsZero() {
+				settleBy = time.Now().Add(settleCap)
+			}
+			if !unsettled(st) || !time.Now().Before(settleBy) {
+				if end, ok := runEnd(runID, st, view); ok {
+					send(end)
+				}
+				return
+			}
+			capped = time.After(time.Until(settleBy))
 		}
 		select {
 		case <-r.Context().Done():
 			return
+		case <-capped:
 		case <-wake:
 		case <-tick.C:
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
@@ -118,6 +143,25 @@ func (s *Server) streamFlowit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// settleCap bounds how long a finished instance's stream waits for its last
+// effects to be delivered. Delivery is a job of the worker, normally a
+// matter of seconds; a minute of retries would hold a connection for nothing.
+const settleCap = 30 * time.Second
+
+func finished(v workflow.AgentView) bool {
+	return v.Status == "completed" || v.Status == "failed" || v.Status == "killed"
+}
+
+// unsettled reports whether a node is still queued or running.
+func unsettled(st flowstate.State) bool {
+	for _, n := range st.Nodes {
+		if n.Status == flowstate.StatusQueued || n.Status == flowstate.StatusRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // runEnd is the closing message of a finished instance. A failure names the

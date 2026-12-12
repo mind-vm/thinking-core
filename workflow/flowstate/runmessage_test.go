@@ -118,6 +118,13 @@ func TestDiff(t *testing.T) {
 	if d := Diff(st(nil, map[string]string{"e": EdgeDone}), st(nil, map[string]string{"e": ""}), "r"); len(d) != 0 {
 		t.Errorf("edge without status sent %+v", d)
 	}
+	// ... except an active one, which is finished rather than left running.
+	for _, next := range []State{st(nil, map[string]string{"e": ""}), st(nil, nil)} {
+		d := Diff(st(nil, map[string]string{"e": EdgeActive}), next, "r")
+		if len(d) != 1 || d[0].ID != "e" || d[0].Status != EdgeDone {
+			t.Errorf("lost active edge sent %+v", d)
+		}
+	}
 	all := []string{"", StatusIdle, StatusQueued, StatusRunning, StatusDone, StatusWarning, StatusError, StatusSkipped}
 	for _, p := range all {
 		for _, n := range all {

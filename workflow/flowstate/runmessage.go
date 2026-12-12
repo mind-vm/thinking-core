@@ -118,7 +118,8 @@ func (m RunMessage) Valid() error {
 // like. A node idle on both sides says nothing, since the client's start
 // state already is idle. An edge has no idle status in the protocol, so one
 // that lost its status cannot be cleared by a message; the stream's client
-// is cleared by run.start on reconnect instead. A zero prev is a client that
+// is cleared by run.start on reconnect instead; an active one is moved to done
+// so that it does not stay animated. A zero prev is a client that
 // shows nothing, which makes Diff(State{}, st) the snapshot to open with.
 //
 // Badge is not carried: node.status has no field for it.
@@ -151,8 +152,21 @@ func Diff(prev, next State, runID string) []RunMessage {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	for id := range prev.Edges {
+		if _, ok := next.Edges[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
 	for _, id := range ids {
-		if s := next.Edges[id]; s != "" && s != prev.Edges[id] {
+		s := next.Edges[id]
+		if s == "" && prev.Edges[id] == EdgeActive {
+			// An edge cannot be cleared, only moved on. Left active it would
+			// pulse forever after the run it belonged to is gone, so it ends
+			// as done: previous-run edges stay done-coloured until reconnect.
+			s = EdgeDone
+		}
+		if s != "" && s != prev.Edges[id] {
 			out = append(out, RunMessage{Type: TypeEdgeStatus, RunID: runID, ID: id, Status: s})
 		}
 	}
