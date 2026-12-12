@@ -202,6 +202,97 @@ func (e *Engine) runPhase(ctx context.Context, job *river.Job[PhaseArgs], agentI
 	if !ok {
 		return outFinished, e.finishJob(ctx, job, agentID)
 	}
+
+	// A phase that kills its worker (an out-of-memory script, a crash) never
+	// reaches a line of code that could record it, so the start is recorded
+	// instead and cleared again on every way out that is not a death.
+	n, ok, err := e.enterPhase(ctx, ag)
+	if err != nil {
+		return outRetry, err
+	}
+	if !ok {
+		return outFenced, nil
+	}
+	if n > e.opts.MaxCrashes {
+		return outFinished, e.failCrashed(ctx, job, ag, n-1)
+	}
+	out, err := e.advance(ctx, job, ag, st, more)
+	if out != outContinue && out != outFinished {
+		// A committed phase has already zeroed the counter; every other
+		// return is one where this process is still alive to say so. The
+		// shutdown path (outStop, a cancelled context) is in here on
+		// purpose: without it every rolling deploy would count as a crash.
+		e.leavePhase(ctx, ag.ID)
+	}
+	return out, err
+}
+
+// enterPhase counts the phase as started. It is fenced by epoch, so a phase
+// of an agent someone has since killed or restarted counts for nothing and
+// reports ok false.
+func (e *Engine) enterPhase(ctx context.Context, ag Agent) (n int, ok bool, err error) {
+	err = e.pool.QueryRow(ctx,
+		`UPDATE agents SET unfinished_phases = unfinished_phases + 1 WHERE id = $1 AND epoch = $2 RETURNING unfinished_phases`,
+		ag.ID, ag.Epoch).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return n, err == nil, err
+}
+
+// leavePhase undoes enterPhase. It runs on a context of its own because the
+// phase's may be the cancelled one that is the reason for leaving, and it
+// never goes below zero, so a double call cannot hide a real crash.
+func (e *Engine) leavePhase(ctx context.Context, agentID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE agents SET unfinished_phases = GREATEST(unfinished_phases - 1, 0) WHERE id = $1`, agentID); err != nil {
+		// Left at one too many, which costs the agent one of its crashes.
+		e.log.Warn("workflow: could not clear the phase counter", "agent", agentID, "error", err)
+	}
+}
+
+// failCrashed ends an agent whose phases keep killing workers. Without it the
+// sweep re-queues the agent after River discards its lost job, and the agent
+// takes every worker that picks it up down, forever.
+func (e *Engine) failCrashed(ctx context.Context, job *river.Job[PhaseArgs], ag Agent, crashes int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	failure := fmt.Sprintf("the worker stopped %d times while running this agent's phase (out of memory or a crash); the agent was failed so it cannot take more workers down", crashes)
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	cur, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, ag.ID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err == nil && cur.Epoch == ag.Epoch && allowed(cur.Status, StatusFailed) {
+		if _, err := tx.Exec(ctx,
+			`UPDATE agents SET status = 'failed', version = version + 1, failure = $2, updated_at = now() WHERE id = $1`,
+			ag.ID, failure); err != nil {
+			return err
+		}
+		if err := addEvent(ctx, tx, cur.TenantID, ag.ID, nil, "status", map[string]any{
+			"from": cur.Status, "to": StatusFailed, "failure": failure,
+		}); err != nil {
+			return err
+		}
+		e.log.Error("workflow: agent failed: it keeps stopping its workers", "agent", ag.ID, "crashes", crashes)
+	}
+	if job != nil {
+		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// advance runs one planned phase of ag and settles it.
+func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agent, st step, more bool) (phaseOutcome, error) {
+	agentID := ag.ID
 	def, err := loadDefinition(ctx, e.pool, ag.TenantID, ag.DefinitionID, ag.DefinitionVersion)
 	if err != nil {
 		return outRetry, err

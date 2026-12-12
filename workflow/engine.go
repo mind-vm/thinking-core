@@ -66,6 +66,13 @@ type Options struct {
 	// jobs every 30s, on the leader only.
 	RescueStuckJobsAfter time.Duration
 
+	// MaxCrashes is how many times a worker may die inside one agent's
+	// phases before the agent is failed instead of run again. A phase that
+	// exhausts memory kills the process that ran it, and the agent is
+	// re-queued as soon as River's rescuer or the sweep notices; without a
+	// limit it would take every worker down in turn. Default 3.
+	MaxCrashes int
+
 	// ApprovalTTL is how long an approval waits for a decision. Default 72h.
 	ApprovalTTL time.Duration
 
@@ -131,6 +138,9 @@ func New(opts Options) (*Engine, error) {
 	}
 	if opts.JobTimeout <= 0 {
 		opts.JobTimeout = 10 * time.Minute
+	}
+	if opts.MaxCrashes <= 0 {
+		opts.MaxCrashes = 3
 	}
 	if opts.ApprovalTTL <= 0 {
 		opts.ApprovalTTL = 72 * time.Hour

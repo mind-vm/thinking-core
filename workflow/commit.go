@@ -116,7 +116,7 @@ func (e *Engine) commitPhase(ctx context.Context, s commitSpec) error {
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE agents SET status = $2, version = version + 1, run_id = $3, waiting_reason = $4, wake_at = $5,
-		        suspension = $6::json, pending_resume = $7::json, failure = $8, updated_at = now()
+		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, updated_at = now()
 		 WHERE id = $1`,
 		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)

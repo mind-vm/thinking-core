@@ -137,6 +137,11 @@ const liveJob = `j.state IN ('available', 'pending', 'running', 'retryable', 'sc
 // be discarded by River, or deleted by an operator) and a sleeping agent
 // well past its wake-up time. It reports how many it queued. The job's own
 // uniqueness makes a race with a live job harmless.
+//
+// It needs no crash limit of its own: re-queueing an agent that killed its
+// worker is what the sweep is for, and the phase counts the death
+// (agents.unfinished_phases) and fails the agent past Options.MaxCrashes, so
+// the loop ends there and not here.
 func (e *Engine) sweep(ctx context.Context) (int, error) {
 	n := 0
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
