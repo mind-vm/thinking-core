@@ -141,13 +141,15 @@ func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID 
 			return cause
 		}
 	}
-	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
-		return cause
+	if job != nil {
+		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+			return cause
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return cause
 	}
-	e.log.Error("workflow: agent failed on the last attempt", "agent", agentID, "error", cause)
+	e.log.Error("workflow: agent failed and will not be retried", "agent", agentID, "error", cause)
 	return nil
 }
 
@@ -377,6 +379,10 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 	switch err := e.commitPhase(ctx, spec); {
 	case errors.Is(err, errFenced):
 		return outFenced, nil
+	case errors.Is(err, errDiverged):
+		// Nothing was written; the agent cannot go on without lying about an
+		// effect, so it ends here with the reason.
+		return outFinished, e.giveUp(ctx, job, agentID, err)
 	case err != nil:
 		return outRetry, err
 	case spec.Last:

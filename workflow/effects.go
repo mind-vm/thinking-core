@@ -90,6 +90,20 @@ func Permanent(err error) error {
 
 const defaultEffectAttempts = 10
 
+// reservedNames are the names an effect may not take: the engine's own
+// capabilities, the core's defaults and the sandbox's globals. A clash would
+// silently replace one or be replaced by it.
+var reservedNames = func() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range []string{"sleep", "input", "answer", "state", "log", "print", "console", "text", "assert", "parseUrl", "done", "exit"} {
+		m[n] = true
+	}
+	for _, c := range agentloop.DefaultCapabilities(nil, "") {
+		m[c.Name] = true
+	}
+	return m
+}()
+
 var effectName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 
 // validateEffects refuses at New what would otherwise surface per phase, or
@@ -105,6 +119,9 @@ func validateEffects(effects map[string]Effect, caps map[string]agentloop.Capabi
 			return fmt.Errorf("workflow: effect %s has no Deliver", name)
 		case ef.MaxAttempts < 0:
 			return fmt.Errorf("workflow: effect %s has a negative MaxAttempts", name)
+		}
+		if reservedNames[name] {
+			return fmt.Errorf("workflow: %s is a name the engine or the sandbox already uses; an effect needs its own", name)
 		}
 		if _, dup := caps[name]; dup {
 			return fmt.Errorf("workflow: %s is both an Effect and a Capability; one name, one function", name)
