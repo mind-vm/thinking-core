@@ -191,7 +191,7 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 		}
 		results = append(results, res)
 	}
-	value, err := deliveredValue(results)
+	value, err := deliveredValue(waitModeAll, results, -1, false)
 	if err != nil {
 		return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the value of a wait cannot be built: %v", err)}
 	}

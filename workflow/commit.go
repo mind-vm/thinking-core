@@ -171,19 +171,30 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	// can list agents an earlier phase started), and the child that ends next
 	// would find the agent still running, wake nobody, and leave it waiting
 	// for good.
+	var toKill []string
 	if v.Status == StatusWaiting && v.Suspension != nil && v.Suspension.Reason == sandbox.SuspendEvent && !s.KeepWaiting {
 		var p waitPayload
 		if err := json.Unmarshal(v.Suspension.Payload, &p); err != nil {
 			return fmt.Errorf("workflow: agent %s suspended at a wait that cannot be read: %w", s.Agent.ID, err)
 		}
-		done, value, err := e.evaluateWait(ctx, tx, s.Agent.TenantID, s.Agent.ID, p)
+		wv, err := e.evaluateWait(ctx, tx, s.Agent.TenantID, s.Agent.ID, p, false)
 		if err != nil {
 			return err
 		}
-		if done {
+		if wv.Done {
 			v.Status, v.Reason = StatusRunning, ""
-			r := e.deliveredResume(v.Suspension.Call, value)
+			r := e.deliveredResume(v.Suspension.Call, wv.Value)
 			s.PendingResume = &r
+			toKill = wv.Kill
+		} else if p.TimeoutMs > 0 {
+			// Only a wait that is going to last gets a deadline. Scheduled in
+			// this transaction, so a deadline exists exactly when the
+			// suspension that needs it does.
+			call := v.Suspension.Call
+			if _, err := e.river.InsertTx(ctx, tx, WaitDeadlineArgs{AgentID: s.Agent.ID, Seq: call.Seq, Index: call.Index},
+				&river.InsertOpts{ScheduledAt: e.now().Add(time.Duration(p.TimeoutMs) * time.Millisecond)}); err != nil {
+				return fmt.Errorf("workflow: schedule wait deadline: %w", err)
+			}
 		}
 	}
 
@@ -228,6 +239,10 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		 WHERE id = $1`,
 		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure, traceForNext(s), stage, output); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)
+	}
+	// After the row above says running: see killSiblings.
+	if err := e.killSiblings(ctx, tx, toKill); err != nil {
+		return err
 	}
 	// Consumed only with the user step it started: a dropped phase (a budget
 	// pause) wrote none, and the message must still be there for the next run.

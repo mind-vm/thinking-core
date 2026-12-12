@@ -100,6 +100,16 @@ func childAnswer(def Definition, output *string) (json.RawMessage, error) {
 	return json.Marshal(v)
 }
 
+// waitVerdict is what evaluateWait decided. Kill lists the children the wait
+// leaves running that nobody will read any more: the losers of a race and, at
+// a deadline, whatever had not ended. The caller kills them after it has
+// written the wake-up (see killSiblings for why that order).
+type waitVerdict struct {
+	Done  bool
+	Value json.RawMessage
+	Kill  []string
+}
+
 // evaluateWait reads the children a wait lists and says whether the wait is
 // over, with the value to hand the script if it is. The caller holds the
 // parent's row lock; that, not anything here, is what makes the answer safe to
@@ -108,15 +118,22 @@ func childAnswer(def Definition, output *string) (json.RawMessage, error) {
 // Only rows that are children of this parent count. An id that is not one (a
 // script that called wf.wait by hand) is delivered as a failure instead of
 // reading some other agent's output.
-func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID string, p waitPayload) (bool, json.RawMessage, error) {
-	if p.Mode != waitModeAll {
-		return false, nil, fmt.Errorf("workflow: agent %s waits in mode %q, which this engine does not know", parentID, p.Mode)
+//
+// all is over when every child has ended. race is over at the first child
+// that has ended, first in the order the script listed them when several have
+// (a child that ended while the parent was still running its script is no
+// later than one that ends now, and "the first listed" is the only answer a
+// rerun, a test and a simulation can all agree on). timedOut ends either at
+// once, for the deadline job: whatever had not ended is reported killed.
+func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID string, p waitPayload, timedOut bool) (waitVerdict, error) {
+	if p.Mode != waitModeAll && p.Mode != waitModeRace {
+		return waitVerdict{}, fmt.Errorf("workflow: agent %s waits in mode %q, which this engine does not know", parentID, p.Mode)
 	}
 	rows, err := tx.Query(ctx,
 		`SELECT id::text, definition_id, definition_version, status, coalesce(failure, ''), output FROM agents WHERE parent_id = $1 AND id::text = ANY($2)`,
 		parentID, p.Children)
 	if err != nil {
-		return false, nil, fmt.Errorf("workflow: read children of %s: %w", parentID, err)
+		return waitVerdict{}, fmt.Errorf("workflow: read children of %s: %w", parentID, err)
 	}
 	type row struct {
 		name, status, failure string
@@ -129,23 +146,39 @@ func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID
 		var r row
 		if err := rows.Scan(&id, &r.name, &r.version, &r.status, &r.failure, &r.output); err != nil {
 			rows.Close()
-			return false, nil, err
+			return waitVerdict{}, err
 		}
 		byID[id] = r
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return false, nil, err
+		return waitVerdict{}, err
 	}
+	// An id that is no child of this parent counts as ended (and failed), so
+	// a wait on it cannot hang.
+	ended := make([]bool, len(p.Children))
+	for i, id := range p.Children {
+		r, ok := byID[id]
+		ended[i] = !ok || isEnded(Status(r.status))
+	}
+	done, winner := waitDecision(p.Mode, ended, timedOut)
+	if !done {
+		return waitVerdict{}, nil
+	}
+	var kill []string
 	results := make([]map[string]any, 0, len(p.Children))
-	for _, id := range p.Children {
+	for i, id := range p.Children {
 		r, ok := byID[id]
 		if !ok {
 			results = append(results, unknownChildResult(id))
 			continue
 		}
-		if !isEnded(Status(r.status)) {
-			return false, nil, nil
+		if !ended[i] {
+			// Reported as the kill the caller is about to make, so the
+			// script never sees a child "running" that no longer will.
+			kill = append(kill, id)
+			results = append(results, unfinishedChildResult(id, r.name, timedOut))
+			continue
 		}
 		end := childEnd{ID: id, Name: r.name, Status: Status(r.status), Failure: r.failure, Output: r.output}
 		if end.Status == StatusCompleted {
@@ -153,11 +186,36 @@ func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID
 		}
 		results = append(results, end.result())
 	}
-	value, err := deliveredValue(results)
+	value, err := deliveredValue(p.Mode, results, winner, timedOut)
 	if err != nil {
-		return false, nil, err
+		return waitVerdict{}, err
 	}
-	return true, value, nil
+	return waitVerdict{Done: true, Value: value, Kill: kill}, nil
+}
+
+// killSiblings kills children a wait no longer needs, in the transaction that
+// ended the wait. They are locked after the parent (the caller holds it) and
+// in id order; a writer that locks one of them first goes through its own
+// parent, which this transaction holds, so it waits for us rather than for the
+// child. It runs after the parent's row says running: killing a child tells
+// the parent, and a parent that still looked waiting would be woken a second
+// time, with a value that no longer matches the wait.
+func (e *Engine) killSiblings(ctx context.Context, tx pgx.Tx, ids []string) error {
+	ids = append([]string(nil), ids...)
+	sort.Strings(ids)
+	for _, id := range ids {
+		child, err := scanAgent(tx.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = $1 FOR UPDATE`, id))
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := e.killTx(ctx, tx, child, false); err != nil && !errors.Is(err, ErrState) {
+			return err
+		}
+	}
+	return nil
 }
 
 // childEnd is how one child ended, as a wait reads it. The engine fills it
@@ -205,9 +263,51 @@ func (c childEnd) result() map[string]any {
 	return res
 }
 
-// deliveredValue is the value a finished wait hands the script.
-func deliveredValue(results []map[string]any) (json.RawMessage, error) {
-	return json.Marshal(map[string]any{"results": results, "timedOut": false})
+// waitDecision says whether a wait is over, given which of its children have
+// ended, and for a race which one won: the first listed of those that ended
+// (a child that ended while the parent was still running its script is no
+// later than one that ends now, and "the first listed" is the only answer a
+// rerun, a test and a simulation can all agree on). The engine and the
+// simulator both ask it, so a wait ends the same way in both. winner is -1
+// when none has ended.
+func waitDecision(mode string, ended []bool, timedOut bool) (done bool, winner int) {
+	winner, pending := -1, 0
+	for i, e := range ended {
+		if e && winner < 0 {
+			winner = i
+		}
+		if !e {
+			pending++
+		}
+	}
+	switch {
+	case timedOut:
+		return true, winner
+	case mode == waitModeRace:
+		return winner >= 0, winner
+	}
+	return pending == 0, winner
+}
+
+// unfinishedChildResult is what a wait delivers for a child it ends the wait
+// without: reported as the kill that follows, so the script never sees a child
+// "running" that no longer will.
+func unfinishedChildResult(id, name string, timedOut bool) map[string]any {
+	why := "the agent lost the race and was killed"
+	if timedOut {
+		why = "the agent was killed when the wait timed out"
+	}
+	return map[string]any{"id": id, "name": name, "status": string(StatusKilled), "ok": false, "error": why}
+}
+
+// deliveredValue is the value a finished wait hands the script. winner is
+// the index of a race's winner, and is left out for any other mode.
+func deliveredValue(mode string, results []map[string]any, winner int, timedOut bool) (json.RawMessage, error) {
+	out := map[string]any{"results": results, "timedOut": timedOut}
+	if mode == waitModeRace {
+		out["winner"] = winner
+	}
+	return json.Marshal(out)
 }
 
 // waitOf is the wait an agent is suspended in, if it is an event wait.
@@ -293,20 +393,23 @@ func (e *Engine) deliverToParent(ctx context.Context, tx pgx.Tx, parent Agent, c
 	if !ok || !p.lists(childID) || len(parent.PendingResume) > 0 {
 		return nil
 	}
-	done, value, err := e.evaluateWait(ctx, tx, parent.TenantID, parent.ID, p)
-	if err != nil || !done {
+	wv, err := e.evaluateWait(ctx, tx, parent.TenantID, parent.ID, p, false)
+	if err != nil || !wv.Done {
 		return err
 	}
-	resume := e.deliveredResume(parent.Suspension.Call, value)
+	resume := e.deliveredResume(parent.Suspension.Call, wv.Value)
 	if waiting {
-		return e.wake(ctx, tx, parent, resume, "agent "+childID)
-	}
-	if _, err := tx.Exec(ctx,
+		if err := e.wake(ctx, tx, parent, resume, "agent "+childID); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(ctx,
 		`UPDATE agents SET pending_resume = $2::json, version = version + 1, updated_at = now() WHERE id = $1`,
 		parent.ID, jsonText(resume)); err != nil {
 		return fmt.Errorf("workflow: keep delivery for paused agent: %w", err)
 	}
-	return nil
+	// Also for a paused parent: the race is decided, and its losers would
+	// otherwise run on until the parent resumes.
+	return e.killSiblings(ctx, tx, wv.Kill)
 }
 
 // killChildren ends the parent's agents that have not ended. A parent that

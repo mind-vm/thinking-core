@@ -122,31 +122,6 @@ func TestWorkflow_ThrowFailsWithReason(t *testing.T) {
 	}
 }
 
-// all() passes the static check, which is the diagram's, but
-// nothing runs it yet; a script that calls one must fail at once with a
-// message that says why and not wait for something that cannot happen.
-func TestWorkflow_NotYetBuiltinsFailClearly(t *testing.T) {
-	for _, tc := range []struct{ name, code, want string }{
-		{"all", `return all([() => agent("clerk", {})]);`, "all() is not available"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, nil)
-			r.define("clerk", nil, Limits{})
-			d, err := r.eng.PutDefinition(context.Background(), r.tenant.ID,
-				Definition{ID: "wf", Kind: KindWorkflow, Code: tc.code, Agents: map[string]int{"clerk": 0}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.run()
-			ag := r.startInstance(d.ID, `null`)
-			eventually(t, "the instance to fail", wait, func() bool { return r.agent(ag.ID).Status == StatusFailed })
-			if f := r.agent(ag.ID).Failure; !strings.Contains(f, tc.want) {
-				t.Fatalf("failure = %q, want it to say %q", f, tc.want)
-			}
-		})
-	}
-}
-
 // sleep suspends the script, which then runs again from the top. The calls
 // before the wait are replayed from the cache, so a counting handler ran
 // once however many times the script did.
