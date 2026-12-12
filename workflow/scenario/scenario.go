@@ -1,0 +1,231 @@
+// Package scenario is the file format an assistant or a CI job uses to say
+// "run this agent against this world and check what it did", and the report
+// that comes back. It is pure: no database, no sandbox, no clock. Running a
+// scenario lives elsewhere, so the format can be parsed, validated and its
+// expectations evaluated by anything that holds a Report, including a
+// pre-commit hook.
+package scenario
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// DefaultStart and DefaultSeed are what a scenario without `start` or `seed`
+// runs with. They are fixed values, never time.Now: the same file must give
+// the same report tomorrow.
+var DefaultStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+const DefaultSeed int64 = 1
+
+// Model kinds. Real is parsed so the error can say when it arrives.
+const (
+	ModelScripted = "scripted"
+	ModelReal     = "real"
+)
+
+// Run statuses an expectation may name. The report adds StatusError for a run
+// the driver itself could not carry out; a scenario cannot ask for it.
+const (
+	StatusCompleted = "completed"
+	StatusWaiting   = "waiting"
+	StatusFailed    = "failed"
+	StatusPaused    = "paused"
+	StatusError     = "error"
+)
+
+// Approval decisions a scenario can give.
+const (
+	DecisionApprove = "approve"
+	DecisionDeny    = "deny"
+	DecisionExpire  = "expire"
+)
+
+// Scenario is one file. The json tags are the only schema: the CLI reads the
+// file and the API takes the same document as a request body.
+type Scenario struct {
+	Name string `json:"name"`
+	// Agent is a definition id, or id@version. Definition is an inline draft
+	// instead. Exactly one is set.
+	Agent      string          `json:"agent,omitempty"`
+	Definition json.RawMessage `json:"definition,omitempty"`
+	Input      string          `json:"input"`
+	Followups  []string        `json:"followups,omitempty"`
+	State      map[string]any  `json:"state,omitempty"`
+	// Start and Seed are pointers so "absent" is distinguishable from a
+	// deliberate zero; use StartTime and SeedValue.
+	Start     *time.Time            `json:"start,omitempty"`
+	Seed      *int64                `json:"seed,omitempty"`
+	Model     string                `json:"model,omitempty"`
+	LLM       []LLMReply            `json:"llm,omitempty"`
+	World     map[string]string     `json:"world,omitempty"`
+	Functions map[string]FuncAnswer `json:"functions,omitempty"`
+	Answers   Answers               `json:"answers,omitempty"`
+	Expect    *Expect               `json:"expect,omitempty"`
+}
+
+// StartTime is the virtual clock's start.
+func (s *Scenario) StartTime() time.Time {
+	if s.Start == nil {
+		return DefaultStart
+	}
+	return s.Start.UTC()
+}
+
+// SeedValue is the Math.random seed.
+func (s *Scenario) SeedValue() int64 {
+	if s.Seed == nil {
+		return DefaultSeed
+	}
+	return *s.Seed
+}
+
+// ModelKind is Model with its default applied.
+func (s *Scenario) ModelKind() string {
+	if s.Model == "" {
+		return ModelScripted
+	}
+	return s.Model
+}
+
+// LLMReply is one scripted model turn: JavaScript the agent "wrote", or plain
+// prose. Exactly one is set.
+type LLMReply struct {
+	Script string `json:"script,omitempty"`
+	Text   string `json:"text,omitempty"`
+}
+
+// Answer is what a function returns: a value or an error, never both.
+// Returns is raw so `returns: null` is distinguishable from no answer.
+type Answer struct {
+	Returns json.RawMessage `json:"returns,omitempty"`
+	Error   *string         `json:"error,omitempty"`
+}
+
+func (a Answer) set() int {
+	n := 0
+	if a.Returns != nil {
+		n++
+	}
+	if a.Error != nil {
+		n++
+	}
+	return n
+}
+
+// WhenAnswer answers only calls whose arguments contain Args as a JSON
+// subset.
+type WhenAnswer struct {
+	Args []json.RawMessage `json:"args"`
+	Answer
+}
+
+// FuncAnswer is the scenario's answer for one function, keyed by policy name.
+// Exactly one of the four forms is used (checked by Validate).
+type FuncAnswer struct {
+	Answer
+	Sequence []Answer     `json:"sequence,omitempty"`
+	When     []WhenAnswer `json:"when,omitempty"`
+}
+
+// ApprovalAnswer is one answer to an approval request.
+type ApprovalAnswer struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"`
+	// Role is the role the answering person claims; it must be one the
+	// policy names for the call, otherwise the approval stays unanswered.
+	Role string `json:"role,omitempty"`
+}
+
+// ApprovalAnswers is the answers for one function: a single answer applies to
+// every occurrence, a list is consumed one per occurrence. In the file each
+// answer is `approve`, `deny`, `expire` or {decision, reason, role}.
+type ApprovalAnswers struct {
+	Each []ApprovalAnswer
+	// Repeat is true for the scalar/object form, which answers every
+	// occurrence the same way.
+	Repeat bool
+}
+
+// AskAnswer answers a question the script put through ask(). An empty Match
+// answers whatever comes next.
+type AskAnswer struct {
+	Match  string
+	Answer json.RawMessage
+}
+
+// Answers is everything a person would have said during the run.
+type Answers struct {
+	Approvals map[string]ApprovalAnswers `json:"approvals,omitempty"`
+	Ask       []AskAnswer                `json:"ask,omitempty"`
+}
+
+// Expect is what the run must have done. Absent fields are not checked,
+// except that gaps fail the run unless AllowGaps is set.
+type Expect struct {
+	Status     string      `json:"status,omitempty"`
+	WaitingFor *WaitingFor `json:"waiting_for,omitempty"`
+	// Approvals is the exact set of calls approval was asked for. A non-nil
+	// empty list means "none were asked".
+	Approvals []ApprovalExpect `json:"approvals,omitempty"`
+	// Effects must each be found among the executed effects. A non-nil empty
+	// list means "no effect happened".
+	Effects   []EffectExpect `json:"effects,omitempty"`
+	Calls     []CallExpect   `json:"calls,omitempty"`
+	Never     []string       `json:"never,omitempty"`
+	Answer    *AnswerExpect  `json:"answer,omitempty"`
+	AllowGaps bool           `json:"allow_gaps,omitempty"`
+}
+
+// WaitingFor names what a waiting run is blocked on.
+type WaitingFor struct {
+	Kind string `json:"kind"`
+	Call string `json:"call,omitempty"`
+}
+
+// ApprovalExpect is `createInvoice` or {call, roles, reason_contains}.
+type ApprovalExpect struct {
+	Call           string   `json:"call"`
+	Roles          []string `json:"roles,omitempty"`
+	ReasonContains string   `json:"reason_contains,omitempty"`
+}
+
+// EffectExpect is {name: {…}} (the arguments are a subset of the first
+// argument) or the long form {call, args, target, count}. Short is set for
+// the first form.
+type EffectExpect struct {
+	CallExpect
+	Short bool
+}
+
+// CallExpect matches calls by name, argument subset, target and count. A nil
+// Count means "at least once".
+type CallExpect struct {
+	Call   string            `json:"call"`
+	Args   []json.RawMessage `json:"args,omitempty"`
+	Target string            `json:"target,omitempty"`
+	Count  *int              `json:"count,omitempty"`
+}
+
+// AnswerExpect checks the run's answer; exactly one matcher is set.
+type AnswerExpect struct {
+	Equals   *string         `json:"equals,omitempty"`
+	Contains *string         `json:"contains,omitempty"`
+	Matches  *string         `json:"matches,omitempty"`
+	JSON     json.RawMessage `json:"json,omitempty"`
+}
+
+// Error is a problem in a scenario, at a field path such as
+// "functions.createInvoice.sequence[1]".
+type Error struct {
+	Path string
+	Msg  string
+}
+
+func (e *Error) Error() string {
+	if e.Path == "" {
+		return e.Msg
+	}
+	return fmt.Sprintf("%s: %s", e.Path, e.Msg)
+}
