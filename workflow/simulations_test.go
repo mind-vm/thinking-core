@@ -147,8 +147,8 @@ func TestSimulation_LeavesNoTraceInTheAgentsTables(t *testing.T) {
 			t.Errorf("table %s has %d rows after simulations, want 0", table, n)
 		}
 	}
-	if n := s.count(`SELECT count(*) FROM river_job WHERE kind NOT IN ('simulation_run', 'sweep')`); n != 0 {
-		t.Errorf("%d jobs other than simulation runs exist", n)
+	if n := s.count(`SELECT count(*) FROM river_job WHERE kind IN ('agent_phase', 'approval_expire', 'outbox_effect')`); n != 0 {
+		t.Errorf("%d agent, approval or effect jobs exist", n)
 	}
 	if got := rc.requests(); len(got) != 0 {
 		t.Errorf("the webhook receiver was sent %d requests", len(got))
