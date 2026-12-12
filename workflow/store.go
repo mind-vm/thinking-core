@@ -98,7 +98,12 @@ func addEvent(ctx context.Context, q pgstore.Querier, tenantID, agentID string, 
 	}
 	var eventID int64
 	if err := q.QueryRow(ctx,
-		`INSERT INTO events (tenant_id, agent_id, seq, type, payload) VALUES ($1, $2, $3, $4, $5::json) RETURNING id`,
+		// The run is read from the agent row in the same statement, so an
+		// event is never stamped with a run it was not written in. A caller
+		// that starts a run must have written agents.run_id before its first
+		// event (see commitPhaseTx).
+		`INSERT INTO events (tenant_id, agent_id, seq, type, payload, run_id)
+		 SELECT $1, $2, $3, $4, $5::json, (SELECT nullif(run_id, '') FROM agents WHERE id = $2) RETURNING id`,
 		tenantID, agentID, seq, typ, string(b)).Scan(&eventID); err != nil {
 		return fmt.Errorf("workflow: add event: %w", err)
 	}

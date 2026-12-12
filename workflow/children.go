@@ -201,6 +201,9 @@ func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID
 // the parent, and a parent that still looked waiting would be woken a second
 // time, with a value that no longer matches the wait.
 func (e *Engine) killSiblings(ctx context.Context, tx pgx.Tx, ids []string) error {
+	// The end these kills write on the parent's feed says the engine did it
+	// (a race lost, a timeout), so a diagram does not show it as a failure.
+	ctx = context.WithValue(ctx, endCause{}, "cancelled")
 	ids = append([]string(nil), ids...)
 	sort.Strings(ids)
 	for _, id := range ids {
@@ -361,6 +364,9 @@ func (e *Engine) wakeParent(ctx context.Context, tx pgx.Tx, childID string) erro
 		return nil
 	}
 	fin := map[string]any{"child_id": childID, "name": name, "status": status}
+	if c, ok := ctx.Value(endCause{}).(string); ok {
+		fin["cause"] = c
+	}
 	if pseq != nil && pidx != nil {
 		// Where in the parent's script the child was started, so a diagram can
 		// put the child's end on the spawn node.
@@ -598,3 +604,7 @@ func (e *Engine) bulkKill(ctx context.Context, tx pgx.Tx, ids []string, hard boo
 	}
 	return n, nil
 }
+
+// endCause carries, through the kill paths, why a child was ended when it was
+// not a person: the parent's feed then says "cancelled" next to "killed".
+type endCause struct{}

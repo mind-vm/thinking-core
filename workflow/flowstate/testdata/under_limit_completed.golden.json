@@ -1,0 +1,79 @@
+{
+  "code_hash": "",
+  "nodes": {
+    "/agent:klassifizieren": {
+      "status": "done"
+    },
+    "prüfung/approval:finance": {
+      "status": "skipped"
+    },
+    "prüfung/branch:über Limit": {
+      "status": "done"
+    },
+    "prüfung/end:1": {
+      "status": "skipped"
+    },
+    "prüfung/stage:prüfung": {
+      "status": "done"
+    },
+    "rechnung/agent:anschreiben": {
+      "status": "done"
+    },
+    "rechnung/code:createInvoice": {
+      "status": "done"
+    },
+    "rechnung/fork:1": {
+      "status": "done"
+    },
+    "rechnung/join:1": {
+      "status": "done"
+    },
+    "rechnung/stage:rechnung": {
+      "status": "done"
+    },
+    "versand/effect:notify": {
+      "status": "done"
+    },
+    "versand/stage:versand": {
+      "status": "done"
+    },
+    "zahlung/branch:bezahlt": {
+      "status": "done"
+    },
+    "zahlung/code:zahlungsstatus": {
+      "status": "done"
+    },
+    "zahlung/effect:notify": {
+      "status": "queued"
+    },
+    "zahlung/end:1": {
+      "status": "skipped"
+    },
+    "zahlung/end:2": {
+      "status": "done"
+    },
+    "zahlung/stage:zahlung": {
+      "status": "done"
+    },
+    "zahlung/wait:1": {
+      "status": "done"
+    }
+  },
+  "edges": {
+    "/agent:klassifizieren#out-\u003eprüfung/stage:prüfung": "done",
+    "prüfung/branch:über Limit#else-\u003erechnung/stage:rechnung": "done",
+    "prüfung/stage:prüfung#out-\u003eprüfung/branch:über Limit": "done",
+    "rechnung/agent:anschreiben#out-\u003erechnung/join:1": "done",
+    "rechnung/code:createInvoice#out-\u003erechnung/fork:1": "done",
+    "rechnung/fork:1#out-\u003erechnung/agent:anschreiben": "done",
+    "rechnung/join:1#out-\u003eversand/stage:versand": "done",
+    "rechnung/stage:rechnung#out-\u003erechnung/code:createInvoice": "done",
+    "versand/effect:notify#out-\u003ezahlung/stage:zahlung": "done",
+    "versand/stage:versand#out-\u003eversand/effect:notify": "done",
+    "zahlung/branch:bezahlt#else-\u003ezahlung/effect:notify": "done",
+    "zahlung/code:zahlungsstatus#out-\u003ezahlung/branch:bezahlt": "done",
+    "zahlung/effect:notify#out-\u003ezahlung/end:2": "done",
+    "zahlung/stage:zahlung#out-\u003ezahlung/wait:1": "done",
+    "zahlung/wait:1#out-\u003ezahlung/code:zahlungsstatus": "done"
+  }
+}

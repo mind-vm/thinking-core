@@ -70,6 +70,10 @@ const diagramCacheMax = 256
 type renderedDiagram struct {
 	flowjson []byte // the envelope with an empty Meta
 	mermaid  string
+	// graph is for the engine's own readers that only look at it (the state
+	// of an instance, which locates calls in it). Nothing that leaves the
+	// engine carries it.
+	graph *diagram.Graph
 }
 
 type diagramCache struct {
@@ -98,6 +102,11 @@ func (e *Engine) diagramOf(ctx context.Context, tenantID, id string, version int
 	if err != nil {
 		return renderedDiagram{}, diagram.Meta{}, err
 	}
+	return e.renderDiagram(ctx, tenantID, d)
+}
+
+// renderDiagram renders the diagram of a definition that is already loaded.
+func (e *Engine) renderDiagram(ctx context.Context, tenantID string, d Definition) (renderedDiagram, diagram.Meta, error) {
 	if d.Kind != KindWorkflow {
 		return renderedDiagram{}, diagram.Meta{}, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
@@ -136,7 +145,7 @@ func (e *Engine) diagramOf(ctx context.Context, tenantID, id string, version int
 	if err != nil {
 		return renderedDiagram{}, diagram.Meta{}, err
 	}
-	r := renderedDiagram{flowjson: raw, mermaid: g.Mermaid()}
+	r := renderedDiagram{flowjson: raw, mermaid: g.Mermaid(), graph: g}
 	e.diagrams.put(key.String(), r)
 	return r, meta, nil
 }

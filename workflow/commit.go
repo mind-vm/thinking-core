@@ -118,6 +118,14 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	case epoch != s.Agent.Epoch || version != s.Agent.Version:
 		return errFenced
 	}
+	// The run this phase belongs to is on the agent row before the first event
+	// of the phase is written: effect_queued and agent_started come before the
+	// steps, and an event is stamped with the row's run (addEvent).
+	if rid := specRun(s); rid != "" && rid != s.Agent.RunID {
+		if _, err := tx.Exec(ctx, `UPDATE agents SET run_id = $2 WHERE id = $1`, s.Agent.ID, rid); err != nil {
+			return fmt.Errorf("workflow: set run: %w", err)
+		}
+	}
 	v := s.Verdict
 	// Before the check below, which is what turns the end of this run into
 	// the start of the next: the continuation is a waiting message like any
@@ -238,10 +246,7 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		susp = jsonText(e.redactedSuspension(v.Suspension))
 		resm = jsonText(s.PendingResume)
 	}
-	runID := s.RunID
-	if runID == "" {
-		runID = s.Agent.RunID
-	}
+	runID := specRun(s)
 	if _, err := tx.Exec(ctx,
 		`UPDATE agents SET status = $2, version = version + 1, run_id = $3, waiting_reason = $4, wake_at = $5,
 		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, trace_id = $9, updated_at = now(),
@@ -460,4 +465,13 @@ func (e *Engine) writeCalls(ctx context.Context, tx pgx.Tx, s commitSpec, runID 
 		}
 	}
 	return nil
+}
+
+// specRun is the run a phase commits into: the one it started, else the
+// agent's.
+func specRun(s commitSpec) string {
+	if s.RunID != "" {
+		return s.RunID
+	}
+	return s.Agent.RunID
 }
