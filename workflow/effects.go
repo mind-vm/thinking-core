@@ -25,6 +25,10 @@ import (
 // The gate applies unchanged: Validate, then the policy by Class and Targets,
 // then a person if the policy asks, then the staging. An approved effect is
 // queued, not yet delivered, so a yes covers the call and not the delivery.
+//
+// The call's arguments are stored unredacted in the outbox, because Deliver
+// needs them as they were: a pack must not take secrets as effect arguments.
+// Secrets belong in Deliver's closure, where the model never sees them.
 type Effect struct {
 	// Class is External or Irreversible. Anything else reaches nobody that
 	// needs an outbox, and a Write that can be taken back should be a plain
