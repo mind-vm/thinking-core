@@ -90,6 +90,9 @@ type Sandbox struct {
 	suspension  *Suspension
 	fatal       error
 	replay      CallObserver // set by SetReplayCache; consulted before gate.Observer
+	// simulating is sticky: once a gate with a Simulation was installed, no
+	// later SetGate may take it away (see SetGate).
+	simulating bool
 	// stringify is the runtime's own JSON.stringify, taken before any
 	// script runs: a script that reassigns JSON must not change how its
 	// state is saved.

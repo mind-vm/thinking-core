@@ -326,6 +326,19 @@ type FuncSpec struct {
 	// goja error value (rt.NewGoError) where that reads better; the gate
 	// lets it through.
 	Handler func(c Call) (any, error)
+
+	// Simulate answers the call in a simulated run, instead of Handler. It
+	// must be self-contained: it may read and write the SimState and nothing
+	// else, because a simulation exists to touch nothing real. Returning
+	// ErrNoSimulation means "no answer for these arguments".
+	Simulate func(c Call, st *SimState) (any, error)
+
+	// NoSimulation says why the pack offers no default simulation: what the
+	// function returns is the world's own data (a page, a command's output),
+	// which no pack can make up, so a scenario has to answer it. Every
+	// non-Compute function states exactly one of Simulate and NoSimulation;
+	// SimulationGaps checks it.
+	NoSimulation string
 }
 
 // GrantKey identifies one approval.
@@ -439,13 +452,37 @@ type GateConfig struct {
 	// MaxResultBytes caps what one call may return; zero is no cap. A
 	// FuncSpec's own MaxResultBytes wins over it.
 	MaxResultBytes int
+
+	// Simulation, when set, makes this a simulated gate: Validate, the policy,
+	// approvals and the replay cache run as in a real run, and only the
+	// handler stage is answered by something else (see Simulation). Nil is a
+	// real run.
+	Simulation *Simulation
 }
 
 // SetGate installs the gate's wiring. Call it before the first script runs.
+//
+// With a Simulation it also cuts every handler a simulation may not run off
+// at the root (see isolate), so a bug in the gate's answer order cannot turn
+// into a real side effect: the handler itself is gone. The cut-off cannot be
+// undone; a SetGate without a Simulation on such a sandbox panics, because a
+// host that swapped the gate back would silently run its next script for real.
 func (s *Sandbox) SetGate(cfg GateConfig) {
+	if cfg.Simulation != nil && cfg.Simulation.State == nil {
+		panic("sandbox: SetGate: Simulation.State is required")
+	}
+	if cfg.Simulation == nil && s.simulating {
+		panic("sandbox: SetGate: this sandbox is simulating; its gate cannot be replaced by a real one")
+	}
 	s.gate = cfg
 	if s.gate.Grants == nil {
 		s.gate.Grants = s.localGrants
+	}
+	if cfg.Simulation != nil {
+		s.simulating = true
+		for _, sp := range s.specs {
+			s.isolate(sp)
+		}
 	}
 }
 
@@ -482,6 +519,11 @@ func (s *Sandbox) Func(spec FuncSpec) {
 		panic(fmt.Sprintf("sandbox: Func %q is already registered", spec.Name))
 	}
 	sp := &spec
+	// A function bound after the cut-off (a skill installed mid-run) must not
+	// be the way back to the host.
+	if s.simulating {
+		s.isolate(sp)
+	}
 	s.specs = append(s.specs, sp)
 	s.specByName[spec.Name] = sp
 
@@ -556,6 +598,9 @@ type callOutcome struct {
 	bytes   int
 	args    string
 	result  string
+	// simulated is who answered a call in a simulated run: scenario, pack,
+	// real or missing; empty when the call never reached the handler stage.
+	simulated string
 }
 
 func (s *Sandbox) throw(msg string) {
@@ -635,7 +680,7 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	}
 	if !hit {
 		var herr error
-		result, herr = s.runHandler(spec, c, out)
+		result, herr = s.answer(spec, c, out)
 		// The handler may have halted the script itself (Authorize inside it
 		// asked, and the answer is to wait). Nothing it returned counts.
 		var se *SuspendError
@@ -694,7 +739,14 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 // value, *goja.Exception or an interrupt is the script's own business — a
 // throw, a timeout — and passes through. Anything else is a bug in a pack,
 // which must not unwind through the host's goroutine.
-func (s *Sandbox) runHandler(spec *FuncSpec, c Call, out *callOutcome) (result any, err error) {
+func (s *Sandbox) runHandler(spec *FuncSpec, c Call, out *callOutcome) (any, error) {
+	return s.guarded(spec, out, func() (any, error) { return spec.Handler(c) })
+}
+
+// guarded is runHandler's recovery for any function the gate calls on a
+// pack's behalf, so a panicking Simulate is as contained as a panicking
+// handler.
+func (s *Sandbox) guarded(spec *FuncSpec, out *callOutcome, f func() (any, error)) (result any, err error) {
 	defer func() {
 		r := recover()
 		if r == nil {
@@ -712,7 +764,7 @@ func (s *Sandbox) runHandler(spec *FuncSpec, c Call, out *callOutcome) (result a
 		s.Emit(Event{Kind: EventError, Summary: spec.Name + ": internal error", Detail: fmt.Sprint(r)})
 		s.throw(out.err)
 	}()
-	return spec.Handler(c)
+	return f()
 }
 
 // decide runs the policy and, for an Approve, the grant check and the
@@ -893,23 +945,29 @@ func (s *Sandbox) emitCall(spec *FuncSpec, c Call, out *callOutcome, start time.
 	if s.onEvent == nil {
 		return
 	}
+	payload := map[string]any{
+		"name":    spec.Name,
+		"class":   spec.Class.String(),
+		"index":   c.Index,
+		"seq":     c.Session.Seq,
+		"targets": c.Targets,
+		"verdict": out.verdict,
+		"ms":      time.Since(start).Milliseconds(),
+		"bytes":   out.bytes,
+		"error":   out.err,
+		"cached":  out.cached,
+	}
+	// Only a simulated gate adds a key, so a consumer written against
+	// production events never meets one it did not know.
+	if s.gate.Simulation != nil {
+		payload["simulated"] = out.simulated
+	}
 	s.Emit(Event{
 		Kind:    EventCall,
 		Summary: spec.Name,
 		Detail:  out.args,
 		Result:  out.result,
-		Payload: map[string]any{
-			"name":    spec.Name,
-			"class":   spec.Class.String(),
-			"index":   c.Index,
-			"seq":     c.Session.Seq,
-			"targets": c.Targets,
-			"verdict": out.verdict,
-			"ms":      time.Since(start).Milliseconds(),
-			"bytes":   out.bytes,
-			"error":   out.err,
-			"cached":  out.cached,
-		},
+		Payload: payload,
 	})
 }
 

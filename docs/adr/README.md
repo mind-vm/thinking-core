@@ -141,6 +141,7 @@ it bears on.
 | [0022](0022-one-gate-for-host-calls.md) | One gate for every host call — classes, a three-valued policy, structured grants | Exploring | Medium |
 | [0023](0023-suspend-as-the-one-way-to-wait.md) | Suspend is the one mechanism for waiting | Exploring | Medium |
 | [0024](0024-outbox-for-effects.md) | Outbox for effects: delivered iff the phase committed | Exploring | Medium |
+| [0025](0025-simulation-is-a-gate-seam-that-fails-closed.md) | Simulation is a gate seam, and it fails closed | Exploring | Medium |
 
 ## Lineage
 

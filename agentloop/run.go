@@ -2,9 +2,11 @@ package agentloop
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -180,6 +182,12 @@ type Config struct {
 
 	// Now is a clock seam for tests. Nil uses time.Now.
 	Now func() time.Time
+
+	// Entropy is where a script's seed (Math.random) is drawn from, when the
+	// script is stored. Nil uses crypto/rand. A simulation passes a seeded
+	// reader so that N runs of one scenario see the same dice; it is a seam
+	// rather than a fixed seed because production must keep drawing fresh ones.
+	Entropy io.Reader
 
 	// TracerProvider produces spans for each Run — one root span per
 	// call plus child spans for sandbox build, each turn, its LLM call,
@@ -368,6 +376,9 @@ func New(cfg Config) Loop {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Entropy == nil {
+		cfg.Entropy = rand.Reader
 	}
 	if cfg.MaxIterations <= 0 {
 		cfg.MaxIterations = MaxIterations

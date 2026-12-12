@@ -1,7 +1,10 @@
 package agentloop_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -113,5 +116,48 @@ func TestStep_GateCallCarriesTheScriptStepSeq(t *testing.T) {
 	want := r.steps.All("s1")[1].Seq
 	if want == 0 || len(spy.seqs) != 1 || spy.seqs[0] != want {
 		t.Fatalf("policy saw seqs %v, want [%d]", spy.seqs, want)
+	}
+}
+
+// seedOf returns the seed of the one script step a run stored. Only the seed:
+// clock_ms in the same args is the wall clock and differs between runs.
+func seedOf(t *testing.T, entropy io.Reader) uint64 {
+	t.Helper()
+	r := newStepRig(jsReply("log(Math.random())"))
+	r.cfg.Entropy = entropy
+	if _, err := r.step(t, agentloop.StepRequest{Message: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	all := r.steps.All("s1")
+	for _, st := range all {
+		if st.StepType == "execute_js" {
+			var a struct {
+				Seed uint64 `json:"seed"`
+			}
+			if err := json.Unmarshal(st.ToolArgs, &a); err != nil {
+				t.Fatal(err)
+			}
+			return a.Seed
+		}
+	}
+	t.Fatal("no script step")
+	return 0
+}
+
+// A simulation passes a seeded reader so that N runs of one scenario draw
+// the same Math.random sequence; without it the runs could not be compared.
+func TestStep_EntropyReaderMakesTheSeedRepeatable(t *testing.T) {
+	fixed := func() io.Reader { return bytes.NewReader([]byte{1, 2, 3, 4, 5, 6, 7, 8}) }
+	a, b := seedOf(t, fixed()), seedOf(t, fixed())
+	if a != b {
+		t.Errorf("same entropy, different seeds: %d vs %d", a, b)
+	}
+	other := seedOf(t, bytes.NewReader([]byte{8, 7, 6, 5, 4, 3, 2, 1}))
+	if other == a {
+		t.Error("different entropy gave the same seed")
+	}
+	// Nil keeps drawing from crypto/rand, so production seeds still differ.
+	if seedOf(t, nil) == seedOf(t, nil) {
+		t.Error("two crypto/rand seeds were equal")
 	}
 }
