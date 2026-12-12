@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,18 +126,34 @@ type stack struct {
 	counts   string
 	llm      *fakellm.Server
 	token    string
+	pool     *pgxpool.Pool
+	procs    []*proc
+}
+
+// testDBURL is the URL of the test's own database. ConnConfig.ConnString is
+// the string the pool was opened with, which is the admin database: a
+// subprocess given that would share one database with every other test and
+// pick up their agents.
+func testDBURL(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	u, err := url.Parse(pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + pool.Config().ConnConfig.Database
+	return u.String()
 }
 
 func newStack(t *testing.T, packs string, replies ...string) *stack {
 	t.Helper()
 	pool := pgtest.New(t)
-	st := &stack{t: t, llm: fakellm.New(t, replies...), counts: t.TempDir()}
+	st := &stack{t: t, pool: pool, llm: fakellm.New(t, replies...), counts: t.TempDir()}
 	bins := t.TempDir()
 	st.realBin, st.countBin = filepath.Join(bins, "workflow"), filepath.Join(bins, "workflow-counting")
 	goBuild(t, st.realBin, ".")
 	goBuild(t, st.countBin, "./internal/e2ebin")
 	st.env = []string{
-		"WORKFLOW_DATABASE_URL=" + pool.Config().ConnConfig.ConnString(),
+		"WORKFLOW_DATABASE_URL=" + testDBURL(t, pool),
 		"OPENAI_API_KEY=k", "OPENAI_BASE_URL=" + st.llm.URL, "OPENAI_CHAT_MODEL=m", "OPENAI_MAX_RETRIES=0",
 		"E2E_COUNT_DIR=" + st.counts,
 	}
@@ -163,7 +181,47 @@ func newStack(t *testing.T, packs string, replies ...string) *stack {
 	if out := st.run("definition", "put", "--tenant", tenantID, "--file", defFile); !strings.Contains(out, "version 1") {
 		t.Fatalf("definition put: %q", out)
 	}
+	t.Cleanup(st.dumpOnFailure)
 	return st
+}
+
+// dumpOnFailure logs what a failed run left behind: River's view of the
+// jobs, the committed steps, and what the model was asked.
+func (st *stack) dumpOnFailure() {
+	t := st.t
+	if !t.Failed() {
+		return
+	}
+	ctx := context.Background()
+	if rows, err := st.pool.Query(ctx, `SELECT id, kind, state::text, attempt, attempted_at, scheduled_at, coalesce(errors::text,'') FROM river_job ORDER BY id`); err == nil {
+		for rows.Next() {
+			var id int64
+			var kind, state, errs string
+			var attempt int
+			var at, sched *time.Time
+			_ = rows.Scan(&id, &kind, &state, &attempt, &at, &sched, &errs)
+			t.Logf("job %d %s %s attempt=%d attempted_at=%v scheduled_at=%v errors=%s", id, kind, state, attempt, at, sched, errs)
+		}
+		rows.Close()
+	}
+	if rows, err := st.pool.Query(ctx, `SELECT seq, step_type, left(content, 60), created_at FROM steps ORDER BY seq`); err == nil {
+		for rows.Next() {
+			var seq int64
+			var typ, content string
+			var at time.Time
+			_ = rows.Scan(&seq, &typ, &content, &at)
+			t.Logf("step %d %s %q %v", seq, typ, content, at)
+		}
+		rows.Close()
+	}
+	for i, b := range st.llm.Requests() {
+		t.Logf("llm request %d: %d bytes", i+1, len(b))
+	}
+	for i, p := range st.procs {
+		p.mu.Lock()
+		t.Logf("process %d output:\n%s", i+1, strings.Join(p.lines, "\n"))
+		p.mu.Unlock()
+	}
 }
 
 func (st *stack) run(args ...string) string {
@@ -189,6 +247,7 @@ func (st *stack) server() string {
 func (st *stack) worker(extraEnv []string, flags ...string) *proc {
 	p := start(st.t, append(append([]string{}, st.env...), extraEnv...), st.countBin,
 		append([]string{"serve", "--role=worker", "--migrate=false"}, flags...)...)
+	st.procs = append(st.procs, p)
 	p.waitLine("workers started")
 	return p
 }
@@ -363,7 +422,7 @@ func TestCrashMidPhaseE2E(t *testing.T) {
 	// The second process lets the gate through. The agent must finish on its
 	// own, once River's rescuer (every 30s, on the leader) frees the job.
 	st.worker([]string{"E2E_GATE_OPEN=1"}, flags...)
-	st.waitStatus(base, id, "completed", 3*time.Minute)
+	st.waitStatus(base, id, "completed", 100*time.Second)
 
 	if w := count(t, st.counts, "countWrite"); w != 1 {
 		t.Errorf("the write ran %d times across both processes, want exactly once (the replay cache)", w)
