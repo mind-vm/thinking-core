@@ -1,0 +1,9 @@
+name: ask-unanswered
+agent: invoicing
+input: "Frag nach"
+llm:
+  - script: |
+      const who = ask({type: "text", message: "Which customer?"}); answer(who)
+expect:
+  status: waiting
+  waiting_for: { kind: ask }

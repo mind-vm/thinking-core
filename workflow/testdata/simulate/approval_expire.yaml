@@ -1,0 +1,11 @@
+name: approval-expire
+agent: invoicing
+input: "Rechnung anlegen"
+llm:
+  - script: |
+      try { createInvoice("K-7", 100); answer("created") } catch (e) { answer(e.message) }
+answers:
+  approvals: { createInvoice: expire }
+expect:
+  status: completed
+  answer: { contains: "approval expired" }

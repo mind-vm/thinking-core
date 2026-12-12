@@ -1,0 +1,9 @@
+name: ai-is-a-gap
+agent: thinker
+input: "Summarise"
+llm:
+  - script: |
+      let s; try { s = ai("summarise this") } catch (e) { s = "no ai" } answer(s)
+expect:
+  status: completed
+  answer: { equals: "no ai" }

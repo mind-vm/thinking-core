@@ -1,0 +1,13 @@
+name: simstate-roundtrip
+agent: invoicing
+input: "Rechnung anlegen und nachlesen"
+llm:
+  - script: |
+      const r = createInvoice("K-7", 100);
+      const back = getInvoice(r.id);
+      answer(back.customer + ":" + back.amount)
+answers:
+  approvals: { createInvoice: approve }
+expect:
+  status: completed
+  answer: { equals: "K-7:100" }

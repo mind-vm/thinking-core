@@ -189,23 +189,50 @@ func effectCapability(name string, ef Effect, st *effectStage) agentloop.Capabil
 					Targets:  ef.Targets,
 					Validate: ef.Validate,
 					Handler: func(c sandbox.Call) (any, error) {
-						// Seq zero is "no identity": without it there is no key,
-						// and an intent nobody can recognise twice is the very
-						// duplicate this exists to prevent.
-						if c.Session.Seq <= 0 {
-							return nil, fmt.Errorf("%s: cannot be queued from a step that was not saved; try again", name)
-						}
-						args, err := json.Marshal(c.Args)
+						args, err := effectIntent(name, c)
 						if err != nil {
-							return nil, fmt.Errorf("%s: arguments cannot be sent as JSON: %w", name, err)
+							return nil, err
 						}
 						st.add(stagedEffect{Seq: c.Session.Seq, Index: c.Index, Name: name, Args: args})
-						return map[string]any{"id": effectKey(c.Session.ID, c.Session.Seq, c.Index), "status": "queued"}, nil
+						return effectReceipt(c), nil
+					},
+					// A simulation hands back the receipt the handler would
+					// and stages nothing, so the script sees exactly the
+					// shape it will see in production and no intent can
+					// reach an outbox. It runs the same identity and
+					// serialisation checks, or a simulated effect would pass
+					// for arguments the real one refuses.
+					Simulate: func(c sandbox.Call, _ *sandbox.SimState) (any, error) {
+						if _, err := effectIntent(name, c); err != nil {
+							return nil, err
+						}
+						return effectReceipt(c), nil
 					},
 				}},
 			}}, nil
 		},
 	}
+}
+
+// effectIntent is what an effect call would store: its arguments as JSON. It
+// refuses a call with no identity.
+func effectIntent(name string, c sandbox.Call) (json.RawMessage, error) {
+	// Seq zero is "no identity": without it there is no key, and an intent
+	// nobody can recognise twice is the very duplicate this exists to prevent.
+	if c.Session.Seq <= 0 {
+		return nil, fmt.Errorf("%s: cannot be queued from a step that was not saved; try again", name)
+	}
+	args, err := json.Marshal(c.Args)
+	if err != nil {
+		return nil, fmt.Errorf("%s: arguments cannot be sent as JSON: %w", name, err)
+	}
+	return args, nil
+}
+
+// effectReceipt is what the script gets back, in production and in a
+// simulation alike.
+func effectReceipt(c sandbox.Call) map[string]any {
+	return map[string]any{"id": effectKey(c.Session.ID, c.Session.Seq, c.Index), "status": "queued"}
 }
 
 // warnBuilder wraps a SandboxBuilder to say once per function when an

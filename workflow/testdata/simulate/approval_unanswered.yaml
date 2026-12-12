@@ -1,0 +1,10 @@
+name: approval-unanswered
+agent: invoicing
+input: "Rechnung anlegen"
+llm:
+  - script: |
+      createInvoice("K-7", 100); answer("done")
+expect:
+  status: waiting
+  waiting_for: { kind: approval, call: createInvoice }
+  approvals: [ createInvoice ]
