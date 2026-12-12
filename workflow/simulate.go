@@ -360,13 +360,13 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 					req.Message, followups = followups[0], followups[1:]
 					continue
 				}
-				// What an agent() caller would be handed: the core accepts an
-				// answer that stays wrong after its corrections, with a
-				// warning, and delivery is where it becomes a failure. The
-				// scenario author has to see that, not a green run.
+				// The engine completes an agent whose answer stays wrong after
+				// its corrections (the core accepts it with a warning), so the
+				// simulation must too, or it would report an outcome production
+				// never reaches. The warning keeps it visible; turning it into
+				// a failure is delivery's rule, for the caller of agent().
 				if _, err := ParseOutput(def, answer); err != nil {
-					res.Status, res.Failure = scenario.StatusFailed, "the answer does not match the output schema, so a caller would receive a failure: "+err.Error()
-					return
+					res.Warnings = append(res.Warnings, "the answer does not match the output schema: "+err.Error())
 				}
 				res.Status = scenario.StatusCompleted
 				return

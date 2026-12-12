@@ -73,7 +73,8 @@ func TestCheckOutputSchema_RefusesWhatItCannotEnforce(t *testing.T) {
 		{"pattern", `{"type":"object","properties":{"a":{"type":"string","pattern":"^x"}}}`, `keyword "pattern" at $.a is not supported`},
 		{"additionalProperties", `{"type":"object","additionalProperties":false}`, `keyword "additionalProperties" at $ is not supported`},
 		{"in items", `{"type":"object","properties":{"a":{"type":"array","items":{"oneOf":[]}}}}`, `keyword "oneOf" at $.a[] is not supported`},
-		{"description", `{"type":"object","description":"x"}`, `keyword "description"`},
+		{"annotations", `{"type":"object","title":"T","description":"x","properties":{"a":{"type":"string","description":"d","title":"t"}}}`, ""},
+		{"examples is still refused", `{"type":"object","properties":{"a":{"type":"string","examples":[1]}}}`, `keyword "examples"`},
 		{"root not object", `{"type":"array"}`, `the root must have "type": "object"`},
 		{"root no type", `{"properties":{}}`, `the root must have "type": "object"`},
 		{"bad type", `{"type":"object","properties":{"a":{"type":"text"}}}`, "type at $.a must be one of"},
@@ -219,6 +220,24 @@ func TestSchemaPromptIsGolden(t *testing.T) {
 	}
 }
 
+// The simulator must end where the engine ends: the same definition and the
+// same three wrong answers complete in both.
+func TestSchemaExhausted_EngineAndSimulationAgree(t *testing.T) {
+	sim := schemaSim(t, "schema_exhausted.yaml")
+	bad := fakellm.Script(`answer({total: "12"})`)
+	r := newRig(t, nil, bad, bad, bad)
+	d, err := r.eng.PutDefinition(t.Context(), r.tenant.ID, draftOf(t, loadSim(t, "schema_exhausted.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	ag := r.start(d.ID, "hello")
+	got := r.waitStatus(ag.ID, StatusCompleted, wait)
+	if string(got.Status) != sim.Status {
+		t.Fatalf("engine ended %s, simulation %s", got.Status, sim.Status)
+	}
+}
+
 // Past two corrections the core accepts the answer with a warning; the run
 // still ends, and ParseOutput is what refuses it at delivery.
 func TestSchemaCorrectionLimit(t *testing.T) {
@@ -256,13 +275,13 @@ func TestSimulateSchema_Corrected(t *testing.T) {
 
 func TestSimulateSchema_Exhausted(t *testing.T) {
 	res := schemaSim(t, "schema_exhausted.yaml")
-	if res.Status != scenario.StatusFailed || res.Expect == nil || !res.Expect.Passed {
+	if res.Status != scenario.StatusCompleted || res.Expect == nil || !res.Expect.Passed {
 		t.Fatalf("status %s failure %q expect %+v", res.Status, res.Failure, res.Expect)
 	}
 	if res.Model.Calls != 3 {
 		t.Fatalf("model calls = %d, want 3: the answer and two corrections", res.Model.Calls)
 	}
-	if !strings.Contains(res.Failure, "$.total") {
-		t.Fatalf("failure %q does not say what is wrong", res.Failure)
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "$.total") {
+		t.Fatalf("warnings = %q: the author must see what is wrong", res.Warnings)
 	}
 }

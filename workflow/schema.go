@@ -24,6 +24,11 @@ import (
 // run.
 var schemaKeywords = []string{"enum", "items", "maximum", "minimum", "properties", "required", "type"}
 
+// schemaAnnotations are accepted at any level and ignored: they describe the
+// schema to a reader and cannot change which values are valid, so accepting
+// them silently drops no constraint.
+var schemaAnnotations = []string{"description", "title"}
+
 var schemaTypes = []string{"array", "boolean", "integer", "null", "number", "object", "string"}
 
 // SchemaError is the first thing a value got wrong, and where.
@@ -72,7 +77,7 @@ func checkSchemaNode(n map[string]any, path string) error {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if !contains(schemaKeywords, k) {
+		if !contains(schemaKeywords, k) && !contains(schemaAnnotations, k) {
 			return fmt.Errorf("output_schema: keyword %q at %s is not supported (supported: %s)", k, path, strings.Join(schemaKeywords, ", "))
 		}
 	}

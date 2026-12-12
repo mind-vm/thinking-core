@@ -1,5 +1,6 @@
 # Every answer breaks the schema. After two corrections the model is not asked
-# again and the run fails, which is what an agent() caller would see.
+# again and the run completes, as in the engine, with a warning in the report;
+# a caller of agent() would receive a failure at delivery.
 name: schema-exhausted
 definition:
   id: orders
@@ -19,4 +20,4 @@ llm:
       answer({ total: "14" })
 input: "Summarise the order"
 expect:
-  status: failed
+  status: completed
