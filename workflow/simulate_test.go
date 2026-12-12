@@ -681,3 +681,23 @@ func TestSimulate_RefusesWhatCannotRun(t *testing.T) {
 		t.Errorf("err = %v, want a policy error", err)
 	}
 }
+
+// A pack name nobody provides is refused up front: the engine would ignore it
+// and the typo would show up only as gaps.
+func TestSimulate_UnknownPackIsRefused(t *testing.T) {
+	sc, err := scenario.Parse([]byte("name: typo\nagent: m\ninput: go\nllm:\n  - text: hi\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, _ := fakellm.CountingPack("known", sandbox.Read)
+	o := Options{Capabilities: map[string]agentloop.Capability{"known": cp}}
+	for _, packs := range [][]string{{"fecth"}, {"known", "fetch", "fecth"}} {
+		_, err = Simulate(context.Background(), o, SimulationInput{Scenario: sc, Definition: Definition{ID: "m", Model: "m", Packs: packs}})
+		if !errors.Is(err, ErrUnknownPack) || !strings.Contains(err.Error(), `"fecth"`) || !strings.Contains(err.Error(), "known") {
+			t.Errorf("packs %v: err = %v", packs, err)
+		}
+	}
+	if _, err = Simulate(context.Background(), o, SimulationInput{Scenario: sc, Definition: Definition{ID: "m", Model: "m", Packs: []string{"known", "fetch"}}}); err != nil {
+		t.Errorf("known packs refused: %v", err)
+	}
+}

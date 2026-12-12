@@ -66,6 +66,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	if err := validateEffects(o.Effects, o.Capabilities); err != nil {
 		return nil, err
 	}
+	if err := checkPacks(o, in.Definition.Packs); err != nil {
+		return nil, err
+	}
 	op := withSimDefaults(o)
 	runs := max(in.Runs, 1)
 
@@ -80,6 +83,39 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 		ID: in.Definition.ID, Version: in.Definition.Version, Draft: len(in.Scenario.Definition) > 0,
 	}, results)
 	return redactReport(op, rep)
+}
+
+// ErrUnknownPack is Simulate's refusal of a definition that names a pack no
+// capability provides: input to fix, not a failure of the simulator.
+var ErrUnknownPack = errors.New("workflow: unknown pack")
+
+// checkPacks refuses a definition naming a pack nobody provides. The engine
+// ignores such a name, so in a simulation a typo would surface only as
+// confusing gaps; here the person writing the scenario can fix it at once.
+func checkPacks(o Options, packs []string) error {
+	known := map[string]bool{"sleep": true, "input": true}
+	for _, c := range agentloop.DefaultCapabilities(nil, "") {
+		known[c.Name] = true
+	}
+	for n := range o.Capabilities {
+		known[n] = true
+	}
+	for n := range o.Effects {
+		known[n] = true
+	}
+	for _, p := range packs {
+		if known[p] {
+			continue
+		}
+		names := make([]string, 0, len(known))
+		for n := range known {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		return fmt.Errorf("%w: definition names pack %q, which no capability provides; known packs: %s",
+			ErrUnknownPack, p, strings.Join(names, ", "))
+	}
+	return nil
 }
 
 // withSimDefaults is New's defaulting, for the options a simulation reads.

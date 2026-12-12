@@ -128,6 +128,9 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Policy: policy, Runs: *runs})
 		if err != nil {
 			fmt.Fprintf(stderr, "workflow simulate: %s: %v\n", j.file, err)
+			if errors.Is(err, workflow.ErrUnknownPack) {
+				return exitSimUsage
+			}
 			return exitSimInfra
 		}
 		reports = append(reports, rep)
