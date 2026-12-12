@@ -3,12 +3,14 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
 // tenantPolicy is tenants.policy: what an operator allows all of a tenant's
@@ -57,10 +59,11 @@ func (p tenantPolicy) approverRoles(fn, class string) []string {
 //   - External: allowed when every target's host is in the tenant's
 //     allow_hosts, else asked.
 //   - Irreversible: allowed when the definition lists the function in
-//     allow_irreversible, else asked.
+//     allow_irreversible and no target is text a third party wrote (see
+//     taintedTarget), else asked.
 //
 // An unknown class is asked: a class added to the core later fails closed.
-func (e *Engine) policyFor(ag Agent, def Definition) sandbox.Policy {
+func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pgstore.Phase) sandbox.Policy {
 	// The tenant's rules are read when an External call first needs them,
 	// not per phase: most phases make none.
 	var (
@@ -91,7 +94,10 @@ func (e *Engine) policyFor(ag Agent, def Definition) sandbox.Policy {
 			return sandbox.Approve(c.Name + " reaches a host this tenant has not allowed, so a person has to approve it first.")
 		case sandbox.Irreversible:
 			if slices.Contains(def.AllowIrreversible, c.Name) {
-				return sandbox.Allow()
+				if len(c.Targets) == 0 {
+					return sandbox.Allow()
+				}
+				return e.taintVerdict(ctx, ag, def, c, specs, phase)
 			}
 			return sandbox.Approve(c.Name + " cannot be undone, so a person has to approve it first.")
 		}
@@ -111,4 +117,56 @@ func allHostsAllowed(targets, hosts []string) bool {
 		}
 	}
 	return true
+}
+
+// taintSourceLimit bounds how much stored text one check reads. The newest
+// results are the ones an injected instruction is most likely to sit in, and
+// an unbounded read would make every send as slow as the agent's history is
+// long.
+const taintSourceLimit = 200
+
+// taintVerdict is the answer for an allowlisted Irreversible call: allowed
+// unless one of its targets appears in a stored result of an Untrusted or
+// External function and in nothing a person wrote. Allowlisting a send says
+// "this agent may send mail", not "to whoever a web page names".
+//
+// Sources are read from pack_calls on every call, never cached for the phase:
+// a script that reads a page and sends in the same run has its read committed
+// (call-cache puts are not buffered) but loaded earlier it would be missed.
+// The same stored rows give a re-run of a script the same answer, and an
+// approved call is passed by its resolution before the answer matters.
+//
+// The scope is the agent's whole history, not the current script, because
+// state carries injected text into later runs. A query error asks: an
+// unreadable history is no evidence of a clean one.
+func (e *Engine) taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, phase *pgstore.Phase) sandbox.Decision {
+	if specs == nil {
+		return sandbox.Allow()
+	}
+	names := specs.taintSources()
+	if len(names) == 0 {
+		return sandbox.Allow()
+	}
+	results, err := e.store.CallResults(ctx, ag.ID, names, taintSourceLimit)
+	var trusted []string
+	if err == nil {
+		trusted, err = e.store.HumanTexts(ctx, ag.ID)
+	}
+	if err != nil {
+		return sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
+	}
+	if phase != nil {
+		for _, st := range phase.Written() {
+			if st.SessionID == ag.ID && (st.StepType == "user" || st.StepType == "resume") {
+				trusted = append(trusted, st.Content)
+			}
+		}
+	}
+	trusted = append(trusted, def.SystemPrompt)
+	for _, r := range results {
+		if target, ok := tainted(c.Targets, collectStrings(r.Result), trusted); ok {
+			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in content read by %s, which a third party wrote, so a person has to approve it first.", c.Name, target, r.Name))
+		}
+	}
+	return sandbox.Allow()
 }

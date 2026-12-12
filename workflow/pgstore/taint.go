@@ -1,0 +1,67 @@
+package pgstore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+// CallResult is one stored call's function and what it returned.
+type CallResult struct {
+	Name   string
+	Result json.RawMessage
+}
+
+// CallResults returns the newest stored results, up to limit, of the named
+// functions in a session. Forgotten records count: Forget only says the replay
+// cache is no longer needed, while the text was read all the same. Errors and
+// Seq 0 are left out, as there is nothing a third party wrote in them.
+//
+// Sensitive calls never stored a result, so they cannot appear: their text is
+// invisible here by design.
+func (s *Store) CallResults(ctx context.Context, session string, names []string, limit int) ([]CallResult, error) {
+	if len(names) == 0 {
+		return []CallResult{}, nil
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT name, result::text FROM pack_calls
+		 WHERE session_id = $1 AND name = ANY($2) AND script_seq > 0 AND err = ''
+		 ORDER BY created_at DESC, script_seq DESC, call_index DESC LIMIT $3`,
+		session, names, limit)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: call results of %s: %w", session, err)
+	}
+	defer rows.Close()
+	out := []CallResult{}
+	for rows.Next() {
+		var r CallResult
+		var raw string
+		if err := rows.Scan(&r.Name, &raw); err != nil {
+			return nil, fmt.Errorf("pgstore: scan call result: %w", err)
+		}
+		r.Result = json.RawMessage(raw)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// HumanTexts returns what a person wrote into a session: its user messages and
+// the answers that ended a wait (ask(), an approver's reason). The taint
+// check trusts an address only if one of these has it.
+func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT content FROM steps WHERE session_id = $1 AND step_type IN ('user', 'resume')`, session)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: human texts of %s: %w", session, err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, fmt.Errorf("pgstore: scan text: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
