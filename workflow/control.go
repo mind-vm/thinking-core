@@ -367,6 +367,13 @@ type Decision struct {
 // the agent goes back to running with the answer stored for its next phase,
 // so a crash cannot decide without waking or wake without deciding.
 //
+// An approval covers the one call it was asked about, however the script is
+// re-run until it completes, and nothing a later script does: the same
+// arguments in the next script are asked again. The exception is a function
+// whose every grant-sharing sibling is External (fetch, by host), which stays
+// approved for the agent's session, since allowUrls approves hosts ahead of
+// the fetches that use them. This holds for MCP tools too.
+//
 // An agent that was paused (for budget, or by hand) is not waiting, so its
 // approval cannot be decided until Resume puts it back in its wait.
 func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Decision) error {

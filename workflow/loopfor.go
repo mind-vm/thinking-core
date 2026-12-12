@@ -79,19 +79,20 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 	if n := def.Limits.MaxResultBytes; n > 0 && n < maxBytes {
 		maxBytes = n
 	}
-	builder := &agentloop.DefaultSandboxBuilder{
-		Capabilities:        list,
-		EnabledCapabilities: &enabled,
-		Gate: func(agentloop.BuildContext) (sandbox.GateConfig, error) {
-			return sandbox.GateConfig{
-				// Nobody can be asked while a worker holds the script, so
-				// a call that needs a person suspends it instead.
-				Approvals:      sandbox.SuspendingApprovals(),
-				Grants:         grants,
-				MaxCalls:       maxCalls,
-				MaxResultBytes: maxBytes,
-			}, nil
+	builder := &phaseBuilder{
+		inner: &agentloop.DefaultSandboxBuilder{
+			Capabilities:        list,
+			EnabledCapabilities: &enabled,
 		},
+		gate: sandbox.GateConfig{
+			// Nobody can be asked while a worker holds the script, so a
+			// call that needs a person suspends it instead.
+			Approvals:      sandbox.SuspendingApprovals(),
+			MaxCalls:       maxCalls,
+			MaxResultBytes: maxBytes,
+		},
+		store: grants,
+		specs: newSpecIndex(),
 	}
 
 	return agentloop.New(agentloop.Config{
