@@ -11,21 +11,29 @@ import (
 
 // posRun simulates a workflow given as code and returns its calls. The packs
 // are the rig's: crm.lookup (answered by the scenario) and mailEffect.
-func posRun(t *testing.T, code string) []scenario.CallEntry {
-	t.Helper()
-	sc, err := scenario.Parse([]byte(`
+// scenarioOf is a workflow given as code, with crm.lookup answered.
+func scenarioOf(code string) (*scenario.Scenario, error) {
+	return scenario.Parse([]byte(`
 name: positions
 definition:
   id: pos
   kind: workflow
+  agents: [thinker]
   packs: [crm.lookup, mailEffect]
   allow_irreversible: [mailEffect]
   code: |
 ` + indent(code, "    ") + `
 input: {}
+agents:
+  thinker: { error: "the model is down" }
 functions:
   crm.lookup: { returns: { id: "K-7", email: "a@b.example" } }
 `))
+}
+
+func posRun(t *testing.T, code string) []scenario.CallEntry {
+	t.Helper()
+	sc, err := scenarioOf(code)
 	if err != nil {
 		t.Fatal(err)
 	}
