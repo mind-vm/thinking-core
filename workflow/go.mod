@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/dop251/goja v0.0.0-20260820211235-95a30dcd3fa5
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/mind-vm/thinking-core v0.10.1
+	github.com/mind-vm/thinking-core v0.11.0
 	github.com/riverqueue/river v0.51.2
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.2
 	github.com/riverqueue/river/rivertype v0.51.2

@@ -572,7 +572,7 @@ func TestPolicyDecisions(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, `UPDATE tenants SET policy = '{"allow_hosts": ["api.example.com"]}' WHERE id = $1`, r.tenant.ID); err != nil {
 		t.Fatal(err)
 	}
-	pol := r.eng.policyFor(Agent{TenantID: r.tenant.ID}, Definition{AllowIrreversible: []string{"countSend"}})
+	pol := r.eng.policyFor(Agent{TenantID: r.tenant.ID}, Definition{AllowIrreversible: []string{"countSend"}}, newSpecIndex(), nil)
 	for _, tc := range []struct {
 		name string
 		call sandbox.Call

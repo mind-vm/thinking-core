@@ -80,6 +80,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 	if n := def.Limits.MaxResultBytes; n > 0 && n < maxBytes {
 		maxBytes = n
 	}
+	specs := newSpecIndex()
 	builder := &phaseBuilder{
 		inner: &agentloop.DefaultSandboxBuilder{
 			Capabilities:        list,
@@ -93,7 +94,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 			MaxResultBytes: maxBytes,
 		},
 		store: grants,
-		specs: newSpecIndex(),
+		specs: specs,
 	}
 
 	return agentloop.New(agentloop.Config{
@@ -101,7 +102,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) agentlo
 		Sessions:       phase,
 		Steps:          phase,
 		SandboxBuilder: builder,
-		Policy:         e.policyFor(ag, def),
+		Policy:         e.policyFor(ag, def, specs, phase),
 		// Shared with the next phase through the database: a script that
 		// waited is re-run by a different phase, often a different process.
 		CallCache:     phase.Calls(),

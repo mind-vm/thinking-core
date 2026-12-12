@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -15,6 +16,9 @@ import (
 type specIndex struct {
 	mu      sync.Mutex
 	classes map[string]map[sandbox.Class]bool
+	// sources are the functions whose stored results the taint check reads, by
+	// function name (what pack_calls records), not grant name.
+	sources map[string]bool
 }
 
 func newSpecIndex() *specIndex {
@@ -25,7 +29,14 @@ func (x *specIndex) fill(specs []sandbox.FuncSpec) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.classes = map[string]map[sandbox.Class]bool{}
+	x.sources = map[string]bool{}
 	for _, sp := range specs {
+		// An External function reaches outside the process, so what it
+		// returns is not the agent's own; Untrusted covers a Read that
+		// returns foreign text, which Class alone cannot say.
+		if sp.Untrusted || sp.Class == sandbox.External {
+			x.sources[sp.Name] = true
+		}
 		name := sp.GrantName
 		if name == "" {
 			name = sp.Name
@@ -35,6 +46,19 @@ func (x *specIndex) fill(specs []sandbox.FuncSpec) {
 		}
 		x.classes[name][sp.Class] = true
 	}
+}
+
+// taintSources lists, sorted, the functions of this phase's sandbox whose
+// results may carry text a third party wrote.
+func (x *specIndex) taintSources() []string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := make([]string, 0, len(x.sources))
+	for n := range x.sources {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // reusable reports whether an approval under this grant name may cover a
