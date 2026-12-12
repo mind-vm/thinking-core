@@ -65,6 +65,7 @@ commands:
                                    print a workflow's diagram, derived from its code
                                    (offline with --file, or the stored version)
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
+          [--coverage FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
   principal create --tenant ID --name NAME --roles a,b

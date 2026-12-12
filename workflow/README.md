@@ -281,7 +281,12 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/simulations` | `{scenario: {...}` or `scenario_yaml: "..."`, `definition?` (a draft that replaces the scenario's agent), `runs?` (at most 20)`}`; `202`. `400` names the field, `429` over `MaxActiveSimulations` |
 | `GET /v1/simulations/{id}?wait=30s` | status, and the report once `done`; waits up to `wait` (at most 60s) and answers the current state when it runs out |
 | `GET /v1/simulations` | the tenant's simulations, newest first, without reports |
+| `GET /v1/simulations/{id}/coverage` | what the simulation's runs covered of its workflow's diagram, as Flowit status JSON: a node some run reached is `done` with the number of runs as badge (`3×`) and the scenario names as message, a node none reached is `skipped` (never `idle`, which clears a status); edges traversed are `done`. Over the definition snapshot the simulation ran against. `404` unknown or another tenant's, `400` for an agent, `409` before it is done |
 | `GET /healthz` | no token |
+
+**Coverage.** `workflow simulate --scenario DIR --coverage out.json` writes what the runs of all
+scenarios covered of the workflow's diagram, in the same shape as `GET /v1/simulations/{id}/coverage`
+(all scenarios must run one workflow). It counts runs, not calls, and only the workflow's own calls.
 
 **Simulations.** A simulation runs a scenario against a definition with nothing
 real behind it ([ADR-0025](../docs/adr/0025-simulation-is-a-gate-seam-that-fails-closed.md)),

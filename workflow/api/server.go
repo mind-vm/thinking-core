@@ -82,6 +82,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/simulations", s.simulator(s.createSimulation))
 	mux.HandleFunc("GET /v1/simulations", s.simulator(s.listSimulations))
 	mux.HandleFunc("GET /v1/simulations/{id}", s.simulator(s.getSimulation))
+	mux.HandleFunc("GET /v1/simulations/{id}/coverage", s.simulator(s.getSimulationCoverage))
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))

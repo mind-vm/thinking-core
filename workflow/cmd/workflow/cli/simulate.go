@@ -48,6 +48,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	polFile := fs.String("policy", "", "tenant policy JSON (tenants.policy); default {}")
 	runs := fs.Int("runs", 1, "times each scenario runs")
 	out := fs.String("out", "", "write the JSON report here instead of stdout")
+	coverage := fs.String("coverage", "", "write what the runs covered of the workflow's diagram here, as Flowit status JSON (every scenario must run one workflow)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -108,6 +109,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		agents map[string]workflow.Definition
 	}
 	jobs := make([]job, 0, len(files))
+	var covDef *workflow.Definition
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
@@ -125,6 +127,20 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 			return usageErr("%s: %v", f, err)
 		}
 		jobs = append(jobs, job{f, sc, def, agentDefinitions(def, dirDefs)})
+		if *coverage != "" {
+			// One picture needs one diagram: runs of two workflows, or of two
+			// versions of one, would be counted onto nodes that are not the
+			// same nodes.
+			switch {
+			case def.Kind != workflow.KindWorkflow:
+				return usageErr("--coverage: %s simulates an agent, which has no diagram", f)
+			case covDef == nil:
+				d := def
+				covDef = &d
+			case workflow.CodeHash(covDef.Code) != workflow.CodeHash(def.Code):
+				return usageErr("--coverage: %s runs another workflow than %s; coverage is of one diagram", f, files[0])
+			}
+		}
 	}
 
 	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
@@ -148,6 +164,22 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 			case !r.Passed() && code == 0:
 				code = exitSimFailed
 			}
+		}
+	}
+
+	if *coverage != "" {
+		st, err := workflow.CoverageOf(opt, *covDef, jobs[0].agents, reports)
+		if err != nil {
+			fmt.Fprintf(stderr, "workflow simulate: --coverage: %v\n", err)
+			return exitSimUsage
+		}
+		cb, err := json.MarshalIndent(st, "", "  ")
+		if err == nil {
+			err = os.WriteFile(*coverage, append(cb, '\n'), 0o644)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "workflow simulate: %v\n", err)
+			return exitSimInfra
 		}
 	}
 
