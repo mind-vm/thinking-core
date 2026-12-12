@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrForbidden is returned when the caller is known and the tenant's own, but
@@ -61,6 +63,10 @@ func (e *Engine) CreatePrincipal(ctx context.Context, tenantID, name string, rol
 	err := e.pool.QueryRow(ctx,
 		`INSERT INTO principals (tenant_id, name, token_hash, roles) VALUES ($1, $2, $3, $4) RETURNING id::text`,
 		tenantID, name, hash[:], roles).Scan(&p.ID)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "principals_tenant_id_name_key" {
+		return Principal{}, "", fmt.Errorf("principal %s already exists in this tenant", name)
+	}
 	if err != nil {
 		return Principal{}, "", fmt.Errorf("workflow: create principal: %w", err)
 	}
