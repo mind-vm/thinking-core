@@ -44,6 +44,12 @@ type SimulationInput struct {
 	// Runs is how many times the scenario runs; 0 is 1. Every run is
 	// independent and, with a scripted model, identical.
 	Runs int
+	// Agents are the definitions of the agents a workflow declares, pinned
+	// as the workflow pins them, by the name the workflow calls them. A
+	// scenario that runs a child (agents.<name>.llm) needs its definition
+	// here; one that only stubs a child needs it for the output schema, and
+	// without it a stub is delivered as the plain text it is.
+	Agents map[string]Definition
 }
 
 // Simulate runs a scenario with nothing real behind it: no database, no
@@ -81,6 +87,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	}
 	if err := checkPacks(o, in.Definition.Packs); err != nil {
 		return nil, err
+	}
+	if err := checkSimAgents(in.Scenario, in.Definition, in.Agents); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
 	}
 	op := withSimDefaults(o)
 	runs := max(in.Runs, 1)
@@ -233,7 +242,7 @@ type simHooks struct {
 	wrapClient func(llm.Client) llm.Client
 }
 
-func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run int, h simHooks) scenario.Result {
+func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo int, h simHooks) scenario.Result {
 	wall := time.Now()
 	sc := in.Scenario
 	def := in.Definition
@@ -244,7 +253,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 	steps := agentloopmem.NewStepStore()
 	rec := newSimRecorder(steps)
 
-	res := scenario.Result{Run: run, Status: scenario.StatusError}
+	res := scenario.Result{Run: runNo, Status: scenario.StatusError}
 	var (
 		approvals []scenario.ApprovalEntry
 		inputs    []scenario.InputEntry
@@ -256,6 +265,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 	}
 
 	var world map[string]json.RawMessage
+	var run *simRun
 	func() {
 		pol, err := parseTenantPolicy(in.Policy)
 		if err != nil {
@@ -276,6 +286,11 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 		if h.wrapClient != nil {
 			client = h.wrapClient(client)
 		}
+		stage := &effectStage{}
+		run = &simRun{
+			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
+			sessions: sessions, steps: steps, rec: rec,
+		}
 		l := buildLoop(o, ag, def, loopEnv{
 			client:   client,
 			sessions: sessions,
@@ -284,7 +299,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 			grants:   sandbox.NewMemoryGrants(),
 			history:  rec,
 			rules:    func(context.Context) (tenantPolicy, error) { return pol, nil },
-			stage:    &effectStage{},
+			stage:    stage,
 			observer: rec,
 			simulation: &sandbox.Simulation{
 				Scenario: answers,
@@ -329,74 +344,24 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 			}
 			req.InitialState = b
 		}
-		followups := sc.Followups
-
-		for n := 0; ; n++ {
-			if n >= maxSimSteps {
-				fail("the run took more than %d steps and was stopped", maxSimSteps)
-				return
-			}
-			sr, err := l.Step(ctx, req)
-			req.Message, req.InitialState, req.Script, req.Resume = "", nil, "", nil
-			if err != nil && ctx.Err() != nil {
-				fail("the run was stopped after %s of real time (Options.SimulationTimeout): %v", o.SimulationTimeout, ctx.Err())
-				return
-			}
-			// Attempt equals MaxAttempts: nothing is retried, so a scripted
-			// model that runs dry or a store that fails ends the run instead
-			// of looping on a log that will not change.
-			v := classify(classifyInput{Res: sr, Err: err, Attempt: 1, MaxAttempts: 1})
-			switch v.Action {
-			case actRetry, actSnooze, actStop, actClearResume:
-				fail("the run could not continue: %v", cmpErr(v.Err, err))
-				return
-			}
-			switch v.Status {
-			case StatusRunning:
-				continue
-			case StatusCompleted:
-				answer = sr.FinalText
-				if len(followups) > 0 {
-					req.Message, followups = followups[0], followups[1:]
-					continue
-				}
-				// The engine completes an agent whose answer stays wrong after
-				// its corrections (the core accepts it with a warning), so the
-				// simulation must too, or it would report an outcome production
-				// never reaches. The warning keeps it visible; turning it into
-				// a failure is delivery's rule, for the caller of agent().
-				if _, err := ParseOutput(def, answer); err != nil {
-					res.Warnings = append(res.Warnings, "the answer does not match the output schema: "+err.Error())
-				}
-				res.Status = scenario.StatusCompleted
-				return
-			case StatusPaused:
-				res.Status, res.Failure = scenario.StatusPaused, v.Reason
-				return
-			case StatusFailed:
-				res.Status, res.Failure = scenario.StatusFailed, v.Failure
-				return
-			case StatusWaiting, StatusSleeping:
-				next, w, done := resolveSuspension(o, pol, v.Suspension, answers, clock, &approvals, &inputs)
-				if done {
-					res.Status, waiting = scenario.StatusWaiting, w
-					if w == nil {
-						fail("the run stopped at a suspension the simulator cannot answer: %s", v.Suspension.Reason)
-					}
-					return
-				}
-				req.Resume = next
-			default:
-				fail("the run ended in status %q, which a simulation does not know", v.Status)
-				return
-			}
-		}
+		out := run.drive(ctx, driveSpec{
+			loop: l, req: req, def: def, stage: stage, followups: sc.Followups,
+			approvals: &approvals, inputs: &inputs,
+		})
+		res.Status, res.Failure = out.status, out.failure
+		res.Warnings = append(res.Warnings, out.warnings...)
+		answer, waiting = out.answer, out.waiting
 	}()
 
 	res.Answer = answer
 	res.WaitingFor = waiting
 	res.Approvals, res.Inputs = approvals, inputs
-	res.Calls, res.Effects, res.Gaps = rec.report(func(name string) bool { _, ok := o.Effects[name]; return ok })
+	isEffect := func(name string) bool { _, ok := o.Effects[name]; return ok }
+	res.Calls, res.Effects, res.Gaps = rec.report(isEffect)
+	modelCalls := model.Calls()
+	if run != nil {
+		modelCalls += run.merge(&res, isEffect)
+	}
 	if def.Kind == KindWorkflow {
 		res.Stages = rec.stages()
 		if res.Status == scenario.StatusCompleted && json.Valid([]byte(answer)) {
@@ -406,7 +371,10 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 		}
 	}
 	res.Unused = answers.Unused()
-	res.Model = scenario.ModelUsage{Calls: model.Calls()}
+	if run != nil {
+		res.Unused = run.unusedAgents(res.Unused)
+	}
+	res.Model = scenario.ModelUsage{Calls: modelCalls}
 	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(sc.StartTime()).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
 	res.World = clipWorld(world)
 	res.Transcript = transcript(steps)

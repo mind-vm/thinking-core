@@ -438,7 +438,7 @@ func truncate(s string, n int) string {
 // same transaction as the suspension that follows, so a child exists exactly
 // when the parent's record of having asked for it does.
 func spawnSpec(st *effectStage, env wfEnv) sandbox.FuncSpec {
-	return sandbox.FuncSpec{
+	spec := sandbox.FuncSpec{
 		Name:  "wf.spawn",
 		Class: sandbox.Write,
 		Validate: func(c sandbox.Call) error {
@@ -485,10 +485,14 @@ func spawnSpec(st *effectStage, env wfEnv) sandbox.FuncSpec {
 			st.addSpawn(stagedSpawn{Seq: c.Session.Seq, Index: c.Index, ID: id, Name: name, Version: env.agents[name], Input: in, BudgetMicros: budget, Stage: stage, Sources: sources})
 			return id, nil
 		},
-		// A simulation has no children to start; it must say so and let the
-		// scenario answer, never run the engine's own spawn.
-		NoSimulation: "agent() starts a real agent through the engine's queue; a simulation does not start children yet, so a workflow that calls it cannot be simulated",
 	}
+	// A simulation stages the spawn like the engine does and starts nothing:
+	// the handler only writes the phase's in-memory buffer and reaches no
+	// queue, database or model. The driver reads the buffer when the wait
+	// suspends and answers each child from the scenario, so the id, the
+	// sources and the input a child sees are the ones this handler computed.
+	spec.Simulate = func(c sandbox.Call, _ *sandbox.SimState) (any, error) { return spec.Handler(c) }
+	return spec
 }
 
 // spawnArgs reads agent(name, input, opts) as the lib passes it: name, input,
@@ -541,7 +545,7 @@ func spawnArgs(c sandbox.Call, env wfEnv) (name string, input json.RawMessage, b
 // reads the open web. The taint check then treats an address that appears only
 // in a child's answer the way it treats one that only a page contained.
 func waitSpec(env wfEnv) sandbox.FuncSpec {
-	return sandbox.FuncSpec{
+	spec := sandbox.FuncSpec{
 		Name:      "wf.wait",
 		Class:     sandbox.Write,
 		Untrusted: true,
@@ -563,8 +567,13 @@ func waitSpec(env wfEnv) sandbox.FuncSpec {
 			}
 			return nil, sandbox.Suspend(sandbox.SuspendEvent, p)
 		},
-		NoSimulation: "waiting for agents is the engine's: a simulation does not start children yet, so a workflow that calls agent() cannot be simulated",
 	}
+	// The handler is pure (it suspends or returns what was delivered), so a
+	// simulation runs it: the suspension is what the driver answers, by
+	// stubbing or running the children, and the delivery comes back through
+	// the same Resolved path as in the engine.
+	spec.Simulate = func(c sandbox.Call, _ *sandbox.SimState) (any, error) { return spec.Handler(c) }
+	return spec
 }
 
 func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {

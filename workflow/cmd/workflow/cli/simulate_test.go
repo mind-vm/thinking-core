@@ -196,3 +196,51 @@ func TestSimulateWorkflowFromDefinitionsDir(t *testing.T) {
 		t.Errorf("unknown workflow: exit %d, stderr %s", code, errs)
 	}
 }
+
+// --definitions also holds the agents a workflow calls: one is run with its
+// own definition and the scenario's model replies, one with an output schema
+// judges the stub that stands in for it.
+func TestSimulateWorkflowRunsItsAgentsFromDefinitionsDir(t *testing.T) {
+	dir := t.TempDir()
+	defs := filepath.Join(dir, "defs")
+	_ = os.Mkdir(defs, 0o755)
+	write(t, defs, "flow.json", `{"id":"flow","kind":"workflow","agents":["clerk","scorer"],"code":"const a = agent('clerk', 'hello'); let c = null; try { agent('scorer', 'x'); } catch (e) { c = e.message; } return { a, c };"}`)
+	write(t, defs, "clerk.json", `{"id":"clerk","model":"m"}`)
+	write(t, defs, "scorer.json", `{"id":"scorer","model":"m","output_schema":{"type":"object","properties":{"total":{"type":"number"}},"required":["total"]}}`)
+	ok := write(t, dir, "ok.yaml", `name: agents
+workflow: flow
+input: null
+agents:
+  clerk: { llm: [ { script: 'answer("hi there")' } ] }
+  scorer: { returns: { total: "no" } }
+expect:
+  status: completed
+  agents: [ { name: clerk, status: completed }, { name: scorer, count: 1 } ]
+`)
+	code, out, errs := sim(t, "--scenario", ok, "--definitions", defs)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errs)
+	}
+	var rep struct {
+		Runs []struct {
+			Output json.RawMessage
+			Agents []struct{ Name, Source, Status string }
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Runs[0].Agents) != 2 || rep.Runs[0].Agents[0].Source != "simulated" ||
+		!strings.Contains(string(rep.Runs[0].Output), "output schema") {
+		t.Fatalf("report: %v %s", err, out)
+	}
+
+	// Run an agent the directory does not hold: a file to fix (exit 2).
+	write(t, defs, "flow2.json", `{"id":"flow2","kind":"workflow","agents":["ghost"],"code":"return agent('ghost', 'x');"}`)
+	bad := write(t, dir, "bad.yaml", "name: g\nworkflow: flow2\ninput: null\nagents:\n  ghost: { llm: [ { text: hi } ] }\n")
+	if code, _, errs = sim(t, "--scenario", bad, "--definitions", defs); code != 2 || !strings.Contains(errs, "ghost") {
+		t.Errorf("unknown agent definition: exit %d, stderr %s", code, errs)
+	}
+	// A name the workflow does not declare is a file to fix too.
+	typo := write(t, dir, "typo.yaml", "name: t\nworkflow: flow\ninput: null\nagents:\n  clerc: { returns: x }\n")
+	if code, _, errs = sim(t, "--scenario", typo, "--definitions", defs); code != 2 || !strings.Contains(errs, "clerc") {
+		t.Errorf("misspelt agent: exit %d, stderr %s", code, errs)
+	}
+}

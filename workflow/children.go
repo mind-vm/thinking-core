@@ -141,38 +141,73 @@ func (e *Engine) evaluateWait(ctx context.Context, tx pgx.Tx, tenantID, parentID
 	for _, id := range p.Children {
 		r, ok := byID[id]
 		if !ok {
-			results = append(results, map[string]any{"id": id, "name": "", "status": string(StatusFailed), "ok": false,
-				"error": "this id is not an agent that this instance started"})
+			results = append(results, unknownChildResult(id))
 			continue
 		}
 		if !isEnded(Status(r.status)) {
 			return false, nil, nil
 		}
-		res := map[string]any{"id": id, "name": r.name, "status": r.status}
-		switch Status(r.status) {
-		case StatusCompleted:
-			def, err := loadDefinition(ctx, tx, tenantID, r.name, r.version)
-			var v json.RawMessage
-			if err == nil {
-				v, err = childAnswer(def, r.output)
-			}
-			if err != nil {
-				res["ok"], res["error"] = false, err.Error()
-			} else {
-				res["ok"], res["value"] = true, v
-			}
-		case StatusFailed:
-			res["ok"], res["error"] = false, r.failure
-		default:
-			res["ok"], res["error"] = false, "the agent was killed"
+		end := childEnd{ID: id, Name: r.name, Status: Status(r.status), Failure: r.failure, Output: r.output}
+		if end.Status == StatusCompleted {
+			end.Def, end.DefErr = loadDefinition(ctx, tx, tenantID, r.name, r.version)
 		}
-		results = append(results, res)
+		results = append(results, end.result())
 	}
-	value, err := json.Marshal(map[string]any{"results": results, "timedOut": false})
+	value, err := deliveredValue(results)
 	if err != nil {
 		return false, nil, err
 	}
 	return true, value, nil
+}
+
+// childEnd is how one child ended, as a wait reads it. The engine fills it
+// from the child's row and a simulation from the run it made, and both build
+// what the script receives with result and deliveredValue: a simulated
+// delivery that had its own copy of this shape could drift from the real one
+// and a workflow would pass in a simulation and break in production.
+type childEnd struct {
+	ID, Name string
+	Status   Status
+	Failure  string
+	Output   *string
+	// Def is the child's definition, for the output schema; DefErr is why it
+	// could not be read.
+	Def    Definition
+	DefErr error
+}
+
+// unknownChildResult is what a wait delivers for an id that is not a child of
+// the instance.
+func unknownChildResult(id string) map[string]any {
+	return map[string]any{"id": id, "name": "", "status": string(StatusFailed), "ok": false,
+		"error": "this id is not an agent that this instance started"}
+}
+
+func (c childEnd) result() map[string]any {
+	res := map[string]any{"id": c.ID, "name": c.Name, "status": string(c.Status)}
+	switch c.Status {
+	case StatusCompleted:
+		err := c.DefErr
+		var v json.RawMessage
+		if err == nil {
+			v, err = childAnswer(c.Def, c.Output)
+		}
+		if err != nil {
+			res["ok"], res["error"] = false, err.Error()
+		} else {
+			res["ok"], res["value"] = true, v
+		}
+	case StatusFailed:
+		res["ok"], res["error"] = false, c.Failure
+	default:
+		res["ok"], res["error"] = false, "the agent was killed"
+	}
+	return res
+}
+
+// deliveredValue is the value a finished wait hands the script.
+func deliveredValue(results []map[string]any) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"results": results, "timedOut": false})
 }
 
 // waitOf is the wait an agent is suspended in, if it is an event wait.

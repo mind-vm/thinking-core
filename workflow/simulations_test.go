@@ -138,9 +138,11 @@ func TestSimulation_LeavesNoTraceInTheAgentsTables(t *testing.T) {
 	// Scenarios that open an approval, send mail, stage an effect and ask a
 	// question: every path that would write somewhere else.
 	// A workflow simulation too: stages, a Read, an Effect and a continuation
-	// are the writes a workflow would make to the instance's own rows.
+	// are the writes a workflow would make to the instance's own rows, and an
+	// agent() is a row of the agents table in production: a stubbed child and
+	// one that runs its loop must leave none.
 	for _, file := range []string{"invoice.yaml", "effect.yaml", "approval_unanswered.yaml", "ask_unanswered.yaml", "sleep.yaml",
-		"workflow_stages.yaml", "workflow_continue.yaml"} {
+		"workflow_stages.yaml", "workflow_continue.yaml", "workflow_agent_stub.yaml", "workflow_agent_nested.yaml"} {
 		rec := s.start(loadSim(t, file), 1)
 		s.await(rec.ID)
 	}
@@ -163,8 +165,8 @@ func TestSimulation_LeavesNoTraceInTheAgentsTables(t *testing.T) {
 	if n := s.sim.reals(); n != 0 {
 		t.Errorf("%d real handlers ran", n)
 	}
-	if n := s.count(`SELECT count(*) FROM simulation_runs`); n != 7 {
-		t.Errorf("simulation_runs has %d rows, want 7", n)
+	if n := s.count(`SELECT count(*) FROM simulation_runs`); n != 9 {
+		t.Errorf("simulation_runs has %d rows, want 9", n)
 	}
 }
 
@@ -564,5 +566,54 @@ func TestSimulation_WorkflowSnapshotAndReport(t *testing.T) {
 	bad := Definition{Kind: KindWorkflow, Code: `if (input) { return 1; }`}
 	if _, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc, Definition: &bad}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad code: %v", err)
+	}
+}
+
+// A workflow's snapshot holds the agents it calls at the versions it pins, and
+// the run is of those, not of whatever is published when the job runs.
+func TestSimulation_WorkflowSnapshotsItsAgents(t *testing.T) {
+	s := newSimAPI(t, func(o *Options) { o.Workers, o.LLM = 0, nil })
+	rec := s.start(loadSim(t, "workflow_agent_nested.yaml"), 1)
+
+	// v2 of the agent has no packs: run now, its child could not look anything up.
+	if _, err := s.eng.PutDefinition(context.Background(), s.tenant.ID, Definition{ID: "thinker", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := s.pool.QueryRow(context.Background(), `SELECT definition::text FROM simulations WHERE id = $1`, rec.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var snap struct {
+		Agents map[string]struct {
+			ID      string
+			Version int
+			Packs   []string
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil || snap.Agents["thinker"].Version != 1 || len(snap.Agents["thinker"].Packs) == 0 {
+		t.Fatalf("snapshot = %s (%v)", raw, err)
+	}
+
+	worker := newEngine(t, s.pool, s.llm, func(o *Options) {
+		o.Capabilities, o.Effects = s.eng.opts.Capabilities, s.eng.opts.Effects
+	})
+	runWorker(t, worker)
+	got := s.await(rec.ID)
+	if got.Passed == nil || *got.Passed != 1 {
+		t.Fatalf("passed = %v: the run saw the agent as published now: %+v", got.Passed, got.Result.Runs[0].Expect)
+	}
+
+	// A scenario naming an agent the workflow does not declare is refused when
+	// queued, not turned into a gap.
+	sc := loadSim(t, "workflow_agent_nested.yaml")
+	sc.Agents = map[string]scenario.AgentAnswer{"thinkr": {Answer: scenario.Answer{Returns: json.RawMessage(`"x"`)}}}
+	if _, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("misspelt agent: %v", err)
+	}
+	// And so is a workflow that declares an agent the tenant does not have.
+	sc = loadSim(t, "workflow_agent_stub.yaml")
+	draft := Definition{Kind: KindWorkflow, Code: `return agent("ghost", "x");`, Agents: map[string]int{"ghost": 0}}
+	if _, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc, Definition: &draft}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("undeclared tenant agent: %v", err)
 	}
 }

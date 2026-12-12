@@ -103,6 +103,9 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		file string
 		sc   *scenario.Scenario
 		def  workflow.Definition
+		// agents are the definitions a workflow's agent() may start, by the
+		// name the workflow calls them.
+		agents map[string]workflow.Definition
 	}
 	jobs := make([]job, 0, len(files))
 	for _, f := range files {
@@ -121,14 +124,14 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		if err != nil {
 			return usageErr("%s: %v", f, err)
 		}
-		jobs = append(jobs, job{f, sc, def})
+		jobs = append(jobs, job{f, sc, def, agentDefinitions(def, dirDefs)})
 	}
 
 	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
 	reports := make([]*scenario.Report, 0, len(jobs))
 	code := 0
 	for _, j := range jobs {
-		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Policy: policy, Runs: *runs})
+		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Agents: j.agents, Policy: policy, Runs: *runs})
 		if err != nil {
 			fmt.Fprintf(stderr, "workflow simulate: %s: %v\n", j.file, err)
 			if errors.Is(err, workflow.ErrUnknownPack) || errors.Is(err, workflow.ErrInvalidDefinition) {
@@ -263,6 +266,23 @@ func readDefinitionDir(dir string) (*definitionDir, error) {
 		from[def.ID], d.defs[def.ID] = path, def
 	}
 	return d, nil
+}
+
+// agentDefinitions are the definitions --definitions holds for the agents a
+// workflow declares. One it does not hold is left out, not an error: a
+// scenario that only stubs that agent does not need it, and one that runs it
+// is refused by the simulator with the name.
+func agentDefinitions(def workflow.Definition, dirDefs *definitionDir) map[string]workflow.Definition {
+	if def.Kind != workflow.KindWorkflow || dirDefs == nil {
+		return nil
+	}
+	out := map[string]workflow.Definition{}
+	for name := range def.Agents {
+		if a, ok := dirDefs.defs[name]; ok && a.Kind != workflow.KindWorkflow {
+			out[name] = a
+		}
+	}
+	return out
 }
 
 // resolveDefinition prefers what the scenario carries: an inline draft is the

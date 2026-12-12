@@ -1,0 +1,21 @@
+# agent() answered by a stub: nothing runs, the agent's answer is what the
+# scenario says. The workflow still reaches its stages and returns its output.
+name: wf-agent-stub
+definition:
+  id: summarize-flow
+  kind: workflow
+  agents: [thinker]
+  code: |
+    stage("summarize");
+    const s = agent("thinker", "summarize the order");
+    stage("done");
+    return { summary: s };
+input: { order: "4711" }
+agents:
+  thinker: { returns: "three lines, all good" }
+expect:
+  status: completed
+  stages: [summarize, done]
+  output: { summary: "three lines, all good" }
+  agents:
+    - { name: thinker, count: 1, status: completed }

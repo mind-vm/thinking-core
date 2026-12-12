@@ -80,7 +80,10 @@ type Scenario struct {
 	World     map[string]json.RawMessage `json:"world,omitempty"`
 	Functions map[string]FuncAnswer      `json:"functions,omitempty"`
 	Answers   Answers                    `json:"answers,omitempty"`
-	Expect    *Expect                    `json:"expect,omitempty"`
+	// Agents answers the children a workflow starts with agent(), by the
+	// agent's name in the workflow's own list.
+	Agents map[string]AgentAnswer `json:"agents,omitempty"`
+	Expect *Expect                `json:"expect,omitempty"`
 }
 
 // IsWorkflow says whether the scenario runs a workflow: it names one, or its
@@ -174,6 +177,17 @@ type FuncAnswer struct {
 	When     []WhenAnswer `json:"when,omitempty"`
 }
 
+// AgentAnswer is what stands in for one agent a workflow calls. Returns or
+// Error stubs it (every call of it gets that answer, and nothing runs); LLM
+// runs the agent for real, with its pinned definition, its tools and policy,
+// and these replies in place of the model. The replies are one queue for the
+// agent's name, spent in order across all of its runs in the scenario, as a
+// model endpoint scripted by name would spend them.
+type AgentAnswer struct {
+	Answer
+	LLM []LLMReply `json:"llm,omitempty"`
+}
+
 // ApprovalAnswer is one answer to an approval request.
 type ApprovalAnswer struct {
 	Decision string `json:"decision"`
@@ -224,6 +238,8 @@ type Expect struct {
 	// a non-nil empty list means none. It has no omitempty so that "none"
 	// survives the stored scenario, which would otherwise read as unchecked.
 	Stages []string `json:"stages"`
+	// Agents checks how many agents a workflow started and how they ended.
+	Agents []AgentExpect `json:"agents,omitempty"`
 	// Output is a JSON subset of what a workflow returned.
 	Output    json.RawMessage `json:"output,omitempty"`
 	AllowGaps bool            `json:"allow_gaps,omitempty"`
@@ -233,6 +249,16 @@ type Expect struct {
 type WaitingFor struct {
 	Kind string `json:"kind"`
 	Call string `json:"call,omitempty"`
+	// Agent is the child the run waits in, when it is a child that waits.
+	Agent string `json:"agent,omitempty"`
+}
+
+// AgentExpect matches the agents a workflow started: those named Name (and, if
+// Status is set, ended in it). A nil Count means "at least one"; 0 means none.
+type AgentExpect struct {
+	Name   string `json:"name"`
+	Count  *int   `json:"count,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 // ApprovalExpect is `createInvoice` or {call, roles, reason_contains}.

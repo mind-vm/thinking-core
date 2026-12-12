@@ -99,36 +99,65 @@ type definitionDoc struct {
 }
 
 // simSnapshot is simulations.definition for a workflow: the workflow, and the
-// agent definitions it may call by name. The agents are empty until a
-// workflow can call one (the engine versions with agent()); the shape is fixed
-// now so that a snapshot taken today is still readable then. An agent
-// simulation keeps the flat definitionDoc it always stored.
+// agent definitions it may call by name, as pinned when the simulation was
+// queued, so that publishing a new version of an agent afterwards does not
+// change what this simulation says. An agent simulation keeps the flat
+// definitionDoc it always stored.
 type simSnapshot struct {
 	Workflow *definitionDoc           `json:"workflow"`
 	Agents   map[string]definitionDoc `json:"agents"`
 }
 
-// snapshotJSON is what StartSimulation stores for def.
-func snapshotJSON(d Definition, draft bool) ([]byte, error) {
+// snapshotJSON is what StartSimulation stores for def and the agents it names.
+func snapshotJSON(d Definition, draft bool, agents map[string]Definition) ([]byte, error) {
 	if d.Kind != KindWorkflow {
 		return json.Marshal(docOf(d, draft))
 	}
 	doc := docOf(d, draft)
-	return json.Marshal(simSnapshot{Workflow: &doc, Agents: map[string]definitionDoc{}})
+	docs := make(map[string]definitionDoc, len(agents))
+	for n, a := range agents {
+		docs[n] = docOf(a, false)
+	}
+	return json.Marshal(simSnapshot{Workflow: &doc, Agents: docs})
 }
 
 // readSnapshot is snapshotJSON's inverse, for either shape.
-func readSnapshot(raw string) (definitionDoc, error) {
+func readSnapshot(raw string) (definitionDoc, map[string]Definition, error) {
 	var snap simSnapshot
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return definitionDoc{}, err
+		return definitionDoc{}, nil, err
 	}
 	if snap.Workflow != nil {
-		return *snap.Workflow, nil
+		agents := make(map[string]Definition, len(snap.Agents))
+		for n, a := range snap.Agents {
+			agents[n] = a.definition()
+		}
+		return *snap.Workflow, agents, nil
 	}
 	var doc definitionDoc
 	err := json.Unmarshal([]byte(raw), &doc)
-	return doc, err
+	return doc, nil, err
+}
+
+// simAgentDefs reads the definitions a workflow's agent() may start, at the
+// versions it pins (0 is the latest, for a draft that pins nothing). One that
+// does not exist is refused now, as the engine would refuse to start it.
+func simAgentDefs(ctx context.Context, tx pgx.Tx, tenantID string, def Definition) (map[string]Definition, error) {
+	out := make(map[string]Definition, len(def.Agents))
+	for name, version := range def.Agents {
+		a, err := loadDefinition(ctx, tx, tenantID, name, version)
+		if errors.Is(err, ErrNotFound) {
+			return nil, invalidf("definition %s: it declares agent %q, which is not a definition of this tenant; publish it first", def.ID, name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if a.Kind == KindWorkflow {
+			return nil, invalidf("definition %s: agent %q is a workflow; a workflow can call only agents", def.ID, name)
+		}
+		out[name] = a
+	}
+	return out, nil
 }
 
 func (d definitionDoc) definition() Definition {
@@ -357,7 +386,19 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 	if err := checkPacks(e.opts, def.Packs); err != nil {
 		return SimulationRecord{}, invalidf("definition: %v", err)
 	}
-	defJSON, err := snapshotJSON(def, draft)
+	var agentDefs map[string]Definition
+	if def.Kind == KindWorkflow {
+		if agentDefs, err = simAgentDefs(ctx, tx, tenantID, def); err != nil {
+			return SimulationRecord{}, err
+		}
+		// Refused here for the reason Simulate refuses it: a scenario that
+		// names an agent the workflow does not declare would not fail in the
+		// worker, it would be a gap in a finished report.
+		if err := checkSimAgents(&sc, def, agentDefs); err != nil {
+			return SimulationRecord{}, invalidf("scenario: %v", err)
+		}
+	}
+	defJSON, err := snapshotJSON(def, draft, agentDefs)
 	if err != nil {
 		return SimulationRecord{}, err
 	}

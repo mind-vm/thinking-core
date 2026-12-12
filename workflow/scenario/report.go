@@ -52,8 +52,12 @@ type Result struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Stages and Output are a workflow run's, and absent for an agent's, so
 	// the report of an agent scenario is the one it always was.
-	Stages     []string                   `json:"stages,omitempty"`
-	Output     json.RawMessage            `json:"output,omitempty"`
+	Stages []string        `json:"stages,omitempty"`
+	Output json.RawMessage `json:"output,omitempty"`
+	// Agents are the children the workflow started, in the order it started
+	// them; the calls, effects, approvals and gaps of a simulated child are in
+	// the lists below, tagged with its name.
+	Agents     []AgentEntry               `json:"agents,omitempty"`
 	Calls      []CallEntry                `json:"calls"`
 	Approvals  []ApprovalEntry            `json:"approvals"`
 	Inputs     []InputEntry               `json:"inputs"`
@@ -75,6 +79,27 @@ type WaitingForInfo struct {
 	Question string   `json:"question,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
 	Roles    []string `json:"roles,omitempty"`
+	// Agent is the child the run waits in; empty when the workflow itself
+	// waits.
+	Agent string `json:"agent,omitempty"`
+}
+
+// Agent statuses and sources of an AgentEntry.
+const (
+	AgentStub      = "stub"
+	AgentSimulated = "simulated"
+	AgentMissing   = "missing"
+)
+
+// AgentEntry is one agent() a workflow made. Source says what answered it:
+// the scenario's stub, a run of the agent itself, or nobody (a gap). Status is
+// completed, failed or waiting.
+type AgentEntry struct {
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Status  string `json:"status"`
+	Answer  string `json:"answer,omitempty"`
+	Failure string `json:"failure,omitempty"`
 }
 
 // CallEntry is one gated call, identified by (Seq, Index) like the call
@@ -92,6 +117,8 @@ type CallEntry struct {
 	Result          json.RawMessage   `json:"result,omitempty"`
 	Error           string            `json:"error"`
 	ResultTruncated bool              `json:"result_truncated"`
+	// Agent is the child that made the call; empty for the run's own.
+	Agent string `json:"agent,omitempty"`
 }
 
 // ApprovalEntry is one approval that was asked, with the answer the scenario
@@ -104,12 +131,14 @@ type ApprovalEntry struct {
 	Reason   string   `json:"reason"`
 	Roles    []string `json:"roles"`
 	Answer   string   `json:"answer"`
+	Agent    string   `json:"agent,omitempty"`
 }
 
 // InputEntry is one ask() and the answer it got.
 type InputEntry struct {
 	Question string          `json:"question"`
 	Answer   json.RawMessage `json:"answer"`
+	Agent    string          `json:"agent,omitempty"`
 }
 
 // EffectEntry is something that would have left the system: an executed Write
@@ -120,6 +149,7 @@ type EffectEntry struct {
 	Args    []json.RawMessage `json:"args"`
 	Targets []string          `json:"targets"`
 	Outbox  bool              `json:"outbox"`
+	Agent   string            `json:"agent,omitempty"`
 }
 
 // Gap is a call nobody could answer. Why names the way out, in the author's
@@ -129,6 +159,7 @@ type Gap struct {
 	Seq   int    `json:"seq"`
 	Index int    `json:"index"`
 	Why   string `json:"why"`
+	Agent string `json:"agent,omitempty"`
 }
 
 // ModelUsage is what the model cost; all zero for a scripted run.
