@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"sort"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
@@ -22,18 +24,77 @@ const (
 // phaseTimeout is the cap on one phase of this agent: its definition may
 // lower the engine's, never raise it.
 func (e *Engine) phaseTimeout(def Definition) time.Duration {
-	t := e.opts.PhaseTimeout
+	return phaseTimeoutFor(&e.opts, def)
+}
+
+func phaseTimeoutFor(o *Options, def Definition) time.Duration {
+	t := o.PhaseTimeout
 	if s := time.Duration(def.Limits.PhaseTimeoutSeconds) * time.Second; s > 0 && s < t {
 		t = s
 	}
 	return t
 }
 
+// loopEnv is everything a loop needs from outside the definition: the model,
+// the stores, the policy's two reads. The engine fills it from Postgres; a
+// simulation fills it from memory, so both run the same loop, policy and
+// taint check and differ only in where the state lives.
+type loopEnv struct {
+	client   llm.Client
+	sessions agentloop.SessionStore
+	steps    agentloop.StepStore
+	calls    sandbox.CallCache
+	// grants is wrapped in onceGrants by the builder, as for the engine.
+	grants  sandbox.GrantStore
+	history taintHistory
+	// written is what this phase has buffered but not committed; nil when
+	// nothing is buffered.
+	written func() []agentloop.RunStep
+	rules   func(context.Context) (tenantPolicy, error)
+	stage   *effectStage
+	// observer is passed to the gate; nil in production.
+	observer sandbox.CallObserver
+	// wrapBuilder wraps the sandbox builder (the engine's warning about
+	// irreversible functions that are not Effects); nil is none.
+	wrapBuilder func(agentloop.SandboxBuilder) agentloop.SandboxBuilder
+	// now is the loop's clock; nil is time.Now.
+	now func() time.Time
+	// A simulation field belongs here once sandbox.Simulation exists, and is
+	// passed to the builder's gate beside observer.
+}
+
 // loopFor builds the loop for one phase of one agent. It is built per phase,
 // not per engine: every phase has its own buffered stores, and the model
 // client, the policy and the capabilities depend on the agent and its tenant.
 func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentloop.Loop, *effectStage) {
-	client := e.llmFor(ag, def)
+	// Effects stage into this phase's buffer and are written by its commit.
+	// Their cache records wait for the same commit: a record that outlived a
+	// rolled-back phase would answer the re-run from the cache, and the
+	// intent would be lost.
+	stage := &effectStage{}
+	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok })
+	env := loopEnv{
+		client:   e.llmFor(ag, def),
+		sessions: phase,
+		steps:    phase,
+		// Shared with the next phase through the database: a script that
+		// waited is re-run by a different phase, often a different process.
+		calls:   phase.Calls(),
+		grants:  e.store.Grants(),
+		history: e.store,
+		written: phase.Written,
+		rules:   e.tenantRules(ag),
+		stage:   stage,
+		wrapBuilder: func(b agentloop.SandboxBuilder) agentloop.SandboxBuilder {
+			return warnBuilder{SandboxBuilder: b, e: e}
+		},
+	}
+	return buildLoop(&e.opts, ag, def, env), stage
+}
+
+// buildLoop assembles the loop from parts, with no Postgres in sight.
+func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop {
+	client := env.client
 
 	// The core's defaults first, then the host's, so an application can
 	// replace one by name. The packs that need an engine (waiting) are not
@@ -43,21 +104,15 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 	for _, c := range agentloop.DefaultCapabilities(client, def.Model) {
 		caps[c.Name] = c
 	}
-	for name, c := range e.opts.Capabilities {
+	for name, c := range o.Capabilities {
 		if c.Name == "" {
 			c.Name = name
 		}
 		caps[name] = c
 	}
-	// Effects stage into this phase's buffer and are written by its commit.
-	// Their cache records wait for the same commit: a record that outlived a
-	// rolled-back phase would answer the re-run from the cache, and the
-	// intent would be lost.
-	stage := &effectStage{}
-	for name, ef := range e.opts.Effects {
-		caps[name] = effectCapability(name, ef, stage)
+	for name, ef := range o.Effects {
+		caps[name] = effectCapability(name, ef, env.stage)
 	}
-	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok })
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,
 		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) { return []sandbox.Pack{sandbox.SleepPack()}, nil },
@@ -81,7 +136,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 	// The allowlist is the definition's alone and never nil, so a definition
 	// that names no packs gets the always-on ones and nothing else.
 	enabled := nonNil(def.Packs)
-	grants := e.store.Grants()
+	grants := env.grants
 	maxCalls, maxBytes := defaultMaxCalls, defaultMaxResultBytes
 	if n := def.Limits.MaxCallsPerScript; n > 0 && n < maxCalls {
 		maxCalls = n
@@ -101,25 +156,29 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 			Approvals:      sandbox.SuspendingApprovals(),
 			MaxCalls:       maxCalls,
 			MaxResultBytes: maxBytes,
+			Observer:       env.observer,
 		},
 		store: grants,
 		specs: specs,
 	}
 
+	var sb agentloop.SandboxBuilder = builder
+	if env.wrapBuilder != nil {
+		sb = env.wrapBuilder(sb)
+	}
 	return agentloop.New(agentloop.Config{
 		LLM:            client,
-		Sessions:       phase,
-		Steps:          phase,
-		SandboxBuilder: warnBuilder{SandboxBuilder: builder, e: e},
-		Policy:         e.policyFor(ag, def, specs, phase),
-		// Shared with the next phase through the database: a script that
-		// waited is re-run by a different phase, often a different process.
-		CallCache:      phase.Calls(),
+		Sessions:       env.sessions,
+		Steps:          env.steps,
+		SandboxBuilder: sb,
+		Policy:         agentPolicy(env.rules, ag, def, specs, env.history, env.written),
+		CallCache:      env.calls,
 		Model:          def.Model,
 		MaxIterations:  def.Limits.MaxIterations,
-		RunTimeout:     e.phaseTimeout(def),
+		RunTimeout:     phaseTimeoutFor(o, def),
 		ScriptCheck:    scriptcheck.Check,
-		Redactor:       e.opts.Redactor,
-		TracerProvider: e.opts.TracerProvider,
-	}), stage
+		Redactor:       o.Redactor,
+		TracerProvider: o.TracerProvider,
+		Now:            env.now,
+	})
 }

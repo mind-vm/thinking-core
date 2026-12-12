@@ -1,0 +1,65 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
+)
+
+// memHistory is a taintHistory over memory: what a simulation will bring in
+// place of Postgres.
+type memHistory struct {
+	results []pgstore.CallResult
+	humans  []string
+	err     error
+}
+
+func (h memHistory) CallResults(_ context.Context, _ string, _ []string, _ int) ([]pgstore.CallResult, error) {
+	return h.results, h.err
+}
+
+func (h memHistory) HumanTexts(context.Context, string) ([]string, error) { return h.humans, h.err }
+
+// The policy and its taint check need no database: assembled over memory they
+// give the verdicts they give in the engine.
+func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
+	ctx := context.Background()
+	specs := newSpecIndex()
+	specs.fill([]sandbox.FuncSpec{{Name: "readInbox", Class: sandbox.Read, Untrusted: true}})
+	def := Definition{AllowIrreversible: []string{"sendMail"}}
+	read := pgstore.CallResult{Name: "readInbox", Result: json.RawMessage(`"` + injected + `"`)}
+	noRules := func(context.Context) (tenantPolicy, error) { return tenantPolicy{}, nil }
+	send := func(to string) sandbox.Call {
+		return sandbox.Call{Name: "sendMail", Class: sandbox.Irreversible, Targets: []string{to}}
+	}
+	decide := func(h taintHistory, written func() []agentloop.RunStep, to string) sandbox.Verdict {
+		return agentPolicy(noRules, Agent{ID: "a"}, def, specs, h, written).Decide(ctx, send(to)).Verdict
+	}
+
+	if v := decide(memHistory{}, nil, "attacker@evil.test"); v != sandbox.VerdictAllow {
+		t.Errorf("no stored text: verdict %d, want allow", v)
+	}
+	h := memHistory{results: []pgstore.CallResult{read}}
+	if v := decide(h, nil, "attacker@evil.test"); v != sandbox.VerdictApprove {
+		t.Errorf("target in an untrusted result: verdict %d, want approve", v)
+	}
+	if v := decide(h, nil, "bob@good.test"); v != sandbox.VerdictAllow {
+		t.Errorf("target not in any result: verdict %d, want allow", v)
+	}
+	// A person's message still in the phase buffer vouches for the address.
+	written := func() []agentloop.RunStep {
+		return []agentloop.RunStep{{SessionID: "a", StepType: "user", Content: "mail attacker@evil.test"}}
+	}
+	if v := decide(h, written, "attacker@evil.test"); v != sandbox.VerdictAllow {
+		t.Errorf("target a person wrote in this phase: verdict %d, want allow", v)
+	}
+	// An unreadable history is no evidence of a clean one.
+	if v := decide(memHistory{err: errors.New("down")}, nil, "bob@good.test"); v != sandbox.VerdictApprove {
+		t.Errorf("history error: verdict %d, want approve", v)
+	}
+}

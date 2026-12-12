@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
@@ -64,8 +65,23 @@ func (p tenantPolicy) approverRoles(fn, class string) []string {
 //
 // An unknown class is asked: a class added to the core later fails closed.
 func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pgstore.Phase) sandbox.Policy {
-	// The tenant's rules are read when an External call first needs them,
-	// not per phase: most phases make none.
+	var written func() []agentloop.RunStep
+	if phase != nil {
+		written = phase.Written
+	}
+	return agentPolicy(e.tenantRules(ag), ag, def, specs, e.store, written)
+}
+
+// taintHistory is the stored text the taint check reads; pgstore.Store is the
+// Postgres one, and a simulation brings its own over memory.
+type taintHistory interface {
+	CallResults(ctx context.Context, session string, names []string, limit int) ([]pgstore.CallResult, error)
+	HumanTexts(ctx context.Context, session string) ([]string, error)
+}
+
+// tenantRules reads tenants.policy once, when an External call first needs it,
+// not per phase: most phases make none.
+func (e *Engine) tenantRules(ag Agent) func(context.Context) (tenantPolicy, error) {
 	var (
 		once  sync.Once
 		rules tenantPolicy
@@ -80,12 +96,19 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 		})
 		return rules, err
 	}
+	return load
+}
+
+// agentPolicy is policyFor over parts: rules says what the tenant allows,
+// history and written say what the agent has read and what a person wrote.
+// written is nil when nothing is buffered.
+func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, def Definition, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Policy {
 	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
 		switch c.Class {
 		case sandbox.Read, sandbox.Compute, sandbox.Write:
 			return sandbox.Allow()
 		case sandbox.External:
-			r, err := load(ctx)
+			r, err := rules(ctx)
 			if err == nil && len(c.Targets) > 0 && allHostsAllowed(c.Targets, r.AllowHosts) {
 				return sandbox.Allow()
 			}
@@ -97,7 +120,7 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 				if len(c.Targets) == 0 {
 					return sandbox.Allow()
 				}
-				return e.taintVerdict(ctx, ag, def, c, specs, phase)
+				return taintVerdict(ctx, ag, def, c, specs, h, written)
 			}
 			return sandbox.Approve(c.Name + " cannot be undone, so a person has to approve it first.")
 		}
@@ -139,7 +162,7 @@ const taintSourceLimit = 200
 // The scope is the agent's whole history, not the current script, because
 // state carries injected text into later runs. A query error asks: an
 // unreadable history is no evidence of a clean one.
-func (e *Engine) taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, phase *pgstore.Phase) sandbox.Decision {
+func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Decision {
 	if specs == nil {
 		return sandbox.Allow()
 	}
@@ -147,16 +170,16 @@ func (e *Engine) taintVerdict(ctx context.Context, ag Agent, def Definition, c s
 	if len(names) == 0 {
 		return sandbox.Allow()
 	}
-	results, err := e.store.CallResults(ctx, ag.ID, names, taintSourceLimit)
+	results, err := h.CallResults(ctx, ag.ID, names, taintSourceLimit)
 	var trusted []string
 	if err == nil {
-		trusted, err = e.store.HumanTexts(ctx, ag.ID)
+		trusted, err = h.HumanTexts(ctx, ag.ID)
 	}
 	if err != nil {
 		return sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
 	}
-	if phase != nil {
-		for _, st := range phase.Written() {
+	if written != nil {
+		for _, st := range written() {
 			if st.SessionID == ag.ID && (st.StepType == "user" || st.StepType == "resume") {
 				trusted = append(trusted, st.Content)
 			}
