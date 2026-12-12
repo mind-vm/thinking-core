@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -292,8 +294,15 @@ func (e *Engine) failCrashed(ctx context.Context, job *river.Job[PhaseArgs], ag 
 	return tx.Commit(ctx)
 }
 
-// advance runs one planned phase of ag and settles it.
+// advance runs one planned phase of ag and settles it, inside the phase's span.
 func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agent, st step, more bool) (phaseOutcome, error) {
+	ctx, span, traceID := e.startPhase(ctx, ag)
+	out, err := e.advancePhase(ctx, job, ag, st, more, traceID)
+	e.endPhase(span, out, err)
+	return out, err
+}
+
+func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag Agent, st step, more bool, traceID string) (phaseOutcome, error) {
 	agentID := ag.ID
 	def, err := loadDefinition(ctx, e.pool, ag.TenantID, ag.DefinitionID, ag.DefinitionVersion)
 	if err != nil {
@@ -305,7 +314,7 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 	// that never existed.
 	phase := e.store.BeginPhase()
 	l, stage := e.loopFor(ag, def, phase)
-	req := agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, Resume: st.resume}
+	req := agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, Resume: st.resume, OnEvent: e.onLoopEvent(ctx)}
 	res, err := l.Step(ctx, req)
 
 	var inboxID int64
@@ -330,6 +339,10 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 		}
 	}
 
+	if e.tracing() {
+		name := map[agentloop.Phase]string{agentloop.PhaseThink: "think", agentloop.PhaseAct: "act"}[res.Phase]
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("workflow.phase", name))
+	}
 	in := classifyInput{Res: res, Err: err, Cause: context.Cause(ctx), Attempt: 1, MaxAttempts: maxAttempts}
 	if job != nil {
 		in.Attempt, in.MaxAttempts = job.Attempt, job.MaxAttempts
@@ -353,7 +366,7 @@ func (e *Engine) advance(ctx context.Context, job *river.Job[PhaseArgs], ag Agen
 		return outStop, nil
 	}
 
-	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job}
+	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID}
 	switch v.Action {
 	case actCommit:
 		spec.Flush = true

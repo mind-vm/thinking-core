@@ -294,6 +294,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 		eo.LLM, eo.Workers = client, *workers
 	}
+	tp, flushTraces := startTracing(ctx, log)
+	defer flushTraces()
+	eo.TracerProvider = tp
 	eng, err := workflow.New(eo)
 	if err != nil {
 		return err
