@@ -548,7 +548,7 @@ vergibt River sie neu; das Phasen-Modell hält diese Wartezeit kurz.
 | Phase | Inhalt | Ergebnis |
 | --- | --- | --- |
 | **0 – Core-Umbau** (**erledigt**, PR #39–#45 und #46) | Step-Log mit `seq`; Korrekturen als Steps; `Loop.Step` und `Run` als Treiber; State aus dem `SessionStore`; Schranke mit Klassen; Policy mit drei Ergebnissen; Suspend; `ScriptCheck`; `Date.now`/`Math.random` festhalten; alle Packs umgestellt | CLI, `serve` und `eval` laufen auf dem neuen Core, Bench-Ergebnisse unverändert |
-| **1 – Engine-Kern** | `workflow/`: Postgres-Stores (Contract zuerst), `agent_phase`-Worker mit einer Transaktion pro Phase, Lifecycle, Epoch, Freigaben, Timer, Kill, Budget, API, SSE | ein Agent wartet drei Tage auf eine Freigabe und arbeitet danach korrekt weiter |
+| **1 – Engine-Kern** (**erledigt**, PR #48–#56) | `workflow/`: Postgres-Stores (Contract zuerst), `agent_phase`-Worker mit einer Transaktion pro Phase, Lifecycle, Epoch, Freigaben, Timer, Kill, Budget, API, SSE | ein Agent wartet drei Tage auf eine Freigabe und arbeitet danach korrekt weiter |
 | **1.1 – Härtung** | Outbox, Taint-Heuristik, Injection-Korpus in CI, Worker als eigener Prozess mit cgroup, Watchdog | mehrere Kunden auf einer Instanz |
 | **2 – Isolation** | zweiter Executor hinter `SandboxBuilder` (QJS/wazero oder wasmtime) mit Speicherlimit; Sobek-Entscheidung nach Abschnitt 6 | nicht vertrauenswürdige Tenants |
 | **3 – Skalierung** | NATS für Events, River Pro für Fairness, falls nötig | `LISTEN/NOTIFY` trägt nicht mehr |

@@ -1,10 +1,10 @@
 # ADR-0023: Suspend is the one mechanism for waiting
 
 - **Status:** Exploring
-- **Confidence:** Low — built and verified end to end in the CLI, never run
-  across a restart or by an engine
+- **Confidence:** Medium — verified in the CLI and in the engine across a
+  worker restart and a mid-phase SIGKILL; not yet under real use
 - **Decided:** 2026-12-11
-- **Last reviewed:** 2026-12-11
+- **Last reviewed:** 2026-12-12
 - **Consumers:** the CLI (approvals and `ask()`), and the future engine
   ([ADR-0020](0020-workflow-engine-as-its-own-module.md)) for waits of days.
 
@@ -60,3 +60,7 @@ sessions exist.
 - 2026-12-11 — Written from #44 (sandbox), #45 (loop) and the CLI PR (#46).
   Touches [ADR-0007](0007-goja-synchronous-runtime.md), which says so in its
   own Revisions.
+- 2026-12-12 — Exercised by the workflow engine (Phase 1): an approval waits in
+  Postgres with no goroutine, survives a worker restart, and a decision resumes
+  the stored script with earlier calls replayed from the Postgres call cache
+  (#53, #56). Confidence Low → Medium.

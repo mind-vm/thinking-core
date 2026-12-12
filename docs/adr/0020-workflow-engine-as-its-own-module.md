@@ -1,9 +1,9 @@
 # ADR-0020: The workflow engine is its own module beside the core
 
 - **Status:** Exploring
-- **Confidence:** Low — reasoned and partly prepared, not built
+- **Confidence:** Medium — built and tested end to end (a worker killed mid-phase recovers), not yet run by a user
 - **Decided:** 2026-12-11
-- **Last reviewed:** 2026-12-11
+- **Last reviewed:** 2026-12-12
 - **Consumers:** the workflow engine described in
   [`docs/workflow/fachkonzept.md`](../workflow/fachkonzept.md), which does not
   exist yet. Today the only consumer of what Phase 0 prepared is the core's own
@@ -55,3 +55,9 @@ core's new seams are the part that costs on removal: they are exported.
 
 - 2026-12-11 — Written. Phase 0 of the Fachkonzept (#39–#46) shipped the core
   half; `workflow/` itself is not started.
+- 2026-12-12 — Phase 1 shipped the module (#49–#53, #55, #56): Postgres stores,
+  the `agent_phase` worker, approvals and input, budget, HTTP/SSE and the
+  `workflow` binary. It requires the released core (v0.10.1) and builds with
+  `GOWORK=off`. Confidence Low → Medium: an end-to-end test SIGKILLs a worker in
+  the middle of a phase and a new one finishes the agent with every side effect
+  run once. CI still only builds it; its tests need Postgres and run locally.
