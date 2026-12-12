@@ -155,7 +155,10 @@ func TestSimulationAnswerMatrix(t *testing.T) {
 							realAllowed := false
 							switch rm {
 							case realNil:
-								realAllowed = class == Compute
+								// A Compute function that declares Simulate or NoSimulation
+								// says its real run reaches out (ai spends money and sends
+								// data), so the default no longer frees it.
+								realAllowed = class == Compute && pk == pkAbsent
 							case realAll:
 								realAllowed = class == Read || class == Compute
 							case realReadOnly:
@@ -695,5 +698,79 @@ func TestSimulationGaps(t *testing.T) {
 	}
 	if SimulationGaps(nil) != nil || SimulationGaps(specs[:3]) != nil {
 		t.Error("no gap should give nil")
+	}
+}
+
+// Real's default (nil) frees only a Compute function that makes no statement
+// about simulation. One that declares Simulate or NoSimulation (ai: a paid
+// model call that sends data out) runs for real only when Real names it.
+func TestDeclaredComputeIsNotRealByDefault(t *testing.T) {
+	for _, decl := range []string{"none", "NoSimulation", "Simulate"} {
+		for _, real := range []string{"nil", "allows"} {
+			var ran int
+			spec := FuncSpec{Name: "ai", Class: Compute, Handler: func(Call) (any, error) { ran++; return "real", nil }}
+			switch decl {
+			case "NoSimulation":
+				spec.NoSimulation = "a model call spends money and sends data out"
+			case "Simulate":
+				spec.Simulate = func(Call, *SimState) (any, error) { return nil, ErrNoSimulation }
+			}
+			sim := &Simulation{}
+			if real == "allows" {
+				sim.Real = func(sp FuncSpec) bool { return sp.Name == "ai" }
+			}
+			s := simSandbox(t, sim, spec)
+			logs, _, err := exec(s, `try { log(ai()) } catch (e) { log("gap") }`)
+			wantReal := decl == "none" || real == "allows"
+			if err != nil || (logs == "real") != wantReal || (ran == 1) != wantReal {
+				t.Errorf("decl=%s real=%s: logs %q ran %d err %v", decl, real, logs, ran, err)
+			}
+		}
+	}
+}
+
+// The replay cache never stores a Sensitive Read, External or Compute call, so
+// a re-run asks the scenario again; a Sensitive Write leaves only a marker and
+// replays null. A Simulate of a Sensitive function must therefore be idempotent.
+func TestSensitiveSimulatedCallsReplayAsTheCacheDoes(t *testing.T) {
+	counts := map[string]int{}
+	sim := &simulatorFunc{fn: func(c Call, _ *SimState) (any, bool, error) {
+		counts[c.Name]++
+		return fmt.Sprintf("%s-%d", c.Name, counts[c.Name]), true, nil
+	}}
+	st, _ := NewSimState(nil)
+	cache := NewMemoryCallCache()
+	mk := func() *Sandbox {
+		s := New()
+		s.SetSession(Session{ID: "sess", Seq: 1})
+		s.SetReplayCache(cache)
+		h := func(Call) (any, error) { t.Error("real handler ran"); return nil, nil }
+		s.Func(FuncSpec{Name: "sr", Class: Read, Sensitive: true, Handler: h})
+		s.Func(FuncSpec{Name: "sw", Class: Write, Sensitive: true, Handler: h})
+		s.Func(FuncSpec{Name: "x", Class: Write, Simulate: func(Call, *SimState) (any, error) { return "x", nil }, Handler: h})
+		s.SetGate(GateConfig{Approvals: SuspendingApprovals(), Simulation: &Simulation{Scenario: sim, State: st}})
+		s.policy = PolicyFunc(func(_ context.Context, c Call) Decision {
+			if c.Name == "x" {
+				return Approve("check")
+			}
+			return Allow()
+		})
+		return s
+	}
+	script := `const a = sr(); const b = sw(); x(); log(a + "|" + b)`
+	if _, _, err := exec(mk(), script); !errors.As(err, new(*Suspension)) {
+		t.Fatalf("want a suspension, got %v", err)
+	}
+	s := mk()
+	s.SetResolutions(map[int]Resolution{2: {Kind: "granted"}})
+	logs, _, err := exec(s, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["sr"] != 2 || counts["sw"] != 1 {
+		t.Errorf("scenario consulted sr=%d sw=%d, want 2 and 1", counts["sr"], counts["sw"])
+	}
+	if logs != "sr-2|undefined" {
+		t.Errorf("logs %q, want the re-simulated Read and a Write replayed as nothing", logs)
 	}
 }

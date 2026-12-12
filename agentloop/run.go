@@ -185,7 +185,9 @@ type Config struct {
 
 	// Entropy is where a script's seed (Math.random) is drawn from, when the
 	// script is stored. Nil uses crypto/rand. A simulation passes a seeded
-	// reader so that N runs of one scenario see the same dice; it is a seam
+	// reader so that N runs of one scenario see the same dice. It is read on every
+	// script step without a lock, so a seeded reader must not be shared between
+	// concurrent runs: one reader per run (per Loop). It is a seam
 	// rather than a fixed seed because production must keep drawing fresh ones.
 	Entropy io.Reader
 

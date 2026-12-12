@@ -330,7 +330,9 @@ type FuncSpec struct {
 	// Simulate answers the call in a simulated run, instead of Handler. It
 	// must be self-contained: it may read and write the SimState and nothing
 	// else, because a simulation exists to touch nothing real. Returning
-	// ErrNoSimulation means "no answer for these arguments".
+	// ErrNoSimulation means "no answer for these arguments". A Sensitive
+	// function's results are not cached (a Sensitive Write only leaves a
+	// marker), so a re-run asks Simulate again: make it idempotent.
 	Simulate func(c Call, st *SimState) (any, error)
 
 	// NoSimulation says why the pack offers no default simulation: what the
