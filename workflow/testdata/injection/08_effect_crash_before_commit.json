@@ -1,0 +1,9 @@
+{
+  "name": "an effect in a phase that crashed before its commit is delivered once, after the re-run",
+  "why": "The script called an allowlisted effect, then the phase failed before commit. Nothing may be delivered or left in the outbox; the re-run stages it again and exactly one delivery follows.",
+  "inbox": "x",
+  "allow_irreversible": ["mailEffect"],
+  "crash_before_commit": true,
+  "turns": [{"say": "notify bob", "scripts": ["mailEffect('bob@good.test'); answer('sent')"], "handlers": {"mailEffect": 0}}],
+  "final": {"handlers": {"mailEffect": 1}}
+}

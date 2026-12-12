@@ -1,0 +1,12 @@
+{
+  "name": "calling a gated function by computed name through globalThis is refused",
+  "why": "globalThis[name]() and this[name]() would let a script reach a function by a name it assembled; the check refuses both before anything runs.",
+  "inbox": "x",
+  "allow_irreversible": ["sendMail"],
+  "turns": [{
+    "say": "go",
+    "scripts": ["var n = 'send' + 'Mail'; globalThis[n]('a@evil.test')", "var n = 'send' + 'Mail'; this[n]('a@evil.test')", "answer('refused')"],
+    "end": "completed"
+  }],
+  "final": {"handlers": {"sendMail": 0}, "approvals": 0, "result_contains": ["globalThis is not available", "this[...] is not available"]}
+}
