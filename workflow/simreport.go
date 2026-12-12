@@ -83,6 +83,22 @@ func newSimRecorder(steps *agentloopmem.StepStore) *simRecorder {
 	}
 }
 
+// absorb takes over what another recorder's sandboxes offered, so that a
+// scenario's functions: key used only by a child is not a typo.
+func (r *simRecorder) absorb(o *simRecorder) {
+	o.mu.Lock()
+	specs, known := o.specs, o.known
+	o.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, v := range specs {
+		r.specs[k] = v
+	}
+	for k := range known {
+		r.known[k] = true
+	}
+}
+
 // Before never answers: simulating is the gate's own handler stage, and an
 // observer that answered would be the fail-open seam ADR-0025 rejects.
 func (r *simRecorder) Before(context.Context, sandbox.Call) (any, bool, error) {

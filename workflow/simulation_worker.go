@@ -101,7 +101,7 @@ func (e *Engine) simulateJob(ctx context.Context, args SimulationRunArgs, scJSON
 	if err != nil {
 		return res, fmt.Errorf("stored scenario: %w", err)
 	}
-	doc, err := readSnapshot(defJSON)
+	doc, agents, err := readSnapshot(defJSON)
 	if err != nil {
 		return res, fmt.Errorf("stored definition: %w", err)
 	}
@@ -109,7 +109,7 @@ func (e *Engine) simulateJob(ctx context.Context, args SimulationRunArgs, scJSON
 		return res, err
 	}
 	o := withSimDefaults(e.opts)
-	in := SimulationInput{Scenario: sc, Definition: doc.definition(), Policy: json.RawMessage(polJSON)}
+	in := SimulationInput{Scenario: sc, Definition: doc.definition(), Policy: json.RawMessage(polJSON), Agents: agents}
 	res = simulateRun(ctx, o, in, args.Run)
 
 	// As Simulate does, and per run: the report leaves through here.

@@ -54,6 +54,9 @@ func Evaluate(e *Expect, r *Result) ExpectResult {
 	if e.Output != nil {
 		checkOutput(e.Output, r, add)
 	}
+	if len(e.Agents) > 0 {
+		checkAgents(e.Agents, r, add)
+	}
 	checkGaps(e.AllowGaps, r, add)
 
 	out := ExpectResult{Passed: true, Checks: checks}
@@ -80,8 +83,38 @@ func checkWaitingFor(w *WaitingFor, r *Result, add addFn) {
 		add("waiting_for", false, "expected the run to wait for %s, but it is %s", describeWait(w.Kind, w.Call), r.Status)
 		return
 	}
-	ok := got.Kind == w.Kind && (w.Call == "" || got.Call == w.Call)
-	add("waiting_for", ok, "expected %s, got %s", describeWait(w.Kind, w.Call), describeWait(got.Kind, got.Call))
+	ok := got.Kind == w.Kind && (w.Call == "" || got.Call == w.Call) && (w.Agent == "" || got.Agent == w.Agent)
+	add("waiting_for", ok, "expected %s, got %s", describeWait(w.Kind, w.Call)+inAgent(w.Agent), describeWait(got.Kind, got.Call)+inAgent(got.Agent))
+}
+
+func inAgent(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " in agent " + name
+}
+
+// checkAgents counts the agents of a name (ended in Status, if given) like
+// calls are counted: no count means at least one.
+func checkAgents(want []AgentExpect, r *Result, add addFn) {
+	for _, w := range want {
+		n := 0
+		var seen []string
+		for _, a := range r.Agents {
+			if a.Name != w.Name {
+				continue
+			}
+			seen = append(seen, a.Status)
+			if w.Status == "" || a.Status == w.Status {
+				n++
+			}
+		}
+		what := w.Name
+		if w.Status != "" {
+			what += " " + w.Status
+		}
+		add("agents."+what, countOK(w.Count, n), "expected %s, found %d (this workflow's runs of %s: %s)", describeCount(w.Count), n, w.Name, list(seen))
+	}
 }
 
 func describeWait(kind, call string) string {

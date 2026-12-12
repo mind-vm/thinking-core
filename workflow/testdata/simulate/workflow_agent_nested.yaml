@@ -1,0 +1,29 @@
+# agent() run for real: the child is the pinned definition, with its own
+# policy, sandbox and script check, and only its model is scripted. The CRM is
+# the world's, so the scenario answers it, once, for the child.
+name: wf-agent-nested
+definition:
+  id: lookup-flow
+  kind: workflow
+  agents: [thinker]
+  code: |
+    stage("ask");
+    const r = agent("thinker", "4711");
+    return { reply: r };
+input: null
+agents:
+  thinker:
+    llm:
+      - script: |
+          const k = crm.lookup("4711");
+          answer("customer " + k.id)
+functions:
+  crm.lookup: { returns: { id: "K-7" } }
+expect:
+  status: completed
+  stages: [ask]
+  output: { reply: "customer K-7" }
+  agents:
+    - { name: thinker, count: 1, status: completed }
+  calls:
+    - { call: crm.lookup, count: 1 }

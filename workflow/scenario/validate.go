@@ -54,8 +54,14 @@ func (s *Scenario) Validate() error {
 	}
 	if wf {
 		validateWorkflowParts(s, add)
-	} else if e := s.Expect; e != nil && (e.Stages != nil || e.Output != nil) {
-		add("expect", "stages and output are a workflow's; this scenario runs an agent")
+		validateAgents(s.Agents, add)
+	} else {
+		if e := s.Expect; e != nil && (e.Stages != nil || e.Output != nil || e.Agents != nil) {
+			add("expect", "stages, output and agents are a workflow's; this scenario runs an agent")
+		}
+		if len(s.Agents) > 0 {
+			add("agents", "answer the children of a workflow; this scenario runs an agent")
+		}
 	}
 
 	switch s.ModelKind() {
@@ -125,6 +131,40 @@ func validateWorkflowParts(s *Scenario, add func(string, string, ...any)) {
 	}
 	if len(s.State) > 0 {
 		add("state", "a workflow's state is its input; give input instead")
+	}
+}
+
+func validateAgents(m map[string]AgentAnswer, add func(string, string, ...any)) {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		a := m[name]
+		p := "agents." + name
+		if name == "" {
+			add("agents", "an agent needs a name")
+			continue
+		}
+		forms := a.Answer.set()
+		if len(a.LLM) > 0 {
+			forms++
+		}
+		switch {
+		case forms == 0:
+			add(p, "needs one of returns, error or llm")
+		case forms > 1:
+			add(p, "returns, error and llm are exclusive: give exactly one")
+		}
+		for i, r := range a.LLM {
+			switch {
+			case r.Script == "" && r.Text == "":
+				add(p+".llm["+strconv.Itoa(i)+"]", "needs script or text")
+			case r.Script != "" && r.Text != "":
+				add(p+".llm["+strconv.Itoa(i)+"]", "script and text are exclusive")
+			}
+		}
 	}
 }
 
@@ -199,6 +239,18 @@ func validateExpect(e *Expect, add func(string, string, ...any)) {
 			add(p, "needs a call name")
 		}
 		validateCount(p, c.Count, add)
+	}
+	for i, a := range e.Agents {
+		p := "expect.agents[" + strconv.Itoa(i) + "]"
+		if a.Name == "" {
+			add(p, "needs an agent name")
+		}
+		validateCount(p, a.Count, add)
+		switch a.Status {
+		case "", StatusCompleted, StatusFailed, StatusWaiting:
+		default:
+			add(p+".status", "%q is not completed, failed or waiting", a.Status)
+		}
 	}
 	for i, n := range e.Stages {
 		if n == "" {
