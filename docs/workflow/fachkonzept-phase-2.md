@@ -442,18 +442,99 @@ So wird ausgerollt:
   `workflow workflow put`) die neue Version.
 - Ein Schattenlauf vor dem Go-live ist optional.
 
-## 20. Grafische Ansicht (später)
+## 20. Das Diagramm ist die Sicht des Kunden
 
-Ein Editor mit Kästen und Pfeilen ist für Fachanwender nützlich. Er bleibt
-aber eine Ansicht: Er erzeugt aus einfachen Mustern Code (Sequenz,
-Verzweigung, Freigabe, parallele Schritte, Warten auf Signal) und zeigt
-bestehenden Code als Graph, soweit er diesen Mustern folgt. Die Quelle der
-Wahrheit bleibt der Code, weil nur er sich reviewen, versionieren und mit
-Szenarien testen lässt.
+Kunden sollen einen Workflow nicht als JavaScript sehen müssen, sondern als
+Diagramm (Entscheidung vom 12.12.2026). Der Code bleibt die Quelle der
+Wahrheit, weil nur er sich reviewen, versionieren und mit Szenarien testen
+lässt. Das Diagramm ist aber nicht mehr eine spätere Zugabe, sondern das, was
+Kunden freigeben und im Betrieb verfolgen.
 
-Klassisches Flow-Based Programming mit Ports und Datenströmen passt nicht.
-Geschäftsabläufe bestehen vor allem aus Warten, mit wenigen und kleinen Daten.
-Für Datenströme ist Flow-Based Programming gemacht, für Wartezustände nicht.
+### 20.1 Erzeugt, nie gezeichnet
+
+Das Diagramm wird aus dem Code erzeugt, mit dem Parser, mit dem die Sandbox
+das Skript ausführt (`github.com/dop251/goja/parser`, schon im Code-Check im
+Einsatz). Es kann deshalb nie etwas anderes zeigen als das, was läuft. Ein
+von Hand gepflegtes Diagramm würde früher oder später vom Code abweichen, und
+der Kunde hätte etwas freigegeben, das so nicht ausgeführt wird.
+
+| Code | Im Diagramm |
+| --- | --- |
+| `stage("prüfung")` | Abschnitt mit diesem Namen; alles bis zur nächsten `stage` gehört hinein |
+| `agent("klassifizieren", …)` | Schritt „Klassifizieren“ mit der Beschreibung aus der Agent-Definition |
+| `approve("finance", …)` | Freigabe durch die Rolle „finance“ |
+| `if` / `else`, `switch` | Verzweigung mit Bedingung (siehe 20.2) |
+| `all([…])`, `race([…])` | parallele Zweige, die sich wieder treffen |
+| `sleep`, `signal` | Warten auf Zeit oder Ereignis, mit Frist |
+| Effect (`notify`, …) | Aktion nach außen, z. B. „Mail an Kunde“ |
+| `return` / `answer` | Ende mit Ergebnis |
+| alles andere | ein Kasten „Verarbeitung“, aufklappbar zum Code für Fachleute |
+
+### 20.2 Beschriftungen, die ein Kunde versteht
+
+Aus `k.betrag > 10000` lässt sich „Betrag über 10 000 €“ nicht immer sicher
+ableiten. Deshalb gilt:
+
+- **Namen kommen aus dem Code und den Definitionen:** `stage`-Namen, die
+  Beschreibungen der Agent-Definitionen, Rollen, Effect-Namen. Das ist
+  deterministisch.
+- **Bedingungen bekommen eine Beschriftung im Code:**
+  `if (when("Betrag über 10 000 €", k.betrag > 10000))`. `when` gibt nur den
+  Wert zurück; der Text ist für das Diagramm. Der Assistent schreibt diese
+  Beschriftungen mit, der Code-Check verlangt sie für jede Verzweigung im
+  Workflow.
+- **Wenn eine Beschriftung fehlt,** zeigt das Diagramm die Bedingung als
+  Ausdruck an. Der Mangel ist sichtbar, und es wird nichts erfunden.
+
+### 20.3 Drei Verwendungen
+
+1. **Freigabe durch den Kunden (Teil C, Schritt 6).** Der Kunde sieht nicht den
+   Diff, sondern:
+   - das Diagramm;
+   - die bestätigten Abnahmekriterien;
+   - die Szenarien als Geschichten („Rechnung über 12 500 €: Freigabe durch
+     Buchhaltung, Mail an Kunde“);
+   - welche Zweige in welchem Szenario liefen. Ein grauer Zweig ist
+     ungetestet, und genau dort fragt der Kunde nach.
+
+   Der Code-Diff bleibt für Fachleute und den Assistenten.
+2. **Betrieb.** Jede Instanz zeigt ihren Stand im Diagramm: aktueller
+   Abschnitt, „wartet seit 2 Tagen auf Freigabe durch Buchhaltung“. Das kommt
+   aus den Ereignissen, die die Engine schon schreibt, ergänzt um die Position
+   im Code.
+3. **Änderungen.** Bei einer neuen Version zeigt das Diagramm, was sich
+   geändert hat (Schritte neu, entfallen, anders verzweigt). Das ist die
+   Grundlage, auf der der Kunde eine Änderung freigibt.
+
+### 20.4 Was dafür gebaut wird
+
+- **Engine:** `GET /v1/workflows/{id}/diagram` und `workflow diagram` liefern
+  das Diagramm als JSON (Knoten, Kanten, Beschriftungen, Position im Code).
+  Mermaid gibt es als Export. Gezeichnet wird in der Oberfläche, nicht in der
+  Engine.
+- **Core:** Ein Aufruf im Simulationsbericht und im Feed trägt seine
+  Position im Skript (Zeile, Spalte). goja kennt sie zur Laufzeit. Damit
+  lassen sich Abdeckung und Stand einer Instanz auf das Diagramm legen. Das
+  ist additiv und ändert keinen Prompt.
+- **Code-Check:** Für Workflows (nicht für Agent-Skripte) gelten Beschriftung
+  und Struktur als Pflicht: `when` an jeder Verzweigung, keine Aufrufe der
+  Welt außerhalb der erlaubten Bausteine.
+
+### 20.5 Bearbeiten im Diagramm
+
+Später sollen Kunden einfache Änderungen im Diagramm machen können:
+- eine Schwelle ändern,
+- eine Freigabe hinzufügen,
+- eine Frist verlängern.
+
+Das Diagramm erzeugt daraus eine Änderung am Code. Sie geht durch dieselbe
+Prüfschleife wie jede andere: Code-Check, Szenarien und Freigabe. Strukturelle
+Änderungen außerhalb dieser Muster macht der Assistent im Code, nicht das
+Diagramm.
+
+Klassisches Flow-Based Programming mit Ports und Datenströmen bleibt die
+falsche Grundlage. Geschäftsabläufe bestehen vor allem aus Warten, mit wenigen
+und kleinen Daten.
 
 ## 21. Leitbeispiel
 
@@ -475,6 +556,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
 | **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
+| **2.3a Diagramm** | Diagramm aus dem AST (JSON, Mermaid-Export), `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
 | **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |
 | **2.5 Schattenlauf** | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
@@ -487,8 +569,8 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
   Observer und kein Flag (Abschnitte 3 und 4).
 - **Ein Workflow ist deterministischer Code; die Welt erreicht er nur über
   Agents, Effects und Freigaben** (Regel 2).
-- **Code ist die Quelle der Wahrheit, ein Graph nur eine Ansicht** (Abschnitt
-  20).
+- **Code ist die Quelle der Wahrheit; das Diagramm wird aus ihm erzeugt und ist
+  die Sicht des Kunden** (Abschnitt 20).
 - **Instanzen laufen mit ihrer Startversion zu Ende** (Abschnitt 13).
 - **Ein Assistent darf Workflows entwerfen und simulieren, aber nie
   veröffentlichen; Abnahmekriterien kommen vor dem Code** (Abschnitte 16–18).
