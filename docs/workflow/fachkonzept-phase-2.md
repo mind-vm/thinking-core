@@ -1,6 +1,6 @@
 # Fachkonzept Phase 2: Simulation und Workflows als Code
 
-Stand: 12.12.2026 · Status: Entwurf zur Abstimmung · Grundlage:
+Stand: 12.12.2026 · Status: abgestimmt in der Richtung, Details offen (Abschnitt 24) · Grundlage:
 [Fachkonzept](fachkonzept.md), [Bericht Phase 1.1](bericht-phase-1-1.md)
 
 ## 0. Worum es geht
@@ -369,9 +369,17 @@ geht er live:
    Vorversion, den Bericht aller Läufe und die Abdeckung (welcher Zweig und
    welche Stufe in welchem Szenario lief).
 7. **Scharf schalten:** Ein Prinzipal mit passender Rolle veröffentlicht die
-   Version. Optional folgt zuerst ein Schattenlauf (Modus 3) oder eine
-   Probezeit, in der jeder Effekt der ersten N Instanzen eine Freigabe
-   braucht.
+   Version. Es gibt keine Probezeit, in der Effekte einzeln freigegeben werden
+   müssten (Entscheidung vom 12.12.2026). Die ersten Instanzen einer neuen
+   Version laufen aber **unter Beobachtung**:
+   - ihre Ereignisse tragen die Version und das Merkmal `watched`;
+   - ein eigenes Webhook-Ereignis meldet Start, Abschluss und jeden Fehler;
+   - im Tracing sind sie markiert;
+   - ein Kill aller Instanzen einer Version (`kill --version`) setzt sie
+     sofort außer Kraft.
+
+   Die Beobachtung endet nach N erfolgreich abgeschlossenen Instanzen
+   (Standard 20) oder per Hand.
 
 ### 17. Warum der Assistent sich nicht selbst bestätigen darf
 
@@ -499,9 +507,10 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
    belasten oder ein eigenes Budget haben?
 5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
    Wiederholung aufgezeichneter Läufe?
-6. **Probezeit nach dem Scharfschalten:** Soll jeder Effekt der ersten N
-   Instanzen einer neuen Version eine Freigabe brauchen? Wenn ja, wie groß
-   soll N sein?
-7. **Wo der Assistent arbeitet:** in der Engine, also über die API, oder
-   zunächst lokal im CLI gegen eine Simulations-Engine, bevor es eine
-   Oberfläche gibt?
+
+Entschieden am 12.12.2026:
+- **Keine blockierende Probezeit**, sondern Beobachtung der ersten Instanzen
+  einer neuen Version (Abschnitt 16, Schritt 7).
+- **Der Assistent arbeitet von Anfang an über die API der Engine**, nicht
+  lokal im CLI. Simulationen (`POST /v1/simulations`) sind deshalb Teil von
+  Phase 2.1 und nicht nur ein CLI-Befehl.
