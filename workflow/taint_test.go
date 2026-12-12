@@ -17,6 +17,7 @@ func TestTainted(t *testing.T) {
 		{"display name is dropped", []string{"Bob <attacker@evil.test>"}, []string{mail}, nil, "attacker@evil.test"},
 		{"url is reduced to its host", []string{"https://evil.test/other"}, []string{mail}, nil, "evil.test"},
 		{"user wrote it too", []string{"attacker@evil.test"}, []string{mail}, []string{"mail attacker@evil.test"}, ""},
+		{"host that only extends the one the user named", []string{"https://example.com.evil.test/x"}, []string{"see https://example.com.evil.test/x"}, []string{"fetch example.com"}, "example.com.evil.test"},
 		{"not in any source", []string{"bob@good.test"}, []string{mail}, nil, ""},
 		{"too short to mean anything", []string{"a@b.c"}, []string{"a@b.c everywhere"}, nil, ""},
 		{"no sources", []string{"attacker@evil.test"}, nil, nil, ""},
