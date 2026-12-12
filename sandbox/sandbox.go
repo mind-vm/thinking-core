@@ -51,20 +51,21 @@ type Sandbox struct {
 	session       Session
 	specs         []*FuncSpec
 	specByName    map[string]*FuncSpec
-	calls         int             // gated calls made by the running script
-	site          siteBase        // reads call positions back into the caller's code
-	declined      map[string]bool // approvals a person refused during this sandbox's life
-	execCtx       context.Context // the running script's context; nil outside Execute
-	answered      bool            // answer() was called during this Execute
-	answerText    string          // the value passed to answer(), stringified
-	corePrompt    string          // replaces defaultCorePrompt when set
-	blocks        []string        // the reply's data blocks, injected as `blocks` next turn
-	userOutput    bool            // print/done/exit are the user channel; see EnableUserOutput
-	printed       []string        // print() output for the user, across scripts
-	doneCalled    bool            // done() or exit() was called during this ExecuteTurn
-	doneMessage   string          // the message passed to done() or exit()
-	turnEffects   []string        // file writes and commands this script made; see TurnEffects
-	exitGuard     func() error    // consulted by done()/exit(); see SetExitGuard
+	calls         int               // gated calls made by the running script
+	site          siteBase          // reads call positions back into the caller's code
+	siteBuf       []goja.StackFrame // reused by callSites
+	declined      map[string]bool   // approvals a person refused during this sandbox's life
+	execCtx       context.Context   // the running script's context; nil outside Execute
+	answered      bool              // answer() was called during this Execute
+	answerText    string            // the value passed to answer(), stringified
+	corePrompt    string            // replaces defaultCorePrompt when set
+	blocks        []string          // the reply's data blocks, injected as `blocks` next turn
+	userOutput    bool              // print/done/exit are the user channel; see EnableUserOutput
+	printed       []string          // print() output for the user, across scripts
+	doneCalled    bool              // done() or exit() was called during this ExecuteTurn
+	doneMessage   string            // the message passed to done() or exit()
+	turnEffects   []string          // file writes and commands this script made; see TurnEffects
+	exitGuard     func() error      // consulted by done()/exit(); see SetExitGuard
 	// console state, scoped to the runtime's lifetime (a turn): counters for
 	// console.count, start times for console.time, and the current group nesting
 	// depth for console.group/groupEnd indentation.
@@ -647,7 +648,7 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	// The script runs in a closure of its own, so a top-level const may be
 	// declared again next turn. state itself cannot be replaced (its setter
 	// throws), so what the script changed inside it is what carries.
-	s.site = siteBase{lines: strings.Count(code, "\n") + 1}
+	s.site = siteBase{lines: countLines(code)}
 	_, runErr := s.runtime.RunString("(function(){\n" + code + "\n})()")
 	// A halt is decided by what the sandbox recorded, never by the interrupt
 	// value: the exec timeout or the context may have interrupted after it,

@@ -162,7 +162,8 @@ type Call struct {
 	// Index is the call's position among this script's gated calls, from 0.
 	Index int
 	// Sites is where in the script this call was made, innermost first:
-	// Sites[0] is the "(" of the call itself, the rest are the open calls of
+	// Sites[0] is the call itself (the "(" of an ordinary call; see callSites
+	// for the exceptions), the rest are the open calls of
 	// the callers (a helper function's caller, and so on). Positions count
 	// from 1 and are relative to the code given to ExecuteTurnContext; Execute
 	// reports them against the code as written, undoing its auto-return.

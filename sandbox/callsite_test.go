@@ -184,3 +184,38 @@ func BenchmarkGatedCall(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkGatedCallDeepStack(b *testing.B) {
+	s := New()
+	s.Func(FuncSpec{Name: "f", Class: Compute, Handler: func(Call) (any, error) { return 1, nil }})
+	code := "function r(n){ return n == 0 ? f() : r(n - 1) }\nfor (let i = 0; i < 100; i++) r(400)"
+	for i := 0; i < b.N; i++ {
+		if _, _, err := s.ExecuteTurn(code, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// goja ends a line at \n, \r\n, a lone \r, U+2028 and U+2029 — inside string
+// literals too — so the line count must follow, or a call on a later line
+// is judged to lie outside the code and loses its position.
+func TestCallSitesLineTerminatorsLikeGoja(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code string
+		want Pos
+	}{
+		"lone CR":             {"var a=1;\rf()", Pos{2, 2}},
+		"CRLF is one":         {"var a=1;\r\nf()", Pos{2, 2}},
+		"U+2028 in a string":  {"var a='x y';\nf()", Pos{3, 2}},
+		"U+2029 in a string":  {"var a='x y';\nf()", Pos{3, 2}},
+		"mixed, call on last": {"1;\r\n2;\r3;\n4; 5;\nf()", Pos{6, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, calls, _ := siteSandbox(t)
+			run(t, s, tc.code)
+			if len(*calls) != 1 || !reflect.DeepEqual((*calls)[0].Sites, []Pos{tc.want}) {
+				t.Errorf("calls = %d, sites = %v, want %v", len(*calls), (*calls)[0].Sites, tc.want)
+			}
+		})
+	}
+}
