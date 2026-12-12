@@ -9,6 +9,7 @@ import (
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/file"
 	"github.com/dop251/goja/parser"
+	"github.com/dop251/goja/token"
 )
 
 // asyncPrefix is prefix with the one word that lets `await` parse. It has the
@@ -29,12 +30,13 @@ var builtins = map[string]bool{
 // touch; each says what to do instead, because the model that reaches for
 // them has the agent-script habit.
 var reserved = map[string]string{
-	"answer": "a workflow ends with `return value`, not answer()",
-	"done":   "a workflow ends with `return value`, not done()",
-	"exit":   "a workflow ends with `return value`, not exit()",
-	"state":  "a workflow is rerun from the top and replays its calls from the cache, so keep values in variables; it has no `state`",
-	"call":   "call a gated function directly, as `createInvoice(k)`; there is no call()",
-	"signal": "signal() is not available yet: wait with `sleep(ms(\"30d\"))` and then read the status with a function call",
+	"globalThis": "builtins are called only by name, as `agent(...)`; the global object is a way to reach them under another name",
+	"answer":     "a workflow ends with `return value`, not answer()",
+	"done":       "a workflow ends with `return value`, not done()",
+	"exit":       "a workflow ends with `return value`, not exit()",
+	"state":      "a workflow is rerun from the top and replays its calls from the cache, so keep values in variables; it has no `state`",
+	"call":       "call a gated function directly, as `createInvoice(k)`; there is no call()",
+	"signal":     "signal() is not available yet: wait with `sleep(ms(\"30d\"))` and then read the status with a function call",
 }
 
 // CheckWorkflow returns an error naming the first rule a workflow script
@@ -101,6 +103,12 @@ type wfChecker struct {
 	// run at depth 0 (or as an all/race thunk), because the diagram reads a
 	// function body as "code", not as a step.
 	depth int
+	// thisDepth counts the non-arrow functions around the walk: at 0, `this`
+	// is the global object of the wrapper, an alias route to the builtins.
+	thisDepth int
+	// noBranch is above 0 inside the right operand of ||, && and ??, where a
+	// waiting call would be a branch the diagram cannot label.
+	noBranch int
 	// The three sets hold calls a parent construct has already vouched for;
 	// a builtin call found outside its set is somewhere it must not be.
 	stageOK, contOK, thunkOK map[*ast.CallExpression]bool
@@ -187,6 +195,8 @@ func (c *wfChecker) node(n any) bool {
 			c.reject(x.Function, "async functions and generators are not available in a workflow: every call waits by itself. Write a plain function.")
 			return true
 		}
+		c.thisDepth++
+		defer func() { c.thisDepth-- }()
 		c.fn(func() {
 			c.walk(reflect.ValueOf(x.Name))
 			c.walk(reflect.ValueOf(x.ParameterList))
@@ -219,7 +229,52 @@ func (c *wfChecker) node(n any) bool {
 		}
 	case *ast.FieldDefinition:
 		if !x.Computed {
+			c.thisDepth++
 			c.fn(func() { c.walk(reflect.ValueOf(x.Initializer)) })
+			c.thisDepth--
+			return true
+		}
+	case *ast.WithStatement:
+		c.reject(x.With, "with is not available: it can rebind any name, including the builtins, at run time. Use plain variables.")
+		return true
+	case *ast.ThisExpression:
+		if c.thisDepth == 0 {
+			c.reject(x.Idx, "`this` at the top of a workflow is the global object, which would reach the builtins under another name. Builtins are called only by name, as `agent(...)`; use a variable instead.")
+		}
+		return true
+	case *ast.BracketExpression:
+		if name, ok := literalKey(x.Member); ok && builtins[name] {
+			c.reject(x.Idx0(), "[%q] reaches a workflow builtin by lookup. Builtins are called only by name, as `%s(...)`.", name, name)
+			return true
+		}
+	case *ast.ObjectPattern:
+		for _, p := range x.Properties {
+			if k, ok := p.(*ast.PropertyKeyed); ok {
+				name, lit := literalKey(k.Key)
+				if id, isID := k.Key.(*ast.Identifier); isID && !k.Computed {
+					name, lit = string(id.Name), true
+				}
+				if lit && builtins[name] {
+					c.reject(k.Key.Idx0(), "destructuring %q pulls a workflow builtin out of an object. Builtins are called only by name, as `%s(...)`.", name, name)
+					return true
+				}
+			}
+		}
+	case *ast.BinaryExpression:
+		if x.Operator == token.LOGICAL_OR || x.Operator == token.LOGICAL_AND || x.Operator == token.COALESCE {
+			c.walk(reflect.ValueOf(x.Left))
+			c.noBranch++
+			c.walk(reflect.ValueOf(x.Right))
+			c.noBranch--
+			return true
+		}
+	case *ast.AssignExpression:
+		// The parser reports `a ||= b` with the plain operator, as `a || (a = b)`.
+		if x.Operator == token.LOGICAL_OR || x.Operator == token.LOGICAL_AND || x.Operator == token.COALESCE {
+			c.walk(reflect.ValueOf(x.Left))
+			c.noBranch++
+			c.walk(reflect.ValueOf(x.Right))
+			c.noBranch--
 			return true
 		}
 	case *ast.LabelledStatement:
@@ -319,7 +374,10 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 			c.reject(at, "%s() must be called at the top level of the script, not inside a function, and not inside another all/race. Move it out; run nested steps one after the other.", name)
 			return true
 		}
-		c.parallel(x, name)
+		c.suspending(x, name)
+		if c.err == nil {
+			c.parallel(x, name)
+		}
 	}
 	if c.err != nil {
 		return true
@@ -334,6 +392,10 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 // the diagram can place, and not hidden in a helper that may run anywhere,
 // any number of times.
 func (c *wfChecker) suspending(x *ast.CallExpression, name string) {
+	if c.noBranch > 0 {
+		c.reject(x.Idx0(), "%s() cannot be the right side of ||, && or ??: whether it runs depends on the left side, a branch the diagram cannot label. Write `if (when(\"label\", condition)) { ... }` instead.", name)
+		return
+	}
 	if c.depth > 0 && !c.thunkOK[x] {
 		c.reject(x.Idx0(), "%s() cannot be called inside a function. Call it at the top level of the script, or as the single call of an all([...]) / race([...]) thunk, as in `() => %s(...)`.", name, name)
 	}
