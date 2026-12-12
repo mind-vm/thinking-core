@@ -100,3 +100,33 @@ func TestSimulationCoverageOfAnAgentIsRefused(t *testing.T) {
 		t.Fatalf("coverage of an agent simulation = %d %v, want 400", code, body)
 	}
 }
+
+// A simulation nobody has worked yet has no runs to count, and a principal
+// without the simulator role may not read what simulations show.
+func TestSimulationCoverageGates(t *testing.T) {
+	e := newEnvWith(t, func(o *workflow.Options) {
+		caps, effects := host.New(host.Backend{})
+		for n, c := range caps {
+			o.Capabilities[n] = c
+		}
+		o.Effects = effects
+	}, false, 0)
+	putLead(t, e)
+	yaml, err := os.ReadFile(filepath.Join(leadDir, "scenarios", "unter_limit.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sim simView
+	if code := e.call(e.tokenA, "POST", "/v1/simulations", map[string]any{"scenario_yaml": string(yaml)}, &sim); code != http.StatusAccepted {
+		t.Fatalf("POST = %d", code)
+	}
+	var body map[string]any
+	// No workers: the simulation stays queued.
+	if code := e.call(e.tokenA, "GET", "/v1/simulations/"+sim.ID+"/coverage", nil, &body); code != http.StatusConflict {
+		t.Errorf("coverage of a queued simulation = %d %v, want 409", code, body)
+	}
+	other := e.principal("viewer", "finance")
+	if code := e.call(other, "GET", "/v1/simulations/"+sim.ID+"/coverage", nil, &body); code != http.StatusForbidden {
+		t.Errorf("coverage without the simulator role = %d, want 403", code)
+	}
+}

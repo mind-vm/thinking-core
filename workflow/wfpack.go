@@ -438,7 +438,15 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			// Named, so its functions' frames are not the author's: the core
 			// reports call sites only from unnamed programs, and a call made
 			// inside when() or all() would otherwise point into this library.
-			if _, err := s.Runtime().RunScript("workflow:lib", workflowLibJS); err != nil {
+			rt := s.Runtime()
+			// Native, not gated: when() must not take a call index (a run's
+			// calls are keyed by it), and the log needs the script's own
+			// frame, which only the runtime can read.
+			_ = rt.Set("__wfBranchBegin", func() { st.resetBranches() })
+			_ = rt.Set("__wfBranch", func(label string, value bool) {
+				st.noteBranch(rt.CaptureCallStack(branchFrames, nil), label, value)
+			})
+			if _, err := rt.RunScript("workflow:lib", workflowLibJS); err != nil {
 				// A library that does not load is a bug of ours, found by the
 				// first test that builds a workflow sandbox.
 				panic("workflow: library does not load: " + err.Error())
@@ -663,6 +671,7 @@ const workflowLibJS = `
   var units = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
 
   g.__wfBegin = function (input) {
+    __wfBranchBegin();
     current = null;
     collecting = null;
     return input === undefined ? null : input;
@@ -681,6 +690,7 @@ const workflowLibJS = `
     if (typeof label !== 'string' || label === '') {
       throw new Error('when: the first argument is a label for the branch, a non-empty string');
     }
+    __wfBranch(label, !!condition);
     return condition;
   };
   g.ms = function (duration) {
