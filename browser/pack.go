@@ -94,8 +94,10 @@ func Pack(ctx context.Context, d Driver, vision Vision) sandbox.Pack {
 	spec := func(name string, class sandbox.Class, validate func(sandbox.Call) error, h func(sandbox.Call) (any, error)) sandbox.FuncSpec {
 		// What the page says is whatever its author (or an injected ad)
 		// wrote, so the functions that read it back into the script are
-		// foreign text; interaction functions only return an ack.
-		_, foreign := map[string]bool{"text": true, "value": true, "eval": true}[name]
+		// foreign text, and so are the vision answers (ask, askMarks), which
+		// are derived from the page and can carry an injected address or
+		// instruction; interaction functions only return an ack.
+		_, foreign := map[string]bool{"text": true, "value": true, "eval": true, "ask": true, "askMarks": true}[name]
 		return sandbox.FuncSpec{Name: "browser." + name, Class: class, Untrusted: foreign, Validate: validate, Handler: h}
 	}
 	selector := argSpec{index: 0, name: "selector"}
