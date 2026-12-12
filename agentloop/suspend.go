@@ -61,6 +61,9 @@ const (
 	ResumeAnswered ResumeKind = "answered"
 	// ResumeWoke answers a SuspendSleep.
 	ResumeWoke ResumeKind = "woke"
+	// ResumeDelivered answers a SuspendEvent with Resume.Value, whatever the
+	// host defined it to be.
+	ResumeDelivered ResumeKind = "delivered"
 )
 
 // answers says which Kinds a Reason accepts, so a host cannot answer a
@@ -73,6 +76,8 @@ func (k ResumeKind) answers(r sandbox.SuspendReason) bool {
 		return k == ResumeAnswered
 	case sandbox.SuspendSleep:
 		return k == ResumeWoke
+	case sandbox.SuspendEvent:
+		return k == ResumeDelivered
 	}
 	return false
 }
@@ -194,6 +199,12 @@ func describeResume(reason sandbox.SuspendReason, r Resume) string {
 		return "approval denied"
 	case ResumeAnswered:
 		return "answer received"
+	case ResumeDelivered:
+		// Never the Value. The stores treat a resume step's content as what
+		// a person said (HumanTexts), so a delivered value, which can be a
+		// child agent's output, would be laundered into trusted text. The
+		// value travels in ToolArgs, where nothing reads it as human.
+		return "event delivered"
 	}
 	return string(reason) + " ended"
 }
@@ -219,6 +230,9 @@ func describeSuspension(s *sandbox.Suspension) string {
 			return "waiting for an answer: " + p.Message
 		}
 		return "waiting for an answer"
+	case sandbox.SuspendEvent:
+		// Log text only: the payload is the host's and may carry data.
+		return "waiting for an event"
 	}
 	return "waiting: " + string(s.Reason)
 }

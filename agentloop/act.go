@@ -54,7 +54,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// the cache, and the waits already answered are passed through, so the
 	// re-run reaches the call it stopped at without repeating anything.
 	env.sb.SetReplayCache(l.cfg.CallCache)
-	env.sb.SetResolutions(resolutionsOf(view))
+	env.sb.SetResolutionSets(resolutionsOf(view.approvals), resolutionsOf(view.resolutions))
 	stateIn := env.state
 	var logs string
 	var ret json.RawMessage
@@ -93,6 +93,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		jsSpan.SetStatus(codes.Error, rerr.Error())
 	}
 	jsSpan.End()
+
+	if args.Kind == kindProgram {
+		return l.finishProgram(ctx, env, pending, jsCode, ret, execErr)
+	}
 
 	resultContent := logs
 	var result resultArgs
@@ -242,6 +246,53 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	return out, nil
 }
 
+// finishProgram ends a program run after its script ran to completion or
+// threw. It writes exactly one step, the terminal one, and none of the
+// agent's machinery: there is no model to tell a held answer, a failed check
+// or a budget to, and no later turn to carry a result into. One step also
+// means a crash cannot leave the run open with no pending script, which the
+// next Step would hand to the model.
+func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep, jsCode string, ret json.RawMessage, execErr error) (StepResult, error) {
+	// Forgotten only once the terminal step is stored, as for an agent: a
+	// write that failed leaves the run open, its retry runs this script
+	// again, and an emptied cache would repeat every side effect before it.
+	forget := func() { _ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq) }
+
+	if execErr != nil {
+		clean, location, _ := describeScriptError(execErr.Error(), jsCode, 0)
+		content := clean
+		if location != "" {
+			content += "\n" + location
+		}
+		if err := l.write(ctx, env, RunStep{StepType: "error", Content: content}); err != nil {
+			return StepResult{Outcome: OutcomeContinue}, err
+		}
+		l.emit(env.req.OnEvent, RunEvent{Type: "error", Content: content})
+		forget()
+		return StepResult{Outcome: OutcomeFailed, Status: "error"}, fmt.Errorf("agentloop: program failed: %s", l.cfg.Redactor.Apply(content))
+	}
+
+	// Before the response, as for an agent: a Step that fails here has
+	// written nothing, so its retry runs the script again.
+	stateIn := env.state
+	if len(ret) > 0 && !bytes.Equal(ret, stateIn) {
+		if err := l.persistState(ctx, env, ret); err != nil {
+			return StepResult{Outcome: OutcomeContinue}, err
+		}
+	}
+	env.state = ret
+	// An answer is final here whatever the script logged: the logs have no
+	// reader, so there is nothing to hold the answer back for.
+	answerText, _ := env.sb.TakeAnswer()
+	env.sb.TakeNotices()
+	r, err := l.respond(ctx, env, answerText, nil, CallTokens{})
+	r.State = env.state
+	if err == nil {
+		forget()
+	}
+	return r, err
+}
+
 // replayDeterminism is what the stored script's clock and randomness are
 // pinned to. A step written before think recorded them falls back to values
 // derived from what it does carry (its creation time, and a hash of its
@@ -262,12 +313,12 @@ func replayDeterminism(step RunStep, args assistantTurnArgs, sessionID string) *
 
 // resolutionsOf turns the resume steps of the pending script into what the
 // sandbox gives its calls, with the moment each wait ended.
-func resolutionsOf(view runView) map[int]sandbox.Resolution {
-	if len(view.resolutions) == 0 {
+func resolutionsOf(in map[int]resumeArgs) map[int]sandbox.Resolution {
+	if len(in) == 0 {
 		return nil
 	}
-	out := make(map[int]sandbox.Resolution, len(view.resolutions))
-	for idx, r := range view.resolutions {
+	out := make(map[int]sandbox.Resolution, len(in))
+	for idx, r := range in {
 		out[idx] = sandbox.Resolution{Kind: string(r.Kind), Value: r.Value, Reason: r.Reason, At: time.UnixMilli(r.AtMs)}
 	}
 	return out

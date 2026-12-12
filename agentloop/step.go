@@ -55,6 +55,16 @@ type StepRequest struct {
 	// run instead, whatever phase its steps say is next.
 	Message string
 
+	// Script, with a Message, starts a program run: the host supplies the
+	// run's first script and the model is never asked, in this Step or any
+	// later one on the run. The Message is still the run's user step, so it
+	// is what the run was started with and counts as human text. The run
+	// ends with a response (what the script passed to answer(), or empty) or
+	// an error; it never writes a result step, so no crash can leave it open
+	// with nothing to run. A script that waits suspends and resumes exactly
+	// as an agent's does. Without a Message it is an error.
+	Script string
+
 	// Resume ends the suspension an open run is waiting on, and the same
 	// Step runs the script again from the top. It is exclusive with Message:
 	// a Message starts a new run, which abandons a suspended one. A Resume
@@ -152,6 +162,9 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 		span.End()
 	}()
 
+	if req.Script != "" && req.Message == "" {
+		return StepResult{Outcome: OutcomeContinue}, errors.New("agentloop: StepRequest.Script starts a run and needs a Message: it is the run's user step")
+	}
 	if req.Resume != nil && req.Message != "" {
 		return StepResult{Outcome: OutcomeContinue}, errors.New("agentloop: StepRequest.Resume and Message are exclusive: a Message starts a new run, a Resume continues the suspended one")
 	}
@@ -166,6 +179,7 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 	if err != nil {
 		return StepResult{Outcome: OutcomeContinue}, err
 	}
+	env.script = req.Script
 	// finish fills what every exit reports, whatever phase got how far.
 	var startUsage CallTokens
 	finish := func(r StepResult, err error) (StepResult, error) {
@@ -184,7 +198,7 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 	// per iteration (script, result, a final response or error) plus the
 	// user and summary steps, plus a suspend and a resume per iteration whose
 	// script waited. Loading less could lose the run's own start.
-	steps, err := l.cfg.Steps.LastN(ctx, req.SessionID, l.cfg.HistoryWindow+6*l.cfg.MaxIterations+4)
+	steps, err := l.loadSteps(ctx, req.SessionID, l.cfg.HistoryWindow+6*l.cfg.MaxIterations+4)
 	if err != nil {
 		return finish(StepResult{Outcome: OutcomeContinue}, fmt.Errorf("agentloop: load steps: %w", err))
 	}
@@ -239,6 +253,43 @@ func (l *loop) Step(ctx context.Context, req StepRequest) (res StepResult, err e
 	return finish(r, err)
 }
 
+// maxLoadedSteps bounds how far loadSteps grows its window. A program that
+// waits thousands of times is a bug, or a loop the host should have broken
+// with a workflow of its own; past this the "first step is not among the
+// steps loaded" error stands.
+const maxLoadedSteps = 1 << 17
+
+// loadSteps reads the latest n steps, and more when they do not reach the
+// open run's start. The window is sized for an agent, which spends one
+// iteration (at most six steps) per script, but a program is one iteration
+// that can wait hundreds of times, two steps each; its own steps would push
+// its user step out and every Step would fail. The window grows only when
+// the newest steps are not led by their run's user step, so an agent, whose
+// window always reaches it, pays for nothing.
+func (l *loop) loadSteps(ctx context.Context, sessionID string, n int) ([]RunStep, error) {
+	for {
+		steps, err := l.cfg.Steps.LastN(ctx, sessionID, n)
+		if err != nil || len(steps) < n || n >= maxLoadedSteps || runStartLoaded(steps) {
+			return steps, err
+		}
+		n *= 4
+	}
+}
+
+// runStartLoaded reports whether the newest steps include the user step of
+// the run the last one belongs to. A run is whatever follows the last user
+// step, so a window that cut the open run's start but kept an older run's
+// would read that older run as the open one.
+func runStartLoaded(steps []RunStep) bool {
+	last := steps[len(steps)-1]
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].StepType == "user" {
+			return steps[i].RunID == last.RunID || steps[i].RunID == "" || last.RunID == ""
+		}
+	}
+	return last.RunID == ""
+}
+
 // runEnv is everything one run needs that is not in its steps. It holds
 // nothing a restart could not rebuild: the prompt prefix and the state are
 // derived from the store, the sandbox from the builder.
@@ -261,6 +312,10 @@ type runEnv struct {
 	// strict turns a failed Append into an error. Run leaves it off: the
 	// trace is best-effort there and a run is worth more than its log.
 	strict bool
+
+	// script is the host-supplied first script of a program run, written
+	// by start; empty for an agent's run.
+	script string
 
 	written        []RunStep
 	dataBytes      int64
@@ -365,6 +420,9 @@ func (l *loop) buildSandbox(ctx context.Context, env *runEnv) (func(), error) {
 // (compacted once) and the state the first script receives. The order is
 // the one Run always had: a build failure leaves the user step behind.
 func (l *loop) start(ctx context.Context, env *runEnv, priorSteps []RunStep, message string) (func(), CallTokens, error) {
+	if env.script != "" {
+		return l.startProgram(ctx, env, message)
+	}
 	if err := l.write(ctx, env, RunStep{StepType: "user", Content: message}); err != nil {
 		return func() {}, CallTokens{}, err
 	}
@@ -395,6 +453,47 @@ func (l *loop) start(ctx context.Context, env *runEnv, priorSteps []RunStep, mes
 	return cleanup, spent, nil
 }
 
+// startProgram is start for a run whose script the host supplied. Everything
+// that can fail without the log is done before the user step, so a failure
+// there leaves nothing behind and the host retries with the same Message. What
+// can still fail after it (the script step) is completed by advance from the
+// script the user step carries. No history is loaded: a program never calls
+// the model, so nothing would read it, and compacting it could spend a call.
+func (l *loop) startProgram(ctx context.Context, env *runEnv, message string) (func(), CallTokens, error) {
+	cleanup, err := l.buildSandbox(ctx, env)
+	if err != nil {
+		return cleanup, CallTokens{}, err
+	}
+	state, err := startingState(env.sess.Data, env.req.InitialState)
+	if err != nil {
+		return cleanup, CallTokens{}, err
+	}
+	env.state = state
+	if len(env.req.InitialState) > 0 {
+		if err := l.persistState(ctx, env, state); err != nil {
+			return cleanup, CallTokens{}, err
+		}
+	}
+	// The kind and the script are on the user step as well as the script's, so
+	// a crash between the two still leaves a run known to be a program, with
+	// the script to finish it from. Redacted like the script step's content.
+	userArgs := l.marshalTurnArgs(assistantTurnArgs{Kind: kindProgram, Script: l.cfg.Redactor.Apply(env.script)})
+	if err := l.write(ctx, env, RunStep{StepType: "user", Content: message, ToolArgs: userArgs}); err != nil {
+		return cleanup, CallTokens{}, err
+	}
+	l.emit(env.req.OnEvent, RunEvent{Type: "user", Content: message})
+	if err := l.writeProgramScript(ctx, env, env.script); err != nil {
+		return cleanup, CallTokens{}, err
+	}
+	return cleanup, CallTokens{}, nil
+}
+
+// writeProgramScript stores the script step of a program run, with the clock
+// and seed its re-runs will see.
+func (l *loop) writeProgramScript(ctx context.Context, env *runEnv, script string) error {
+	return l.write(ctx, env, RunStep{StepType: "execute_js", Content: script, ToolArgs: l.programArgs()})
+}
+
 // resume rebuilds what start left behind for a Step that continues an open
 // run. Only the Think phase reads the conversation, so an Act pays for
 // neither the history nor a compaction — and must not: a compaction
@@ -410,7 +509,9 @@ func (l *loop) resume(ctx context.Context, env *runEnv, before []RunStep) (func(
 		return cleanup, CallTokens{}, err
 	}
 	env.state = state
-	if viewRun(env.run).pending != nil {
+	if viewRun(env.run).pending != nil || isProgram(env.run) {
+		// A program run never reaches Think, so it has no use for the
+		// conversation, and compacting it could spend a model call.
 		return cleanup, CallTokens{}, nil
 	}
 
@@ -476,6 +577,28 @@ func (l *loop) advance(ctx context.Context, env *runEnv) (StepResult, error) {
 		l.closeTurn(env, err)
 		res.Phase = PhaseAct
 	} else {
+		if isProgram(env.run) {
+			// The model is never asked for a program's script. A crash or a
+			// failed write between the user step and the script step leaves
+			// the script on the user step, and the run goes on from it.
+			if script, ok := programScript(env.run); ok {
+				if werr := l.writeProgramScript(ctx, env, script); werr != nil {
+					return StepResult{Phase: PhaseAct, Outcome: OutcomeContinue}, werr
+				}
+				r, err := l.advance(ctx, env)
+				r.Steps = env.written[from:]
+				return r, err
+			}
+			// No script anywhere (a run from before it was kept) is over
+			// rather than handed to Think, which would answer it from a
+			// prompt the host never wrote.
+			const lost = "program run lost its script"
+			if werr := l.write(ctx, env, RunStep{StepType: "error", Content: lost}); werr != nil {
+				return StepResult{Phase: PhaseAct, Outcome: OutcomeContinue}, werr
+			}
+			l.emit(env.req.OnEvent, RunEvent{Type: "error", Content: lost})
+			return StepResult{Phase: PhaseAct, Outcome: OutcomeFailed, Status: "error", Steps: env.written[from:]}, fmt.Errorf("agentloop: %s", lost)
+		}
 		if view.iter >= l.cfg.MaxIterations {
 			errMsg := fmt.Sprintf("agent exceeded max iterations (%d) without emitting DONE", l.cfg.MaxIterations)
 			if werr := l.write(ctx, env, RunStep{StepType: "error", Content: errMsg}); werr != nil {

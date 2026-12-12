@@ -29,6 +29,12 @@ const (
 	SuspendSleep SuspendReason = "sleep"
 	// SuspendInput waits for a person's answer to ask().
 	SuspendInput SuspendReason = "input"
+	// SuspendEvent waits for the host to deliver something (a child run's
+	// output, a signal); its payload and its value are whatever the host
+	// defines. It is a reason of its own, not SuspendInput reused, so that
+	// nothing which answers a person's question (an input endpoint, a
+	// scenario's ask answerer) mistakes a machine's wait for one.
+	SuspendEvent SuspendReason = "event"
 )
 
 // SuspendError is what a handler, an Approvals or an InputRequester returns
@@ -97,9 +103,10 @@ type SleepPayload struct {
 // every earlier suspension of the same script on its next execution, keyed by
 // call Index, so the script gets through each one the way it did before.
 type Resolution struct {
-	// Kind is "granted" or "denied" (approval), "answered" (input), "woke" (sleep).
+	// Kind is "granted" or "denied" (approval), "answered" (input), "woke" (sleep),
+	// "delivered" (event).
 	Kind string `json:"kind"`
-	// Value is the answer to an input, as JSON.
+	// Value is the answer to an input, or what an event delivered, as JSON.
 	Value json.RawMessage `json:"value,omitempty"`
 	// Reason accompanies a denial, so the script's error can say why.
 	Reason string `json:"reason,omitempty"`
@@ -113,10 +120,50 @@ type Resolution struct {
 // suspensions, keyed by the Index of the call each ended. They apply to that
 // one execution only: a pooled sandbox must not carry them into the next
 // script.
-func (s *Sandbox) SetResolutions(m map[int]Resolution) { s.pendingRes = m }
+//
+// A resolution of kind "granted" or "denied" answers the call's approval; any
+// other answers its handler. A map holds one per index, so a host whose call
+// can wait at both stages uses SetResolutionSets.
+func (s *Sandbox) SetResolutions(m map[int]Resolution) {
+	var app, handler map[int]Resolution
+	for idx, r := range m {
+		if isApprovalKind(r.Kind) {
+			if app == nil {
+				app = map[int]Resolution{}
+			}
+			app[idx] = r
+		} else {
+			if handler == nil {
+				handler = map[int]Resolution{}
+			}
+			handler[idx] = r
+		}
+	}
+	s.pendingApp, s.pendingRes = app, handler
+}
 
-// Resolved reports how this call's suspension ended, when it is a re-run of
-// one that was suspended here.
+// SetResolutionSets is SetResolutions with the two stages given apart:
+// approvals answer the gate's approval of a call, handlers answer what its
+// handler waited for. Call.Resolved sees only the second.
+func (s *Sandbox) SetResolutionSets(approvals, handlers map[int]Resolution) {
+	s.pendingApp, s.pendingRes = approvals, handlers
+}
+
+func isApprovalKind(k string) bool { return k == "granted" || k == "denied" }
+
+// resolvedApproval is how this call's approval ended, when it is a re-run of
+// one that waited for it.
+func (c Call) resolvedApproval() (Resolution, bool) {
+	if c.sb == nil {
+		return Resolution{}, false
+	}
+	r, ok := c.sb.approvals[c.Index]
+	return r, ok
+}
+
+// Resolved reports how the suspension of this call's handler ended, when it
+// is a re-run of one that was suspended there. A person's answer to the
+// call's approval is not it: that is the gate's, and one call can have both.
 func (c Call) Resolved() (Resolution, bool) {
 	if c.sb == nil {
 		return Resolution{}, false
@@ -244,6 +291,7 @@ func (s *Sandbox) virtualNow() time.Time {
 func (s *Sandbox) beginRun() {
 	s.suspension, s.fatal = nil, nil
 	s.resolutions, s.pendingRes = s.pendingRes, nil
+	s.approvals, s.pendingApp = s.pendingApp, nil
 }
 
-func (s *Sandbox) endRun() { s.resolutions = nil }
+func (s *Sandbox) endRun() { s.resolutions, s.approvals = nil, nil }
