@@ -278,21 +278,6 @@ return how;`)
 	}
 }
 
-// Simulation of workflows is not built yet. A workflow that asks a person must
-// be refused whole, not run with a default yes and not left waiting for an
-// answer nobody can give.
-func TestApprove_SimulationFailsClosed(t *testing.T) {
-	sc, err := scenario.Parse([]byte("name: s\nagent: w\ninput: go\nllm:\n  - script: |\n      answer(\"x\")\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	def := Definition{ID: "w", Kind: KindWorkflow, Code: `return approve("finance", {});`}
-	_, err = Simulate(context.Background(), Options{}, SimulationInput{Scenario: sc, Definition: def})
-	if err == nil || !strings.Contains(err.Error(), "workflow") {
-		t.Fatalf("Simulate of a workflow = %v, want a refusal", err)
-	}
-}
-
 // approve() is a question to a person whatever the rest of the policy says,
 // including a policy that allows everything and the tenant's own rules.
 func TestApprove_PolicyAlwaysAsks(t *testing.T) {
@@ -304,4 +289,87 @@ func TestApprove_PolicyAlwaysAsks(t *testing.T) {
 			t.Errorf("%s as %v = %+v, want an approval with a reason the script can read", wfApprove, class, d)
 		}
 	}
+}
+
+func TestApprove_Simulated(t *testing.T) {
+	r := newSimRig(t)
+	for _, tc := range []struct {
+		file   string
+		status string
+		output string
+	}{
+		{"approve_granted.yaml", scenario.StatusCompleted, `{"ok":true}`},
+		{"approve_denied.yaml", scenario.StatusCompleted, `{"ok":false}`},
+		{"approve_expired.yaml", scenario.StatusCompleted, `{"ok":false}`},
+		// Nobody answers: the run waits, as a real one would, and does not
+		// default to a yes.
+		{"approve_unanswered.yaml", scenario.StatusWaiting, ""},
+		// The scenario answers as a role the question was not addressed to.
+		{"approve_wrong_role.yaml", scenario.StatusWaiting, ""},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			res := wfRun(t, r, tc.file)
+			if res.Status != tc.status || res.Expect == nil || !res.Expect.Passed {
+				t.Fatalf("status %s failure %q expect %+v", res.Status, res.Failure, res.Expect)
+			}
+			if tc.output != "" && string(res.Output) != tc.output {
+				t.Fatalf("output = %s, want %s", res.Output, tc.output)
+			}
+			if len(res.Approvals) != 1 || res.Approvals[0].Call != "approve:finance" || len(res.Approvals[0].Roles) != 1 || res.Approvals[0].Roles[0] != "finance" {
+				t.Fatalf("approvals = %+v: the role must come from the question, not the tenant's rules", res.Approvals)
+			}
+		})
+	}
+}
+
+// The simulated expiry moves the script's clock by the question's own ttl,
+// not by the engine's default.
+func TestApprove_SimulatedExpiryUsesTheTTL(t *testing.T) {
+	r := newSimRig(t)
+	res := wfRun(t, r, "approve_expired.yaml")
+	if d := res.Duration.SimulatedMs; d < 2*24*3600*1000 || d >= 3*24*3600*1000 {
+		t.Fatalf("simulated duration %dms, want about the 2d ttl and not the default 72h", d)
+	}
+}
+
+// The library maps the gate's refusal text to false, so a core that rewords
+// it would turn every no into a throw. Both ways the gate refuses (a live no,
+// and a denied resolution replayed on a re-run, which is what a person's no
+// and an expiry are) must keep starting with the text the library matches.
+func TestApprove_CoreDeclineMessageIsWhatTheLibraryExpects(t *testing.T) {
+	const want = "wf.approve: the user declined this"
+	if !strings.Contains(workflowLibJS, "'"+want+"'") {
+		t.Fatalf("the library no longer matches %q", want)
+	}
+	newSB := func() *sandbox.Sandbox {
+		sb := sandbox.New(sandbox.Pack{Name: "p", Funcs: []sandbox.FuncSpec{{
+			Name: wfApprove, Class: sandbox.Write,
+			Handler:  func(sandbox.Call) (any, error) { return true, nil },
+			Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return true, nil },
+		}}})
+		sb.SetPolicy(sandbox.PolicyFunc(func(context.Context, sandbox.Call) sandbox.Decision { return sandbox.Approve("ask") }))
+		return sb
+	}
+	const code = `wf.approve("r", null, null)`
+
+	live := newSB()
+	live.SetGate(sandbox.GateConfig{Approvals: noApprovals{}})
+	_, err := live.Execute(code)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("live no: %v; want it to contain %q", err, want)
+	}
+
+	replayed := newSB()
+	replayed.SetGate(sandbox.GateConfig{Approvals: sandbox.SuspendingApprovals()})
+	replayed.SetResolutionSets(map[int]sandbox.Resolution{0: {Kind: "denied", Reason: expiredReason}}, nil)
+	_, err = replayed.Execute(code)
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), expiredReason) {
+		t.Fatalf("replayed denial: %v; want it to contain %q and the reason", err, want)
+	}
+}
+
+type noApprovals struct{}
+
+func (noApprovals) RequestApproval(context.Context, sandbox.Call, string, string) (bool, error) {
+	return false, nil
 }

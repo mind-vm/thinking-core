@@ -271,11 +271,10 @@ func workflowPack(st *effectStage) sandbox.Pack {
 				// resolution of "granted" or "denied" to the gate and not to
 				// Call.Resolved, so the handler could not read it anyway.
 				Handler: func(sandbox.Call) (any, error) { return true, nil },
-				// A scenario answers an approval by function and role
-				// (answers.approvals["approve:finance"]); until workflow
-				// simulation exists nothing may answer for the person, and a
-				// default yes would be the script approving itself.
-				NoSimulation: "approve() is a person's decision, which a simulation can only take from the scenario's answers.approvals; workflow simulation is not built yet, so it is refused",
+				// In a simulation the gate still asks, and the scenario answers
+				// (answers.approvals["approve:<role>"]) at the suspension; only
+				// the handler is simulated, and it has nothing to reach.
+				Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return true, nil },
 			},
 			{
 				Name:  "wf.continueAsNew",

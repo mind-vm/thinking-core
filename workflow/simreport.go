@@ -353,6 +353,12 @@ func (r *simRecorder) unknownNames(sc *scenario.Scenario) (unknown, known []stri
 		check(name)
 	}
 	for name := range sc.Answers.Approvals {
+		// approve() is asked as "approve:<role>", one name per role, so the
+		// name is never a function of the sandbox; what must exist is the
+		// function behind it.
+		if role, ok := strings.CutPrefix(name, "approve:"); ok && role != "" && r.known[wfApprove] {
+			continue
+		}
 		check(name)
 	}
 	sort.Strings(unknown)
