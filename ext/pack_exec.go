@@ -137,6 +137,9 @@ declare function exec(argv: string[], opts?: {
 		Funcs: []sandbox.FuncSpec{{
 			Name:  "exec",
 			Class: sandbox.Irreversible,
+			// What a command prints depends on the machine and the files it
+			// runs against; no pack default would be true to anything.
+			NoSimulation: "a command's output and effect depend on the host; the scenario answers exec",
 			// The policy sees the basename, so a deployment can allow "go"
 			// without allowing everything; the person is asked about the
 			// FULL command, because the arguments are most of what there is
@@ -152,7 +155,10 @@ declare function exec(argv: string[], opts?: {
 				if _, _, err := x.resolveCommand(c.Arg(0)); err != nil {
 					return fmt.Errorf("exec: %v", err)
 				}
-				if _, err := x.resolveDir(optString(c.Map(1), "cwd")); err != nil {
+				// Simulated, the cwd is checked for shape only: Stat on the real
+				// root would make the verdict depend on the machine, and a
+				// scenario on a laptop and in CI must agree.
+				if _, err := x.resolveDir(optString(c.Map(1), "cwd"), c.Simulated() != nil); err != nil {
 					return fmt.Errorf("exec: %v", err)
 				}
 				return nil
@@ -194,7 +200,7 @@ func (x *execer) exec(command any, opts map[string]any) map[string]any {
 		x.throw("exec: %v", err)
 	}
 
-	dir, err := x.resolveDir(optString(opts, "cwd"))
+	dir, err := x.resolveDir(optString(opts, "cwd"), false)
 	if err != nil {
 		x.throw("exec: %v", err)
 	}
@@ -254,7 +260,7 @@ func (x *execer) resolveCommand(command any) (argv []string, display string, err
 // resolveDir settles the working directory. A relative cwd is resolved
 // inside the root and must exist there — which catches a mistyped path,
 // and is not pretending to confine the command itself.
-func (x *execer) resolveDir(cwd string) (string, error) {
+func (x *execer) resolveDir(cwd string, simulated bool) (string, error) {
 	if x.root == nil {
 		if cwd != "" {
 			return "", errors.New("no project directory is configured, so cwd cannot be resolved")
@@ -270,6 +276,9 @@ func (x *execer) resolveDir(cwd string) (string, error) {
 	clean := filepath.Clean(cwd)
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("cwd %q leaves the project root", cwd)
+	}
+	if simulated {
+		return "", nil
 	}
 	info, err := x.root.Stat(clean)
 	if err != nil {

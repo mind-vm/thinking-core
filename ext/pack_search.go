@@ -39,6 +39,9 @@ declare function documentSearch(query: string, topK?: number): { documentId: str
 		Funcs: []sandbox.FuncSpec{{
 			Name:  "documentSearch",
 			Class: sandbox.Read,
+			// What a corpus holds is the world's data; a pack that invented
+			// hits would show the agent a library nobody wrote.
+			NoSimulation: "the corpus is the world's own data, not something a pack can make up; the scenario answers documentSearch",
 			// Indexed documents were written by whoever supplied them.
 			Untrusted: true,
 			Validate: func(c sandbox.Call) error {
