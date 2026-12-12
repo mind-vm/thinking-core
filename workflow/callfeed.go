@@ -9,17 +9,15 @@ import (
 )
 
 // callFeed collects what the gate said about each call during one phase, so
-// the commit can put it on the instance's feed next to the steps. It is the
-// engine-side twin of simRecorder's event handling and keeps its dedupe: the
-// first account of a call stands, and only a "suspended" one is replaced by
-// the later account of the same call.
+// the commit can put it on the instance's feed next to the steps. Within the
+// phase the first account of a call stands and only a "suspended" one is
+// replaced by the later account, as in simRecorder.
 //
-// Cached accounts are not kept at all, unlike in a simulation. A simulation
-// has one recorder for the whole run, so the first account is always in it; a
-// phase has only its own, and a script that waited replays its earlier calls
-// from the cache. Their real accounts were committed by the phase that ran
-// them, and writing the replay again would put every call on the feed once per
-// wait.
+// Cached accounts are kept, unlike a naive reading of "a replay is not news":
+// a phase that was dropped after some of its calls had been recorded in the
+// call cache (most calls are, at once) never put them on the feed, and its
+// retry replays them from the cache. Whether an account is news is therefore
+// not the collector's to say; the commit decides it against call_accounts.
 type callFeed struct {
 	mu     sync.Mutex
 	events map[callID]callEvent
@@ -47,12 +45,10 @@ func (f *callFeed) observe(ev agentloop.RunEvent) {
 	if p == nil {
 		return
 	}
-	if cached, _ := p["cached"].(bool); cached {
-		return
-	}
 	ce := callEvent{
 		name:    asString(p["name"]),
 		verdict: asString(p["verdict"]),
+		errText: asString(p["error"]),
 		sites:   asSites(p["sites"]),
 	}
 	if len(ce.sites) == 0 {
@@ -76,6 +72,7 @@ type feedCall struct {
 	Index   int
 	Name    string
 	Verdict string
+	Error   string
 	Line    int
 	Col     int
 	Sites   [][2]int
@@ -105,7 +102,7 @@ func (f *callFeed) calls(code string) []feedCall {
 			continue
 		}
 		out = append(out, feedCall{
-			Seq: id.seq, Index: id.index, Name: ev.name, Verdict: ev.verdict,
+			Seq: id.seq, Index: id.index, Name: ev.name, Verdict: ev.verdict, Error: ev.errText,
 			Line: sites[0][0], Col: sites[0][1], Sites: sites,
 		})
 	}

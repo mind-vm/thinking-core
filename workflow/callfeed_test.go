@@ -2,10 +2,11 @@ package workflow
 
 import (
 	"context"
+	"errors"
+	"github.com/mind-vm/thinking-core/agentloop"
 	"slices"
 	"testing"
 
-	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 )
 
@@ -27,11 +28,11 @@ func TestCallFeed_DedupeSemantics(t *testing.T) {
 	f.observe(callEv(1, 1, "suspended", false, at))
 	f.observe(callEv(1, 1, "allow", false, at)) // the later account replaces it
 	f.observe(callEv(1, 1, "deny", false, at))  // and then it stands
-	f.observe(callEv(1, 2, "allow", true, at))  // cached only: never accounted here
+	f.observe(callEv(1, 2, "allow", true, at))  // cached only: kept, a dropped phase may have run it
 	f.observe(callEv(1, 3, "allow", false))     // no site: nothing to place
 	got := f.calls("a\nb\nc")
-	if len(got) != 2 {
-		t.Fatalf("calls = %+v, want 2", got)
+	if len(got) != 3 || got[2].Index != 2 {
+		t.Fatalf("calls = %+v, want indexes 0, 1, 2", got)
 	}
 	if got[0].Index != 0 || got[0].Verdict != "allow" || got[0].Line != 2 || got[0].Col != 5 {
 		t.Errorf("first = %+v", got[0])
@@ -200,4 +201,122 @@ func TestCallFeed_AgentFinishedNamesTheSpawn(t *testing.T) {
 	if calls[[2]int{int(fin[0]["seq"].(float64)), int(fin[0]["index"].(float64))}] == 0 {
 		t.Errorf("agent_finished %v names no call on the feed %v", fin[0], calls)
 	}
+}
+
+// verdictsOf is each call's feed accounts in order, by name.
+func verdictsOf(evs []map[string]any) map[string][]string {
+	out := map[string][]string{}
+	for _, e := range evs {
+		n := e["name"].(string)
+		out[n] = append(out[n], e["verdict"].(string))
+	}
+	return out
+}
+
+// A resumed phase that is dropped after the call cache took its calls: the
+// retry replays them as cached, and they must still reach the feed.
+func TestCallFeed_DroppedResumePhaseKeepsItsCalls(t *testing.T) {
+	t.Run("fenced after the decision", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.defineWorkflow("pay", approveFlow)
+		r.run()
+		ag := r.startInstance("pay", `{"id":"inv-7"}`)
+		ap := r.waitApproval("pending")
+		r.waitStatus(ag.ID, StatusWaiting, wait)
+		fenced := make(chan struct{})
+		r.eng.hooks.beforeCommit = func(ctx context.Context, id string) {
+			r.eng.hooks.beforeCommit = nil
+			if _, err := r.pool.Exec(ctx, `UPDATE agents SET epoch = epoch + 1, version = version + 1 WHERE id = $1`, id); err != nil {
+				t.Error(err)
+			}
+			close(fenced)
+		}
+		if err := r.decide(ap.ID, true, Actor{Name: "fiona", Roles: []string{"finance"}}); err != nil {
+			t.Fatal(err)
+		}
+		r.waitStatus(ag.ID, StatusCompleted, wait)
+		<-fenced
+		got := verdictsOf(r.callEvents(ag.ID))
+		if want := []string{"suspended", "approved"}; !slices.Equal(got["wf.approve"], want) {
+			t.Errorf("approve accounts = %v, want %v", got["wf.approve"], want)
+		}
+		if len(got["wf.stage"]) != 1 {
+			t.Errorf("stage accounts = %v", got["wf.stage"])
+		}
+	})
+	t.Run("commit fails after the decision", func(t *testing.T) {
+		r, _ := effectRig(t, &recorder{}, nil)
+		r.defineWorkflow("pay", `const ok = approve("finance", {}); countWrite("a"); return ok;`, "countWrite")
+		r.run()
+		ag := r.startInstance("pay", `{}`)
+		ap := r.waitApproval("pending")
+		r.waitStatus(ag.ID, StatusWaiting, wait)
+		failed := make(chan struct{})
+		r.eng.hooks.afterFlush = func() error {
+			r.eng.hooks.afterFlush = nil
+			close(failed)
+			return errors.New("commit lost")
+		}
+		if err := r.decide(ap.ID, true, Actor{Name: "fiona", Roles: []string{"finance"}}); err != nil {
+			t.Fatal(err)
+		}
+		r.waitStatus(ag.ID, StatusCompleted, wait)
+		<-failed
+		got := verdictsOf(r.callEvents(ag.ID))
+		if len(got["countWrite"]) != 1 {
+			t.Errorf("countWrite accounts = %v, want one; the retry replays it from the cache", got["countWrite"])
+		}
+		if want := []string{"suspended", "approved"}; !slices.Equal(got["wf.approve"], want) {
+			t.Errorf("approve accounts = %v, want %v", got["wf.approve"], want)
+		}
+	})
+}
+
+// A phase that ends the instance without being committed (the last attempt
+// timed out) has no retry to replay its calls, so its commit writes them. The
+// real loop reports a run timeout as a failed run, which commits normally, so
+// the status-only path is driven at the commit.
+func TestCallFeed_TerminalDroppedPhaseWritesItsCalls(t *testing.T) {
+	r := newRig(t, nil)
+	r.defineWorkflow("w", `stage("a"); return 1;`)
+	ag := r.startInstance("w", `{}`)
+	ctx := context.Background()
+	cur, err := loadAgent(ctx, r.pool, ag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := newCallFeed()
+	feed.observe(callEv(2, 0, "allow", false, [2]int{2, 6}))
+	err = r.eng.commitPhase(ctx, commitSpec{
+		Agent: cur, From: StatusRunning, Phase: r.eng.store.BeginPhase(), Effects: &effectStage{},
+		Verdict: verdict{Action: actStatusOnly, Status: StatusFailed, Failure: "timed out"},
+		Calls:   feed, Code: "stage(\"a\"); return 1;", CallsOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.agent(ag.ID); got.Status != StatusFailed {
+		t.Fatalf("status = %s", got.Status)
+	}
+	if v := verdictsOf(r.callEvents(ag.ID)); len(v["f"]) != 1 {
+		t.Fatalf("calls = %v, want the one account", v)
+	}
+}
+
+// A call the script saw fail says so on the feed, whatever its verdict was.
+func TestCallFeed_ErrorOfAThrowingHandler(t *testing.T) {
+	r := newRig(t, nil)
+	r.defineWorkflow("bad", `try { sleep("x"); } catch (e) {} return 1;`)
+	r.run()
+	ag := r.startInstance("bad", `{}`)
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	for _, e := range r.callEvents(ag.ID) {
+		if e["name"] == "sleep" {
+			if s, _ := e["error"].(string); s == "" {
+				t.Errorf("no error on %v", e)
+			}
+			return
+		}
+	}
+	t.Fatalf("no sleep account in %v", r.callEvents(ag.ID))
 }

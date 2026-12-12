@@ -412,6 +412,7 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		// A pause for budget drops a phase that had not yet applied its
 		// resume, so the resume and the suspension it answers must survive.
 		spec.KeepWaiting = v.Status == StatusPaused
+		spec.CallsOnly = v.Status == StatusFailed
 	}
 	if v.Status == StatusSleeping && !v.WakeAt.After(e.now()) {
 		// Slept past its own wake-up time (a short sleep, a slow commit):
