@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 )
 
 // QueueEffects is the River queue outbox_effect jobs run in. Its own queue
@@ -20,6 +21,86 @@ type OutboxArgs struct {
 }
 
 func (OutboxArgs) Kind() string { return "outbox_effect" }
+
+func (e *Engine) effectMaxAttempts(name string) int {
+	if n := e.opts.Effects[name].MaxAttempts; n > 0 {
+		return n
+	}
+	return defaultEffectAttempts
+}
+
+// outboxInsertOpts makes the job unique per row while one is live, so the
+// sweep can offer a row again without ever doubling a delivery. Options passed
+// to InsertTx replace the args' own, hence spelled out here.
+func outboxInsertOpts(maxAttempts int) *river.InsertOpts {
+	return &river.InsertOpts{
+		Queue:       QueueEffects,
+		MaxAttempts: maxAttempts,
+		UniqueOpts: river.UniqueOpts{
+			ByArgs: true,
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
+				rivertype.JobStateRetryable, rivertype.JobStateScheduled,
+			},
+		},
+	}
+}
+
+// sweepOutbox re-offers pending rows that have no live job: River discards a
+// job whose worker died on its last attempt, and nothing else would ever
+// deliver that row. A row past its attempts is failed instead. Attempts are
+// not reset: the new job gets only what is left, so the sweep cannot turn a
+// poison effect into an endless one. The grace period keeps it off rows whose
+// job is merely being committed or rescued.
+func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
+	n := 0
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		n = 0
+		rows, err := tx.Query(ctx,
+			`SELECT o.id::text, o.tenant_id::text, o.agent_id::text, o.name, o.idem_key, o.attempts FROM outbox o
+			 WHERE o.status = 'pending' AND o.created_at < $1
+			   AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'outbox_effect' AND j.args->>'effect_id' = o.id::text AND `+liveJob+`)
+			 ORDER BY o.created_at LIMIT 500 FOR UPDATE OF o SKIP LOCKED`, e.now().Add(-(e.opts.EffectTimeout + time.Minute)))
+		if err != nil {
+			return err
+		}
+		type row struct {
+			id, tenant, agent, name, key string
+			attempts                     int
+		}
+		pending, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+			var x row
+			return x, r.Scan(&x.id, &x.tenant, &x.agent, &x.name, &x.key, &x.attempts)
+		})
+		if err != nil {
+			return err
+		}
+		for _, r := range pending {
+			left := e.effectMaxAttempts(r.name) - r.attempts
+			if left <= 0 {
+				const msg = "delivery attempts ran out without an answer (the worker died on the last one)"
+				if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'failed', last_error = $2 WHERE id = $1`, r.id, msg); err != nil {
+					return err
+				}
+				if err := addEvent(ctx, tx, r.tenant, r.agent, nil, "effect_failed", map[string]any{
+					"id": r.id, "name": r.name, "key": r.key, "error": msg,
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+			res, err := e.river.InsertTx(ctx, tx, OutboxArgs{EffectID: r.id}, outboxInsertOpts(left))
+			if err != nil {
+				return err
+			}
+			if !res.UniqueSkippedAsDuplicate {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
+}
 
 // enqueueEffects writes the intents the phase staged and the jobs that
 // deliver them, in the phase's own commit transaction. A row that exists
@@ -40,11 +121,7 @@ func (e *Engine) enqueueEffects(ctx context.Context, tx pgx.Tx, ag Agent, items 
 		if err != nil {
 			return fmt.Errorf("workflow: queue effect %s: %w", key, err)
 		}
-		attempts := e.opts.Effects[it.Name].MaxAttempts
-		if attempts == 0 {
-			attempts = defaultEffectAttempts
-		}
-		if _, err := e.river.InsertTx(ctx, tx, OutboxArgs{EffectID: id}, &river.InsertOpts{Queue: QueueEffects, MaxAttempts: attempts}); err != nil {
+		if _, err := e.river.InsertTx(ctx, tx, OutboxArgs{EffectID: id}, outboxInsertOpts(e.effectMaxAttempts(it.Name))); err != nil {
 			return fmt.Errorf("workflow: enqueue delivery of %s: %w", key, err)
 		}
 		if err := addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "effect_queued", map[string]any{

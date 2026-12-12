@@ -317,6 +317,9 @@ func TestOutbox_KillCancelsPendingOnlyWhenHard(t *testing.T) {
 				if got := r.outbox(ag.ID)[0].Status; got != "cancelled" {
 					t.Fatalf("status after a hard kill = %s, want cancelled", got)
 				}
+				if n := r.count(`SELECT count(*) FROM river_job WHERE kind = 'outbox_effect' AND state = 'cancelled'`); n != 1 {
+					t.Fatalf("cancelled outbox jobs = %d, want 1: the kill cancels the job with the row", n)
+				}
 				time.Sleep(300 * time.Millisecond)
 				if n := rec.count(); n != 0 {
 					t.Fatalf("deliveries after a hard kill = %d, want 0", n)
@@ -398,5 +401,55 @@ func TestNewRejectsBadEffects(t *testing.T) {
 	}
 	if _, err := New(Options{Pool: pool, Effects: map[string]Effect{"x": ok}}); err != nil {
 		t.Errorf("a valid effect was refused: %v", err)
+	}
+}
+
+// A row whose job River discarded (the worker died on the last attempt) is
+// offered again by the sweep, once; a row with a live job is left alone, and
+// one that is out of attempts fails instead of being retried.
+func TestOutbox_SweepReoffersRowsWithoutAJob(t *testing.T) {
+	rec := &recorder{}
+	r, _ := effectRig(t, rec, nil, fakellm.Script(`answer("x")`))
+	r.defineAllowing("a", []string{"notify"}, []string{"notify"})
+	ag := r.start("a", "go")
+	ctx := context.Background()
+	insert := func(idx, attempts int, age string) string {
+		var id string
+		if err := r.pool.QueryRow(ctx,
+			`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status, attempts, created_at)
+			 VALUES ($1, $2, 1, $3, 'notify', '["bob@x"]', $4, 'pending', $5, now() - $6::interval) RETURNING id::text`,
+			r.tenant.ID, ag.ID, idx, fmt.Sprintf("%s:1:%d", ag.ID, idx), attempts, age).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	jobs := func() int { return r.count(`SELECT count(*) FROM river_job WHERE kind = 'outbox_effect'`) }
+
+	insert(0, 0, "1 second")
+	if n, err := r.eng.sweepOutbox(ctx); err != nil || n != 0 {
+		t.Fatalf("sweep inside the grace period = %d, %v; want 0", n, err)
+	}
+	insert(1, 0, "1 hour")
+	exhausted := insert(2, defaultEffectAttempts, "1 hour")
+	if n, err := r.eng.sweepOutbox(ctx); err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v; want 1 re-offered", n, err)
+	}
+	if n, err := r.eng.sweepOutbox(ctx); err != nil || n != 0 || jobs() != 1 {
+		t.Fatalf("second sweep = %d, %v with %d jobs; want 0 and 1: a live job must not be doubled", n, err, jobs())
+	}
+	var status string
+	if err := r.pool.QueryRow(ctx, `SELECT status FROM outbox WHERE id = $1`, exhausted).Scan(&status); err != nil || status != "failed" {
+		t.Fatalf("exhausted row = %q (%v), want failed", status, err)
+	}
+	if r.eventCount(ag.ID, "effect_failed") != 1 {
+		t.Fatal("want one effect_failed event for the exhausted row")
+	}
+	r.run()
+	eventually(t, "the re-offered row to be delivered", wait, func() bool {
+		return r.count(`SELECT count(*) FROM outbox WHERE status = 'delivered'`) == 1
+	})
+	time.Sleep(200 * time.Millisecond)
+	if n := rec.count(); n != 1 {
+		t.Fatalf("deliveries = %d, want exactly 1", n)
 	}
 }

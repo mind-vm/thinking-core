@@ -312,6 +312,24 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 		// What the agent promised and nobody has delivered is taken back; a
 		// soft kill lets it go, because those effects were approved and
 		// committed before anyone said stop.
+		// Their jobs go in the same transaction, so none is left to wake up
+		// later and find nothing to do.
+		jobs, err := tx.Query(ctx,
+			`SELECT j.id FROM river_job j JOIN outbox o ON j.args->>'effect_id' = o.id::text
+			 WHERE j.kind = 'outbox_effect' AND o.agent_id = $1 AND o.status = 'pending'
+			   AND j.state IN ('available', 'pending', 'running', 'retryable', 'scheduled')`, ag.ID)
+		if err != nil {
+			return fmt.Errorf("workflow: find effect jobs: %w", err)
+		}
+		ids, err := pgx.CollectRows(jobs, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := e.river.JobCancelTx(ctx, tx, id); err != nil {
+				return fmt.Errorf("workflow: cancel effect job: %w", err)
+			}
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status = 'pending'`, ag.ID); err != nil {
 			return fmt.Errorf("workflow: cancel effects: %w", err)

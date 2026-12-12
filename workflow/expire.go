@@ -125,6 +125,13 @@ func (w *sweepWorker) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
 	if n > 0 {
 		w.e.log.Warn("workflow: sweep queued agents that had no job", "agents", n)
 	}
+	if err != nil {
+		return err
+	}
+	m, err := w.e.sweepOutbox(ctx)
+	if m > 0 {
+		w.e.log.Warn("workflow: sweep re-queued effects that had no job", "effects", m)
+	}
 	return err
 }
 
