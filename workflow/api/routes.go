@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -332,4 +333,66 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": d.ID, "version": d.Version, "created_at": d.CreatedAt})
+}
+
+type webhookJSON struct {
+	ID        string    `json:"id"`
+	URL       string    `json:"url"`
+	Events    []string  `json:"events"`
+	CreatedAt time.Time `json:"created_at"`
+	// Secret is set only in the response to creating the webhook.
+	Secret string `json:"secret,omitempty"`
+}
+
+func webhookOf(w workflow.Webhook) webhookJSON {
+	return webhookJSON{ID: w.ID, URL: w.URL, Events: w.Events, CreatedAt: w.CreatedAt}
+}
+
+func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL    string   `json:"url"`
+		Events []string `json:"events"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if req.URL == "" {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	hook, secret, err := s.eng.CreateWebhook(r.Context(), tenantOf(r), req.URL, req.Events)
+	if err != nil {
+		// What CreateWebhook refuses is the caller's input, and says how to
+		// fix it; anything else is ours.
+		if errors.Is(err, workflow.ErrInvalidWebhook) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	out := webhookOf(hook)
+	out.Secret = secret
+	writeJSON(w, http.StatusCreated, out)
+}
+
+func (s *Server) listWebhooks(w http.ResponseWriter, r *http.Request) {
+	list, err := s.eng.Webhooks(r.Context(), tenantOf(r))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]webhookJSON, len(list))
+	for i, h := range list {
+		out[i] = webhookOf(h)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": out})
+}
+
+func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
+	if err := s.eng.DeleteWebhook(r.Context(), tenantOf(r), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

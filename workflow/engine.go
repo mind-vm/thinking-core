@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -73,6 +74,14 @@ type Options struct {
 	// limit it would take every worker down in turn. Default 3.
 	MaxCrashes int
 
+	// WebhookClient delivers webhooks. Nil means a client that refuses to
+	// connect to loopback, private, link-local and similar addresses (checked
+	// on the address the connection is made to, so a host name cannot talk its
+	// way past it) and does not follow redirects; with it, a webhook url must
+	// be https. A host that sets its own client owns both rules: it may allow
+	// http, and it is trusted to do its own address check.
+	WebhookClient *http.Client
+
 	// ApprovalTTL is how long an approval waits for a decision. Default 72h.
 	ApprovalTTL time.Duration
 
@@ -117,6 +126,8 @@ type hooks struct {
 	beforeFinish func(ctx context.Context, agentID string)
 	// snooze replaces the random wait of a job whose tenant is full.
 	snooze func() time.Duration
+	// webhookTick replaces the dispatcher's five-second poll.
+	webhookTick time.Duration
 }
 
 // New builds an Engine. It does not start working: call StartWorker.
@@ -205,7 +216,11 @@ func (e *Engine) StartWorker(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() { defer wg.Done(); e.webhooks().loop(lctx) }()
 		listenKills(lctx, e.pool, e.runs, e.log, func() { once.Do(func() { close(ready) }) })
+		wg.Wait()
 	}()
 	select {
 	case <-ready:

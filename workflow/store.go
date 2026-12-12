@@ -80,10 +80,14 @@ func addEvent(ctx context.Context, q pgstore.Querier, tenantID, agentID string, 
 	if err != nil {
 		return fmt.Errorf("workflow: event payload: %w", err)
 	}
-	if _, err := q.Exec(ctx,
-		`INSERT INTO events (tenant_id, agent_id, seq, type, payload) VALUES ($1, $2, $3, $4, $5::json)`,
-		tenantID, agentID, seq, typ, string(b)); err != nil {
+	var eventID int64
+	if err := q.QueryRow(ctx,
+		`INSERT INTO events (tenant_id, agent_id, seq, type, payload) VALUES ($1, $2, $3, $4, $5::json) RETURNING id`,
+		tenantID, agentID, seq, typ, string(b)).Scan(&eventID); err != nil {
 		return fmt.Errorf("workflow: add event: %w", err)
+	}
+	if err := queueWebhooks(ctx, q, tenantID, eventID, typ); err != nil {
+		return err
 	}
 	if _, err := q.Exec(ctx, `SELECT pg_notify('workflow_events', $1)`, agentID); err != nil {
 		return fmt.Errorf("workflow: notify: %w", err)
