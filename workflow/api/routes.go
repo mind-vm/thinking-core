@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -24,6 +25,9 @@ type agentJSON struct {
 	WakeAt            *time.Time          `json:"wake_at,omitempty"`
 	Suspension        *sandbox.Suspension `json:"suspension,omitempty"`
 	Failure           string              `json:"failure,omitempty"`
+	Kind              string              `json:"kind"`
+	Stage             string              `json:"stage,omitempty"`
+	Output            *string             `json:"output,omitempty"`
 	BudgetMicros      *int64              `json:"budget_micros,omitempty"`
 	BudgetUsedMicros  int64               `json:"budget_used_micros"`
 	CreatedAt         time.Time           `json:"created_at"`
@@ -33,6 +37,7 @@ type agentJSON struct {
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
 		WaitingReason: a.WaitingReason, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
+		Kind: a.Kind, Stage: a.Stage, Output: a.Output,
 		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
@@ -76,13 +81,21 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Definition   string          `json:"definition"`
 		Version      int             `json:"version"`
 		Message      string          `json:"message"`
+		Input        json.RawMessage `json:"input"`
 		InitialState json.RawMessage `json:"initial_state"`
 	}
 	if !decode(w, r, &req, false) {
 		return
 	}
-	if req.Definition == "" || req.Message == "" || req.Version < 0 {
-		writeError(w, http.StatusBadRequest, "definition and message are required")
+	// Which of message and input a definition takes is the engine's to say,
+	// since it knows the definition's kind; only what is missing from both
+	// is plain here.
+	if req.Definition == "" || (req.Message == "" && len(req.Input) == 0) || req.Version < 0 {
+		writeError(w, http.StatusBadRequest, "definition and a message (an agent) or an input (a workflow) are required")
+		return
+	}
+	if len(req.Input) > 0 && !json.Valid(req.Input) {
+		writeError(w, http.StatusBadRequest, "input must be JSON")
 		return
 	}
 	if len(req.InitialState) > 0 && !json.Valid(req.InitialState) {
@@ -90,7 +103,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.eng.Start(r.Context(), tenantOf(r), workflow.StartSpec{
-		Definition: req.Definition, Version: req.Version, Message: req.Message, InitialState: req.InitialState})
+		Definition: req.Definition, Version: req.Version, Message: req.Message, Input: req.Input, InitialState: req.InitialState})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -304,8 +317,57 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": status})
 }
 
+// definitionJSON is a definition as a client reads it back.
+type definitionJSON struct {
+	ID                string          `json:"id"`
+	Version           int             `json:"version"`
+	Kind              string          `json:"kind"`
+	Description       string          `json:"description,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	SystemPrompt      string          `json:"system_prompt,omitempty"`
+	Packs             []string        `json:"packs"`
+	AllowIrreversible []string        `json:"allow_irreversible"`
+	Limits            workflow.Limits `json:"limits"`
+	Pricing           json.RawMessage `json:"pricing,omitempty"`
+	Code              string          `json:"code,omitempty"`
+	CodeHash          string          `json:"code_hash,omitempty"`
+	Agents            map[string]int  `json:"agents,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+}
+
+func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
+	version := 0
+	if v := r.PathValue("version"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		version = n
+	}
+	d, err := s.eng.GetDefinition(r.Context(), tenantOf(r), r.PathValue("id"), version)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	packs, irreversible := d.Packs, d.AllowIrreversible
+	if packs == nil {
+		packs = []string{}
+	}
+	if irreversible == nil {
+		irreversible = []string{}
+	}
+	writeJSON(w, http.StatusOK, definitionJSON{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Model: d.Model,
+		SystemPrompt: d.SystemPrompt, Packs: packs, AllowIrreversible: irreversible, Limits: d.Limits, Pricing: d.Pricing,
+		Code: d.Code, CodeHash: d.CodeHash, Agents: d.Agents, CreatedAt: d.CreatedAt})
+}
+
 func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Kind              string          `json:"kind"`
+		Description       string          `json:"description"`
+		Code              string          `json:"code"`
+		Agents            []string        `json:"agents"`
 		Model             string          `json:"model"`
 		SystemPrompt      string          `json:"system_prompt"`
 		Packs             []string        `json:"packs"`
@@ -317,8 +379,13 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if id == "" || req.Model == "" {
-		writeError(w, http.StatusBadRequest, "a definition needs a model")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "a definition needs an id")
+		return
+	}
+	agents, err := workflow.ParseAgentRefs(req.Agents)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if len(req.Pricing) > 0 && !json.Valid(req.Pricing) {
@@ -326,13 +393,19 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.eng.PutDefinition(r.Context(), tenantOf(r), workflow.Definition{
-		ID: id, Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
+		ID: id, Kind: req.Kind, Description: req.Description, Code: req.Code, Agents: agents,
+		Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
 		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing})
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": d.ID, "version": d.Version, "created_at": d.CreatedAt})
+	out := map[string]any{"id": d.ID, "version": d.Version, "created_at": d.CreatedAt}
+	if d.Kind == workflow.KindWorkflow {
+		out["code_hash"] = d.CodeHash
+		out["agents"] = d.Agents
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 type webhookJSON struct {

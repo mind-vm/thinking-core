@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -51,7 +52,9 @@ commands:
   serve [--role=all|server|worker] run the API, the workers, or both
   tenant create --name NAME        create a tenant and print its token (once)
   definition put --tenant ID --file FILE
-                                   publish a new version of a definition
+                                   publish a new version of a definition (an agent,
+                                   or a workflow with kind and code_file)
+  check --file FILE                check a workflow definition offline, without a database
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
@@ -82,6 +85,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runTenant(ctx, args[1:], stdout, stderr)
 	case "definition":
 		err = runDefinition(ctx, args[1:], stdout, stderr)
+	case "check":
+		err = runCheck(args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "simulate":
@@ -188,7 +193,16 @@ func runTenant(ctx context.Context, args []string, stdout, stderr io.Writer) err
 // definitionFile is the JSON a definition is published from. It is the body
 // of PUT /v1/definitions/{id} plus the id.
 type definitionFile struct {
-	ID                string          `json:"id"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Description string `json:"description"`
+	// Code is a workflow's script inline; CodeFile names it instead, relative
+	// to this file, so the script can be written, linted and read as the
+	// JavaScript it is. One of them, not both.
+	Code     string `json:"code"`
+	CodeFile string `json:"code_file"`
+	// Agents are `name` or `name@version`.
+	Agents            []string        `json:"agents"`
 	Model             string          `json:"model"`
 	SystemPrompt      string          `json:"system_prompt"`
 	Packs             []string        `json:"packs"`
@@ -210,30 +224,85 @@ func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if *tenant == "" || *file == "" {
 		return errors.New("definition put needs --tenant and --file")
 	}
-	raw, err := os.ReadFile(*file)
+	def, err := readDefinitionFile(*file)
 	if err != nil {
 		return err
-	}
-	var df definitionFile
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&df); err != nil {
-		return fmt.Errorf("%s: %w", *file, err)
-	}
-	if df.ID == "" || df.Model == "" {
-		return fmt.Errorf("%s: a definition needs an id and a model", *file)
 	}
 	eng, closeFn, err := adminEngine(ctx)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
-	d, err := eng.PutDefinition(ctx, *tenant, workflow.Definition{ID: df.ID, Model: df.Model, SystemPrompt: df.SystemPrompt,
-		Packs: df.Packs, AllowIrreversible: df.AllowIrreversible, Limits: df.Limits, Pricing: df.Pricing})
+	d, err := eng.PutDefinition(ctx, *tenant, def)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "definition %s version %d\n", d.ID, d.Version)
+	return nil
+}
+
+// readDefinitionFile reads a definition file, with a workflow's code from the
+// file it names.
+func readDefinitionFile(path string) (workflow.Definition, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return workflow.Definition{}, err
+	}
+	var df definitionFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&df); err != nil {
+		return workflow.Definition{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if df.ID == "" {
+		return workflow.Definition{}, fmt.Errorf("%s: a definition needs an id", path)
+	}
+	if df.Kind != workflow.KindWorkflow && df.Model == "" {
+		return workflow.Definition{}, fmt.Errorf("%s: an agent definition needs an id and a model", path)
+	}
+	code := df.Code
+	switch {
+	case df.CodeFile != "" && df.Code != "":
+		return workflow.Definition{}, fmt.Errorf("%s: give code or code_file, not both", path)
+	case df.CodeFile != "":
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(path), df.CodeFile))
+		if err != nil {
+			return workflow.Definition{}, fmt.Errorf("%s: code_file: %w", path, err)
+		}
+		code = string(b)
+	}
+	agents, err := workflow.ParseAgentRefs(df.Agents)
+	if err != nil {
+		return workflow.Definition{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Agents: agents,
+		Model: df.Model, SystemPrompt: df.SystemPrompt, Packs: df.Packs, AllowIrreversible: df.AllowIrreversible,
+		Limits: df.Limits, Pricing: df.Pricing}, nil
+}
+
+// runCheck checks a workflow definition without a database, so a script can
+// be linted before it is published. Naming an agent that does not exist is not
+// found here: only a publish knows the tenant's definitions.
+func runCheck(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("check", stderr)
+	file := fs.String("file", "", "definition JSON file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *file == "" {
+		return errors.New("usage: workflow check --file FILE")
+	}
+	def, err := readDefinitionFile(*file)
+	if err != nil {
+		return err
+	}
+	if def.Kind != workflow.KindWorkflow {
+		return fmt.Errorf("%s is an agent definition; check is for workflows (kind \"workflow\")", *file)
+	}
+	if err := workflow.CheckDefinition(def); err != nil {
+		return fmt.Errorf("%s: %w", *file, err)
+	}
+	fmt.Fprintf(stdout, "%s: ok (the agents it names are checked when it is published)\n", *file)
 	return nil
 }
 

@@ -79,6 +79,9 @@ func classify(in classifyInput) verdict {
 		}
 	}
 
+	if errors.Is(err, errBoundTwice) {
+		return failAtOnce(err)
+	}
 	switch {
 	case errors.Is(err, agentloop.ErrRunSuspended):
 		// Nothing was written: the run is already stopped, and the agent's

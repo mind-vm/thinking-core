@@ -202,6 +202,10 @@ func parseDefinition(raw []byte) (workflow.Definition, error) {
 	if err := dec.Decode(&df); err != nil {
 		return workflow.Definition{}, err
 	}
+	// Dropping these silently would simulate an agent the author did not write.
+	if df.Kind == workflow.KindWorkflow || df.Code != "" || df.CodeFile != "" || len(df.Agents) > 0 || df.Description != "" {
+		return workflow.Definition{}, errors.New("a workflow definition cannot be simulated yet")
+	}
 	if df.ID == "" || df.Model == "" {
 		return workflow.Definition{}, errors.New("a definition needs an id and a model")
 	}

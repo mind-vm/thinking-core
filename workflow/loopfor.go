@@ -95,7 +95,9 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 				"definition", def.ID, "version", def.Version, "error", err)
 		}
 	}
-	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok })
+	// The workflow builtins stage into the same buffer, so their records wait
+	// with it too.
+	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok || wfBuiltins[name] })
 	env := loopEnv{
 		client:   e.llmFor(ag, def),
 		sessions: phase,
@@ -136,6 +138,13 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	for name, ef := range o.Effects {
 		caps[name] = effectCapability(name, ef, env.stage)
 	}
+	workflow := def.Kind == KindWorkflow
+	if workflow {
+		// A workflow does not judge; see workflowPolicy. Not building the
+		// pack is the first line, the policy the second.
+		delete(caps, "ai")
+		caps["workflow"] = workflowCapability(env.stage)
+	}
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,
 		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) { return []sandbox.Pack{sandbox.SleepPack()}, nil },
@@ -161,6 +170,9 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	enabled := nonNil(def.Packs)
 	grants := env.grants
 	maxCalls, maxBytes := defaultMaxCalls, defaultMaxResultBytes
+	if workflow {
+		maxCalls = defaultWorkflowMaxCalls
+	}
 	if n := def.Limits.MaxCallsPerScript; n > 0 && n < maxCalls {
 		maxCalls = n
 	}
@@ -191,6 +203,20 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		sb = env.wrapBuilder(sb)
 	}
 	policy := agentPolicy(env.rules, ag, def, specs, env.history, env.written)
+	if workflow {
+		// Only the Effects this definition enabled: those are the ones whose
+		// function the engine built from the Effect. A name registered but not
+		// enabled may be bound by a host capability to a direct call, and
+		// exempting it by name would let that call through as if delivered
+		// after the commit.
+		own := map[string]Effect{}
+		for _, n := range enabled {
+			if ef, ok := o.Effects[n]; ok {
+				own[n] = ef
+			}
+		}
+		policy = workflowPolicy(policy, own, specs)
+	}
 	if env.wrapPolicy != nil {
 		policy = env.wrapPolicy(policy)
 	}

@@ -43,7 +43,8 @@ beside it).
 | `migrate` | applies River's schema and this module's; idempotent, safe to run concurrently |
 | `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
-| `definition put --tenant ID --file F` | publishes a new version |
+| `definition put --tenant ID --file F` | publishes a new version (an agent, or a workflow: `kind`, `code_file`, `agents`) |
+| `check --file F` | checks a workflow definition offline, without a database |
 
 **Roles.** `server` serves the API and inserts jobs but works none, so it
 needs no model credentials. **It does not run the periodic agent sweep**: the
@@ -150,11 +151,12 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 
 | Route | Does |
 | --- | --- |
-| `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`; `201 {id, version}` |
-| `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; `201` |
+| `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
+| `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
+| `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`; `201` |
 | `GET /v1/agents?status=` | the tenant's agents, newest first (at most 1000) |
 | `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |
-| `POST /v1/agents/{id}/messages` | `{message}` |
+| `POST /v1/agents/{id}/messages` | `{message}`; `409` for a workflow instance, which takes no messages |
 | `POST /v1/agents/{id}/pause`, `/resume`, `/kill` | resume takes an optional `{message}`, kill an optional `{hard}`; all answer with the agent |
 | `POST /v1/agents/{id}/input` | `{value, input_id?}` answers the agent's `ask()`; `409` if it is not waiting for input |
 | `GET /v1/agents/{id}/steps?after=&limit=` | the step log (default page 200, at most 1000) |

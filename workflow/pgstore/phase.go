@@ -63,6 +63,24 @@ func (p *Phase) DeferPuts(match func(name string) bool) {
 	p.mu.Unlock()
 }
 
+// DropPuts discards the deferred Puts whose function name match accepts, so
+// that Flush does not write them. It is for a record that is only true if the
+// phase ends a certain way: a phase that does not end that way must leave no
+// record, or its re-run is answered from the cache and never does the call.
+func (p *Phase) DropPuts(match func(name string) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	kept := p.puts[:0]
+	for _, k := range p.puts {
+		if match(p.putRecs[k].Name) {
+			delete(p.putRecs, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	p.puts = kept
+}
+
 // BeginPhase starts a buffered view of the store.
 func (s *Store) BeginPhase() *Phase {
 	return &Phase{s: s, data: map[string]json.RawMessage{}, final: map[string]agentloop.FinalizeSummary{}, kept: map[forget]map[int]bool{}, putRecs: map[sandbox.CallKey]sandbox.CallRecord{}}

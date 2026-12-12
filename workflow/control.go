@@ -25,6 +25,12 @@ var ErrState = errors.New("workflow: not possible in the current state")
 // Decide sees ErrState.
 var errParked = fmt.Errorf("%w: the agent is paused", ErrState)
 
+// errProgramMessage is what a message to a workflow instance is told. Its
+// session holds program runs; a message would start an agent run there, which
+// would read the program's steps, a child's output among them, as its own
+// turns. What a workflow takes after it started is an event or an approval.
+var errProgramMessage = fmt.Errorf("%w: a workflow instance takes no messages; it was started with an input, and what it waits for arrives as an approval or an event", ErrState)
+
 // continueMessage is what resumes an agent that stopped at its iteration
 // limit: its run is over, so only a message starts another.
 const continueMessage = "Continue the task."
@@ -147,6 +153,9 @@ func (e *Engine) Message(ctx context.Context, tenantID, agentID, text string) er
 		if err != nil {
 			return err
 		}
+		if ag.Kind == KindWorkflow {
+			return errProgramMessage
+		}
 		if ag.Status == StatusFailed || ag.Status == StatusKilled {
 			return fmt.Errorf("%w: the agent is %s", ErrState, ag.Status)
 		}
@@ -203,6 +212,9 @@ func (e *Engine) Resume(ctx context.Context, tenantID, agentID, message string) 
 		}
 		if ag.Status != StatusPaused {
 			return fmt.Errorf("%w: the agent is %s, not paused", ErrState, ag.Status)
+		}
+		if message != "" && ag.Kind == KindWorkflow {
+			return errProgramMessage
 		}
 		if message == "" && ag.WaitingReason == ReasonMaxIterations {
 			// "Continue" is for an agent with nothing else to go on; a

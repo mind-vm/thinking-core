@@ -329,6 +329,14 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		switch {
 		case qerr == nil:
 			req.Message = body
+			if def.Kind == KindWorkflow {
+				// The only way a workflow run starts: its script is the
+				// definition's, and the model is never asked. A Message
+				// without a Script would start an agent run in a session of
+				// program runs, which would read their steps (the children's
+				// outputs among them) as its own history.
+				req.Script = wrapWorkflow(def.Code)
+			}
 			if state != nil {
 				req.InitialState = json.RawMessage(*state)
 			}
@@ -367,6 +375,9 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 	}
 
 	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID}
+	if def.Kind == KindWorkflow && err == nil && res.Outcome == agentloop.OutcomeAnswered {
+		spec.Answered, spec.Output = true, &res.FinalText
+	}
 	switch v.Action {
 	case actCommit:
 		spec.Flush = true

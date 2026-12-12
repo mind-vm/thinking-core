@@ -13,9 +13,14 @@ import (
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
+// The kind falls back to an agent's when the definition is gone: an agent
+// whose definition cannot be read must still be readable, or it could not be
+// failed with the reason.
 const agentCols = `id::text, tenant_id::text, definition_id, definition_version, status, epoch, version, run_id,
 	coalesce(waiting_reason, ''), wake_at, suspension::text, pending_resume::text, coalesce(failure, ''),
-	budget_micros, budget_used_micros, created_at, updated_at`
+	budget_micros, budget_used_micros, created_at, updated_at,
+	coalesce((SELECT d.kind FROM definitions d WHERE d.tenant_id = agents.tenant_id AND d.id = agents.definition_id AND d.version = agents.definition_version), 'agent'),
+	coalesce(stage, ''), output`
 
 func scanAgent(row pgx.Row) (Agent, error) {
 	var (
@@ -24,7 +29,7 @@ func scanAgent(row pgx.Row) (Agent, error) {
 		susp, resm *string
 	)
 	err := row.Scan(&a.ID, &a.TenantID, &a.DefinitionID, &a.DefinitionVersion, &status, &a.Epoch, &a.Version, &a.RunID,
-		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt)
+		&a.WaitingReason, &a.WakeAt, &susp, &resm, &a.Failure, &a.BudgetMicros, &a.BudgetUsedMicros, &a.CreatedAt, &a.UpdatedAt, &a.Kind, &a.Stage, &a.Output)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Agent{}, ErrNotFound
 	}
@@ -51,14 +56,16 @@ func loadAgent(ctx context.Context, q pgstore.Querier, id string) (Agent, error)
 // loadDefinition reads one version of a definition, the latest for version 0.
 func loadDefinition(ctx context.Context, q pgstore.Querier, tenantID, id string, version int) (Definition, error) {
 	var (
-		d              Definition
-		limits, pricng string
+		d                       Definition
+		limits, pricng, pinning string
 	)
 	err := q.QueryRow(ctx,
-		`SELECT id, version, model, system_prompt, packs, allow_irreversible, limits::text, pricing::text, created_at
+		`SELECT id, version, kind, description, code, code_hash, agents::text, model, system_prompt, packs, allow_irreversible,
+		        limits::text, pricing::text, created_at
 		 FROM definitions WHERE tenant_id = $1 AND id = $2 AND ($3 = 0 OR version = $3)
 		 ORDER BY version DESC LIMIT 1`, tenantID, id, version).
-		Scan(&d.ID, &d.Version, &d.Model, &d.SystemPrompt, &d.Packs, &d.AllowIrreversible, &limits, &pricng, &d.CreatedAt)
+		Scan(&d.ID, &d.Version, &d.Kind, &d.Description, &d.Code, &d.CodeHash, &pinning, &d.Model, &d.SystemPrompt, &d.Packs,
+			&d.AllowIrreversible, &limits, &pricng, &d.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Definition{}, fmt.Errorf("%w: definition %q", ErrNotFound, id)
 	}
@@ -67,6 +74,9 @@ func loadDefinition(ctx context.Context, q pgstore.Querier, tenantID, id string,
 	}
 	if err := json.Unmarshal([]byte(limits), &d.Limits); err != nil {
 		return Definition{}, fmt.Errorf("workflow: definition %s has unreadable limits: %w", id, err)
+	}
+	if err := json.Unmarshal([]byte(pinning), &d.Agents); err != nil {
+		return Definition{}, fmt.Errorf("workflow: definition %s has unreadable agents: %w", id, err)
 	}
 	d.Pricing = json.RawMessage(pricng)
 	return d, nil

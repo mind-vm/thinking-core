@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -19,6 +20,10 @@ type specIndex struct {
 	// sources are the functions whose stored results the taint check reads, by
 	// function name (what pack_calls records), not grant name.
 	sources map[string]bool
+	// stances are the Compute functions that state a simulation stance. Only a
+	// Compute that reaches outside the sandbox (ai spends money and sends data
+	// out) has one, so it is how a policy tells such a function from sleep.
+	stances map[string]bool
 }
 
 func newSpecIndex() *specIndex {
@@ -30,7 +35,11 @@ func (x *specIndex) fill(specs []sandbox.FuncSpec) {
 	defer x.mu.Unlock()
 	x.classes = map[string]map[sandbox.Class]bool{}
 	x.sources = map[string]bool{}
+	x.stances = map[string]bool{}
 	for _, sp := range specs {
+		if sp.Class == sandbox.Compute && (sp.Simulate != nil || sp.NoSimulation != "") {
+			x.stances[sp.Name] = true
+		}
 		// An External function reaches outside the process, so what it
 		// returns is not the agent's own; Untrusted covers a Read that
 		// returns foreign text, which Class alone cannot say.
@@ -46,6 +55,14 @@ func (x *specIndex) fill(specs []sandbox.FuncSpec) {
 		}
 		x.classes[name][sp.Class] = true
 	}
+}
+
+// declaresStance reports whether the function is a Compute that declared a
+// simulation stance.
+func (x *specIndex) declaresStance(name string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.stances[name]
 }
 
 // taintSources lists, sorted, the functions of this phase's sandbox whose
@@ -91,8 +108,21 @@ type phaseBuilder struct {
 	specs *specIndex
 }
 
-func (b *phaseBuilder) Build(ctx context.Context, sess agentloop.Session, scope agentloop.Scope, onEvent sandbox.OnEvent) (*sandbox.Sandbox, func(), error) {
-	sb, closeFn, err := b.inner.Build(ctx, sess, scope, onEvent)
+// errBoundTwice is a sandbox that cannot be built because two functions share
+// a name. It is the definition's or the host's configuration, so another
+// attempt builds the same sandbox: it fails the agent at once.
+var errBoundTwice = errors.New("workflow: a function is bound twice")
+
+func (b *phaseBuilder) Build(ctx context.Context, sess agentloop.Session, scope agentloop.Scope, onEvent sandbox.OnEvent) (sb *sandbox.Sandbox, closeFn func(), err error) {
+	// The sandbox panics when two functions share a name, which is how a host
+	// capability that binds an Effect's name shows itself. A panic here would
+	// take the worker down; the operator needs the name instead.
+	defer func() {
+		if r := recover(); r != nil {
+			sb, closeFn, err = nil, nil, fmt.Errorf("%w, most likely a capability that uses the name of an Effect enabled beside it: %v", errBoundTwice, r)
+		}
+	}()
+	sb, closeFn, err = b.inner.Build(ctx, sess, scope, onEvent)
 	if err != nil {
 		return nil, nil, fmt.Errorf("workflow: build sandbox: %w", err)
 	}

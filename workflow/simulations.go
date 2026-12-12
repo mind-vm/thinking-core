@@ -163,6 +163,11 @@ func splitAgent(ref string) (string, int, error) {
 	return id, n, nil
 }
 
+// errWorkflowSimulation is what a workflow is told until its simulation
+// exists. The snapshot a simulation runs from has no room for a workflow's
+// code, so running one would silently simulate something else.
+const errWorkflowSimulation = "a workflow cannot be simulated yet"
+
 // StartSimulation queues a simulation and returns it as queued. Everything the
 // run depends on is read here, once: the definition (inline, or the stored
 // version the scenario names) and the tenant's policy are copied into the row,
@@ -192,6 +197,9 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// Held as a Definition and not pushed back through ParseDraft: the
 		// stored form carries fields (version, draft) the scenario's inline
 		// form refuses.
+		if req.Definition.Kind == KindWorkflow {
+			return SimulationRecord{}, invalidf("definition: %s", errWorkflowSimulation)
+		}
 		if def = *req.Definition; def.Model == "" {
 			return SimulationRecord{}, invalidf("definition: model is required")
 		}
@@ -241,6 +249,12 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		} else if err != nil {
 			return SimulationRecord{}, err
 		}
+	}
+	// After every way a definition is resolved: the snapshot below keeps no
+	// kind or code, so a workflow let through would run as an agent under an
+	// agent's policy with a scripted model.
+	if def.Kind == KindWorkflow {
+		return SimulationRecord{}, invalidf("agent: %q is a workflow; %s", sc.Agent, errWorkflowSimulation)
 	}
 	// Refused here, as Simulate refuses it, because the engine ignores a pack
 	// nobody provides: a typo would otherwise be a gap in a finished report.
