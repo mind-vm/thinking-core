@@ -53,6 +53,16 @@ type commitSpec struct {
 	Job  *river.Job[PhaseArgs]
 	Last bool
 
+	// Calls are the gate's accounts of this phase's calls and Code the
+	// workflow they were made in; both are set for workflow instances only.
+	Calls *callFeed
+	Code  string
+	// CallsOnly writes the calls although the phase is dropped: the phase ends
+	// the instance for good (failed with nothing to retry), so no retry will
+	// replay them from the cache. A dropped phase that will be retried leaves
+	// them to the retry, which records them, cached, in its own commit.
+	CallsOnly bool
+
 	// TraceID is the trace of the run this phase belongs to, empty when the
 	// engine has no TracerProvider.
 	TraceID string
@@ -263,6 +273,13 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 			}
 		}
 	}
+	// With the steps, so a fenced phase leaves none: its calls may not have
+	// happened, and a diagram must not show them as done.
+	if s.Flush || s.CallsOnly {
+		if err := e.writeCalls(ctx, tx, s, runID); err != nil {
+			return err
+		}
+	}
 	if s.Flush {
 		for _, st := range stages {
 			seq := st.Seq
@@ -384,4 +401,63 @@ func traceForNext(s commitSpec) *string {
 		return nil
 	}
 	return nullIfEmpty(s.TraceID)
+}
+
+// writeCalls puts the phase's call accounts on the feed. call_accounts decides
+// what is news in one statement: a call not seen before, or one whose stored
+// account is "suspended" and whose new one is not. Everything else is a replay
+// of a script that waited, or of a phase that was dropped and retried.
+func (e *Engine) writeCalls(ctx context.Context, tx pgx.Tx, s commitSpec, runID string) error {
+	calls := s.Calls.calls(s.Code)
+	if len(calls) == 0 {
+		return nil
+	}
+	seqs, idxs, verdicts := make([]int64, len(calls)), make([]int32, len(calls)), make([]string, len(calls))
+	for i, c := range calls {
+		seqs[i], idxs[i], verdicts[i] = c.Seq, int32(c.Index), c.Verdict
+	}
+	rows, err := tx.Query(ctx,
+		`INSERT INTO call_accounts (agent_id, seq, idx, verdict)
+		 SELECT $1, * FROM unnest($2::bigint[], $3::int[], $4::text[])
+		 ON CONFLICT (agent_id, seq, idx) DO UPDATE SET verdict = EXCLUDED.verdict
+		   WHERE call_accounts.verdict = 'suspended' AND EXCLUDED.verdict <> 'suspended'
+		 RETURNING seq, idx`, s.Agent.ID, seqs, idxs, verdicts)
+	if err != nil {
+		return fmt.Errorf("workflow: record calls: %w", err)
+	}
+	type key struct {
+		seq int64
+		idx int32
+	}
+	news := map[key]bool{}
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k.seq, &k.idx); err != nil {
+			rows.Close()
+			return err
+		}
+		news[k] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range calls {
+		if !news[key{c.Seq, int32(c.Index)}] {
+			continue
+		}
+		ev := map[string]any{
+			"run_id": runID, "seq": c.Seq, "index": c.Index, "name": c.Name, "verdict": c.Verdict,
+			"line": c.Line, "col": c.Col, "sites": c.Sites,
+		}
+		if c.Error != "" {
+			// A handler that threw keeps the verdict the gate gave it ("allow"),
+			// so the error is the only way a diagram can show the call failed.
+			ev["error"] = e.opts.Redactor.Apply(c.Error)
+		}
+		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "call", ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }

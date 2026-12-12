@@ -131,6 +131,7 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 	}
 	ev := map[string]any{
 		"approval_id": id, "func": p.Func, "class": p.Class, "question": p.Question, "expires_at": expires,
+		"seq": s.Call.Seq, "index": s.Call.Index,
 	}
 	if p.Role != "" {
 		ev["role"] = p.Role

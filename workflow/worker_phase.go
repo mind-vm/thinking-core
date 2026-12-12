@@ -326,7 +326,15 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 	// that never existed.
 	phase := e.store.BeginPhase()
 	l, stage := e.loopFor(ag, def, phase)
-	req := agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, Resume: st.resume, OnEvent: e.onLoopEvent(ctx)}
+	// Only an instance's calls go on its feed: an agent's script is the
+	// model's, and its positions mean nothing to a diagram.
+	var feed *callFeed
+	onEvent := e.onLoopEvent(ctx)
+	if def.Kind == KindWorkflow {
+		feed = newCallFeed()
+		onEvent = feed.sink(onEvent)
+	}
+	req := agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, Resume: st.resume, OnEvent: onEvent}
 	res, err := l.Step(ctx, req)
 
 	var inboxID int64
@@ -387,6 +395,9 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 	}
 
 	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID}
+	if feed != nil {
+		spec.Calls, spec.Code = feed, def.Code
+	}
 	// What an instance returned, and what a child answered, is read by whoever
 	// waits for it; any other agent's answer is in its steps.
 	if (def.Kind == KindWorkflow || ag.ParentID != "") && err == nil && res.Outcome == agentloop.OutcomeAnswered {
@@ -401,6 +412,11 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		// A pause for budget drops a phase that had not yet applied its
 		// resume, so the resume and the suspension it answers must survive.
 		spec.KeepWaiting = v.Status == StatusPaused
+		// Only a terminal drop writes its calls. A dropped phase that will be
+		// retried leaves them to the retry: most calls are already in the call
+		// cache, so the retry replays them as cached and records them in its own
+		// commit. A phase that ends the instance is never retried.
+		spec.CallsOnly = v.Status == StatusFailed
 	}
 	if v.Status == StatusSleeping && !v.WakeAt.After(e.now()) {
 		// Slept past its own wake-up time (a short sleep, a slow commit):
