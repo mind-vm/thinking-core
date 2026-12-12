@@ -79,6 +79,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/unwatch", s.admin(s.unwatch))
 	mux.HandleFunc("GET /v1/workflows/{id}/diagram", s.getDiagram)
 	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit-state", s.getFlowState)
+	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit", s.streamFlowit)
 	mux.HandleFunc("POST /v1/simulations", s.simulator(s.createSimulation))
 	mux.HandleFunc("GET /v1/simulations", s.simulator(s.listSimulations))
 	mux.HandleFunc("GET /v1/simulations/{id}", s.simulator(s.getSimulation))
