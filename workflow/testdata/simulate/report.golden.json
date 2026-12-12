@@ -33,7 +33,15 @@
             "id": "K-7"
           },
           "error": "",
-          "result_truncated": false
+          "result_truncated": false,
+          "line": 1,
+          "col": 21,
+          "sites": [
+            [
+              1,
+              21
+            ]
+          ]
         },
         {
           "seq": 2,
@@ -51,7 +59,15 @@
             "id": "R-1"
           },
           "error": "",
-          "result_truncated": false
+          "result_truncated": false,
+          "line": 2,
+          "col": 24,
+          "sites": [
+            [
+              2,
+              24
+            ]
+          ]
         },
         {
           "seq": 2,
@@ -74,7 +90,15 @@
             "sent": true
           },
           "error": "",
-          "result_truncated": false
+          "result_truncated": false,
+          "line": 3,
+          "col": 10,
+          "sites": [
+            [
+              3,
+              10
+            ]
+          ]
         }
       ],
       "approvals": [

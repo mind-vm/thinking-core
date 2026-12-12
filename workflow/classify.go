@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -126,7 +128,7 @@ func classify(in classifyInput) verdict {
 			if in.Attempt < in.MaxAttempts {
 				return verdict{Action: actRetry, Err: err}
 			}
-			return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: err.Error()}
+			return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: failureText(err)}
 		}
 		// The store or the sandbox builder failed; the phase is derived from
 		// the log, so doing it again is safe.
@@ -144,13 +146,13 @@ func classify(in classifyInput) verdict {
 			return verdict{Action: actRetry, Err: err}
 		}
 	}
-	return verdict{Action: actCommit, Status: StatusFailed, Failure: err.Error()}
+	return verdict{Action: actCommit, Status: StatusFailed, Failure: failureText(err)}
 }
 
 // failAtOnce is for what retrying cannot change: the same log gives the same
 // suspension, so five attempts would only run the same script five times.
 func failAtOnce(err error) verdict {
-	return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: err.Error()}
+	return verdict{Action: actStatusOnly, Status: StatusFailed, Failure: failureText(err)}
 }
 
 func isTransient(err error) bool {
@@ -183,4 +185,33 @@ func suspended(s *sandbox.Suspension) (verdict, bool) {
 		return verdict{}, false
 	}
 	return v, true
+}
+
+// libFrame is a goja frame inside the workflow library, inline ("at f
+// (workflow:lib:71:12(29))" or "at workflow:lib:32:19(25)") or alone on a line.
+// The core's own stripping knows only <eval> and native frames, and the
+// library runs under a name so that its frames stay out of call sites; the
+// price is that a script error reads "... got \"bogus\" at workflow:lib:32:19",
+// which is the library's line numbers in an instance's failure, its status
+// event and the webhook. A person cannot act on them.
+var (
+	libFrameInline = regexp.MustCompile(` at (?:\S+ \(workflow:lib:\d+:\d+(?:\(\d+\))?\)|workflow:lib:\d+:\d+(?:\(\d+\))?)`)
+	libFrameLine   = regexp.MustCompile(`^\s*at (?:\S+ \(workflow:lib:[^)]*\(\d+\)\)|workflow:lib:\d+:\d+(?:\(\d+\))?)\s*$`)
+)
+
+// failureText is the one place a script error becomes the text an instance,
+// its status event, a webhook and a simulation report carry; every failing
+// verdict comes through here.
+func failureText(err error) string {
+	var kept []string
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if libFrameLine.MatchString(line) {
+			continue
+		}
+		if loc := libFrameInline.FindStringIndex(line); loc != nil {
+			line = strings.TrimRight(line[:loc[0]], " \t")
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }

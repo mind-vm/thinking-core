@@ -435,7 +435,10 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			},
 		},
 		Install: func(s *sandbox.Sandbox) {
-			if _, err := s.Runtime().RunString(workflowLibJS); err != nil {
+			// Named, so its functions' frames are not the author's: the core
+			// reports call sites only from unnamed programs, and a call made
+			// inside when() or all() would otherwise point into this library.
+			if _, err := s.Runtime().RunScript("workflow:lib", workflowLibJS); err != nil {
 				// A library that does not load is a bug of ours, found by the
 				// first test that builds a workflow sandbox.
 				panic("workflow: library does not load: " + err.Error())
