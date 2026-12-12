@@ -382,9 +382,32 @@ var ErrInvalidDefinition = errors.New("workflow: invalid definition")
 
 // PutDefinition publishes a new version of a definition and returns it with
 // the version the engine gave it.
+//
+// A workflow's code is checked here, with the same two checks that guard it at
+// run time, so that a script which could never run is refused with a reason in
+// front of its author instead of failing an instance later. Its agents are
+// resolved here too: the version each name means is fixed at publish.
 func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definition) (Definition, error) {
-	if d.ID == "" || d.Model == "" {
-		return Definition{}, fmt.Errorf("%w: a definition needs an ID and a Model", ErrInvalidDefinition)
+	if d.Kind == "" {
+		d.Kind = KindAgent
+	}
+	if d.ID == "" {
+		return Definition{}, fmt.Errorf("%w: a definition needs an ID", ErrInvalidDefinition)
+	}
+	switch d.Kind {
+	case KindAgent:
+		if d.Model == "" {
+			return Definition{}, fmt.Errorf("%w: a definition needs an ID and a Model", ErrInvalidDefinition)
+		}
+		if d.Code != "" || len(d.Agents) > 0 {
+			return Definition{}, fmt.Errorf("%w: definition %s: code and agents belong to a workflow; set kind to %q", ErrInvalidDefinition, d.ID, KindWorkflow)
+		}
+	case KindWorkflow:
+		if err := checkWorkflowDefinition(d); err != nil {
+			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+		}
+	default:
+		return Definition{}, fmt.Errorf("%w: definition %s: kind must be %q or %q, not %q", ErrInvalidDefinition, d.ID, KindAgent, KindWorkflow, d.Kind)
 	}
 	limits, err := json.Marshal(d.Limits)
 	if err != nil {
@@ -407,17 +430,32 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 		return Definition{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	pins := map[string]int{}
+	if d.Kind == KindWorkflow {
+		if pins, err = pinAgents(ctx, tx, tenantID, d.Agents); err != nil {
+			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+		}
+		d.Agents = pins
+		sum := sha256.Sum256([]byte(d.Code))
+		d.CodeHash = hex.EncodeToString(sum[:])
+	}
+	pinning, err := json.Marshal(pins)
+	if err != nil {
+		return Definition{}, err
+	}
 	// Two publishes of one definition would both read the same max and
 	// collide on the key; one of them waiting is cheaper than one failing.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+"/"+d.ID); err != nil {
 		return Definition{}, err
 	}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json
+		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
+		                          kind, description, code, code_hash, agents)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
-		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing).
+		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning)).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
@@ -438,10 +476,10 @@ func nonNil(s []string) []string {
 // Start creates an agent from a definition and queues its first phase, all in
 // one transaction: an agent without a job would sit running forever, a job
 // without an agent would fail.
+//
+// A workflow instance is started with an Input and an agent with a Message; the
+// definition says which, so a wrong one is refused here with the fix.
 func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Agent, error) {
-	if spec.Message == "" {
-		return Agent{}, errors.New("workflow: an agent needs a first message")
-	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return Agent{}, err
@@ -449,6 +487,10 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 
 	def, err := loadDefinition(ctx, tx, tenantID, spec.Definition, spec.Version)
+	if err != nil {
+		return Agent{}, err
+	}
+	message, state, err := startMessage(def, spec)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -465,13 +507,9 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros); err != nil {
 		return Agent{}, fmt.Errorf("workflow: insert agent: %w", err)
 	}
-	var state any
-	if len(spec.InitialState) > 0 {
-		state = string(spec.InitialState)
-	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
-		id, spec.Message, state); err != nil {
+		id, message, state); err != nil {
 		return Agent{}, fmt.Errorf("workflow: insert inbox: %w", err)
 	}
 	if err := addEvent(ctx, tx, tenantID, id, nil, "status", map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {

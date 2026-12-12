@@ -62,11 +62,33 @@ type Limits struct {
 	BudgetMicros *int64 `json:"budget_micros,omitempty"`
 }
 
+// The kinds of definition. An agent is started with a message and thinks by
+// asking a model for scripts; a workflow is started with an input and runs a
+// script a person wrote.
+const (
+	KindAgent    = "agent"
+	KindWorkflow = "workflow"
+)
+
 // Definition is the template an agent is started from. Versions are numbered
 // by the engine and never change once published.
 type Definition struct {
-	ID                string
-	Version           int
+	ID      string
+	Version int
+	// Kind is KindAgent or KindWorkflow; empty is an agent, so a definition
+	// written before kinds existed means what it always did.
+	Kind        string
+	Description string
+	// Code is a workflow's script, as its author wrote it. CodeHash is its
+	// SHA-256, set by PutDefinition, so what was derived from a version (a
+	// diagram, a review) can name the text it came from.
+	Code     string
+	CodeHash string
+	// Agents are the agent definitions a workflow may call by name, each
+	// pinned to the version it meant when the workflow was published.
+	Agents map[string]int
+	// Model is the model an agent thinks with. A workflow makes no model call
+	// itself and may leave it empty.
 	Model             string
 	SystemPrompt      string
 	Packs             []string
@@ -94,9 +116,14 @@ type Agent struct {
 	WaitingReason     string
 	WakeAt            *time.Time
 	// Suspension is what the run is stopped at while the agent waits or sleeps.
-	Suspension       *sandbox.Suspension
-	PendingResume    json.RawMessage
-	Failure          string
+	Suspension    *sandbox.Suspension
+	PendingResume json.RawMessage
+	Failure       string
+	// Kind is its definition's kind. Stage and Output are a workflow
+	// instance's: the stage it last reached and what it returned.
+	Kind             string
+	Stage            string
+	Output           *string
 	BudgetMicros     *int64
 	BudgetUsedMicros int64
 	CreatedAt        time.Time
@@ -108,8 +135,13 @@ type StartSpec struct {
 	// Definition names the definition; Version 0 takes its latest.
 	Definition string
 	Version    int
-	// Message is the first thing the agent is told.
+	// Message is the first thing the agent is told. A workflow takes Input
+	// instead, and Message must be empty.
 	Message string
+	// Input is any JSON value. A workflow instance reads it as `input`; for
+	// an agent it is rendered into the first message (a string as it is,
+	// anything else as indented JSON), so Message and Input are exclusive.
+	Input json.RawMessage
 	// BudgetMicros caps what this agent may spend; nil takes the
 	// definition's Limits.BudgetMicros.
 	BudgetMicros *int64

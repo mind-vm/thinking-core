@@ -95,7 +95,9 @@ const defaultEffectAttempts = 10
 // silently replace one or be replaced by it.
 var reservedNames = func() map[string]bool {
 	m := map[string]bool{}
-	for _, n := range []string{"sleep", "input", "answer", "state", "log", "print", "console", "text", "assert", "parseUrl", "done", "exit"} {
+	for _, n := range []string{"sleep", "input", "answer", "state", "log", "print", "console", "text", "assert", "parseUrl", "done", "exit",
+		// What a workflow script reads as its own globals (wfpack.go).
+		"wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "ms"} {
 		m[n] = true
 	}
 	for _, c := range agentloop.DefaultCapabilities(nil, "") {
@@ -139,12 +141,15 @@ type stagedEffect struct {
 	Args  json.RawMessage
 }
 
-// effectStage is one phase's staged effects. It lives and dies with the
-// phase: a phase that is dropped takes its intents with it, which is the
-// point of staging them instead of writing at once.
+// effectStage is one phase's staged effects, and what the workflow builtins
+// staged beside them (wfpack.go). It lives and dies with the phase: a phase
+// that is dropped takes its intents with it, which is the point of staging
+// them instead of writing at once.
 type effectStage struct {
-	mu    sync.Mutex
-	items []stagedEffect
+	mu     sync.Mutex
+	items  []stagedEffect
+	stages []stagedStage
+	cont   *stagedContinue
 }
 
 func (s *effectStage) add(it stagedEffect) {

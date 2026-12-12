@@ -37,6 +37,13 @@ type commitSpec struct {
 	InboxID int64
 	Warning string
 
+	// Answered says a program run ended with an answer, and Output is that
+	// answer. Both are for a workflow instance: what it returned is read by
+	// whoever started it, and a continueAsNew it staged takes effect only
+	// when the run that asked for it ended well.
+	Answered bool
+	Output   *string
+
 	// PendingResume is the answer the next phase must give the loop.
 	PendingResume *pendingResume
 	// KeepWaiting leaves the suspension and pending resume as they were.
@@ -89,6 +96,16 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		return errFenced
 	}
 	v := s.Verdict
+	// Before the check below, which is what turns the end of this run into
+	// the start of the next: the continuation is a waiting message like any
+	// other, and it is only this commit that makes it real.
+	cont := s.Effects.stagedContinue()
+	if s.Flush && s.Answered && cont != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_inbox (agent_id, body, initial_state) VALUES ($1, $2, $3::json)`,
+			s.Agent.ID, string(cont.Input), `{"input":`+string(cont.Input)+`}`); err != nil {
+			return fmt.Errorf("workflow: insert continuation: %w", err)
+		}
+	}
 	if v.Status == StatusCompleted {
 		// A message that committed while this phase ran was refused a job
 		// of its own (this job was running), and InboxPending was read
@@ -125,7 +142,15 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		reason, failure *string
 		wake            *time.Time
 		susp, resm      *string
+		output, stage   *string
 	)
+	stages := s.Effects.stagedStages()
+	if s.Flush && len(stages) > 0 {
+		stage = &stages[len(stages)-1].Name
+	}
+	if s.Flush && s.Answered && cont == nil {
+		output = s.Output
+	}
 	if v.Reason != "" {
 		reason = &v.Reason
 	}
@@ -149,9 +174,10 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE agents SET status = $2, version = version + 1, run_id = $3, waiting_reason = $4, wake_at = $5,
-		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, trace_id = $9, updated_at = now()
+		        suspension = $6::json, pending_resume = $7::json, failure = $8, unfinished_phases = 0, trace_id = $9, updated_at = now(),
+		        stage = coalesce($10, stage), output = coalesce($11, output)
 		 WHERE id = $1`,
-		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure, traceForNext(s)); err != nil {
+		s.Agent.ID, v.Status, runID, reason, wake, susp, resm, failure, traceForNext(s), stage, output); err != nil {
 		return fmt.Errorf("workflow: update agent: %w", err)
 	}
 	// Consumed only with the user step it started: a dropped phase (a budget
@@ -168,6 +194,16 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 			seq := st.Seq
 			if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, &seq, st.StepType, map[string]any{
 				"run_id": st.RunID, "content": st.Content, "tool_args": st.ToolArgs,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if s.Flush {
+		for _, st := range stages {
+			seq := st.Seq
+			if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, &seq, "stage", map[string]any{
+				"name": st.Name, "seq": st.Seq, "index": st.Index,
 			}); err != nil {
 				return err
 			}
