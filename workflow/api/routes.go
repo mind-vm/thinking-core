@@ -223,7 +223,7 @@ func (s *Server) input(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := s.eng.Answer(r.Context(), tenant, inputID, req.Value, r.Header.Get("X-Actor")); err != nil {
+	if err := s.eng.Answer(r.Context(), tenant, inputID, req.Value, actorOf(r)); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -290,10 +290,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "approve (true or false) is required")
 		return
 	}
-	// The actor is whatever the caller's own system says it is: the token
-	// identifies the tenant, not the person, and the record should name the person.
 	err := s.eng.Decide(r.Context(), tenantOf(r), id, workflow.Decision{
-		Approve: *req.Approve, Reason: req.Reason, By: r.Header.Get("X-Actor")})
+		Approve: *req.Approve, Reason: req.Reason, Actor: actorOf(r)})
 	if err != nil {
 		s.fail(w, err)
 		return

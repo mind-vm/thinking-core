@@ -359,8 +359,8 @@ type Decision struct {
 	Approve bool
 	// Reason reaches the script on a denial, as the error it catches.
 	Reason string
-	// By names who decided, for the record.
-	By string
+	// Actor is who decided, for the record and for the approver rules.
+	Actor Actor
 }
 
 // Decide answers an approval. In one transaction the approval is settled and
@@ -381,23 +381,39 @@ func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Deci
 	if d.Approve {
 		status, kind = "approved", agentloop.ResumeGranted
 	}
-	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.By)
+	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.Actor)
 }
 
-func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason, by string) error {
+func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, actor Actor) error {
 	if err := notFoundIfNotUUID(tenantID, approvalID); err != nil {
 		return err
 	}
 	return e.withTx(ctx, func(tx pgx.Tx) error {
 		// The agent before the approval: Kill locks in that order, and the
 		// reverse would let the two wait for each other.
-		var agentID string
-		err := tx.QueryRow(ctx, `SELECT agent_id::text FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID)
+		var agentID, fn, class string
+		err := tx.QueryRow(ctx, `SELECT agent_id::text, func, class FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID, &fn, &class)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		// Before the state checks: a refused caller learns nothing about
+		// whether the approval was still open.
+		if !actor.Admin {
+			var raw string
+			if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&raw); err != nil {
+				return err
+			}
+			var pol tenantPolicy
+			// Unreadable rules fail closed: only the tenant token decides.
+			if err := json.Unmarshal([]byte(raw), &pol); err != nil {
+				return fmt.Errorf("%w: the tenant's approver rules cannot be read", ErrForbidden)
+			}
+			if need := pol.approverRoles(fn, class); !actor.mayDecide(need) {
+				return fmt.Errorf("%w: deciding %s needs one of the roles %v", ErrForbidden, fn, need)
+			}
 		}
 		ag, err := lockAgent(ctx, tx, tenantID, agentID)
 		if err != nil {
@@ -417,21 +433,21 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now() WHERE id = $1`,
-			approvalID, status, nullIfEmpty(by), nullIfEmpty(e.opts.Redactor.Apply(reason))); err != nil {
+			approvalID, status, nullIfEmpty(actor.Name), nullIfEmpty(e.opts.Redactor.Apply(reason))); err != nil {
 			return fmt.Errorf("workflow: settle approval: %w", err)
 		}
 		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
-			"approval_id": approvalID, "status": status, "by": by, "reason": e.opts.Redactor.Apply(reason),
+			"approval_id": approvalID, "status": status, "by": actor.Name, "reason": e.opts.Redactor.Apply(reason),
 		}); err != nil {
 			return err
 		}
-		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}, by)
+		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}, actor.Name)
 	})
 }
 
 // Answer answers an ask(). Like Decide it settles the input and wakes the
 // agent in one transaction.
-func (e *Engine) Answer(ctx context.Context, tenantID, inputID string, value json.RawMessage, by string) error {
+func (e *Engine) Answer(ctx context.Context, tenantID, inputID string, value json.RawMessage, actor Actor) error {
 	if !json.Valid(value) {
 		return errors.New("workflow: an answer must be valid JSON")
 	}
@@ -465,10 +481,10 @@ func (e *Engine) Answer(ctx context.Context, tenantID, inputID string, value jso
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE inputs SET status = 'answered', answer = $2::json, answered_by = $3, answered_at = now() WHERE id = $1`,
-			inputID, string(e.redactJSON(value)), nullIfEmpty(by)); err != nil {
+			inputID, string(e.redactJSON(value)), nullIfEmpty(actor.Name)); err != nil {
 			return fmt.Errorf("workflow: settle input: %w", err)
 		}
-		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}, by)
+		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}, actor.Name)
 	})
 }
 

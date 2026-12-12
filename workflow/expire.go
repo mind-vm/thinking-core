@@ -44,7 +44,7 @@ func (w *ApprovalExpireWorker) Work(ctx context.Context, job *river.Job[Approval
 	if err != nil {
 		return err
 	}
-	err = w.e.settleApproval(ctx, tenantID, job.Args.ApprovalID, "expired", agentloop.ResumeDenied, expiredReason, "system")
+	err = w.e.settleApproval(ctx, tenantID, job.Args.ApprovalID, "expired", agentloop.ResumeDenied, expiredReason, Actor{Name: "system", Admin: true})
 	switch {
 	case err == nil:
 		return nil

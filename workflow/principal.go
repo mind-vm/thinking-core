@@ -1,0 +1,90 @@
+package workflow
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// ErrForbidden is returned when the caller is known and the tenant's own, but
+// the roles it holds do not cover what it tried. It differs from ErrNotFound
+// on purpose: a principal may know an approval exists (it lists them), and a
+// 404 for something it can see would only mislead.
+var ErrForbidden = errors.New("workflow: forbidden")
+
+// Actor is who does something: the name recorded for it and what it may do.
+type Actor struct {
+	// Name is what decided_by and answered_by record.
+	Name string
+	// Roles are the roles a principal holds. They are ignored for an admin.
+	Roles []string
+	// Admin is the tenant's own token (and the engine itself, for an expiry):
+	// it may decide anything, whatever the approver rules say.
+	Admin bool
+}
+
+// defaultApproverRole is who may decide a call no approver rule names.
+const defaultApproverRole = "approver"
+
+// Principal is a person or system with its own token under a tenant.
+type Principal struct {
+	ID       string
+	TenantID string
+	Name     string
+	Roles    []string
+}
+
+// CreatePrincipal makes a principal and returns its token, which is not
+// stored and cannot be shown again.
+func (e *Engine) CreatePrincipal(ctx context.Context, tenantID, name string, roles []string) (Principal, string, error) {
+	if name == "" {
+		return Principal{}, "", errors.New("workflow: a principal needs a name")
+	}
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return Principal{}, "", err
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return Principal{}, "", fmt.Errorf("workflow: token: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+	hash := sha256.Sum256([]byte(token))
+	roles = slices.Clone(roles)
+	if roles == nil {
+		roles = []string{}
+	}
+	p := Principal{TenantID: tenantID, Name: name, Roles: roles}
+	err := e.pool.QueryRow(ctx,
+		`INSERT INTO principals (tenant_id, name, token_hash, roles) VALUES ($1, $2, $3, $4) RETURNING id::text`,
+		tenantID, name, hash[:], roles).Scan(&p.ID)
+	if err != nil {
+		return Principal{}, "", fmt.Errorf("workflow: create principal: %w", err)
+	}
+	return p, token, nil
+}
+
+// RevokePrincipal ends a principal's access. Its token is refused from the
+// next request on; the name stays taken so the record keeps meaning one person.
+func (e *Engine) RevokePrincipal(ctx context.Context, tenantID, name string) error {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return err
+	}
+	tag, err := e.pool.Exec(ctx,
+		`UPDATE principals SET revoked_at = now() WHERE tenant_id = $1 AND name = $2 AND revoked_at IS NULL`, tenantID, name)
+	if err != nil {
+		return fmt.Errorf("workflow: revoke principal: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// mayDecide reports whether the actor holds one of the roles.
+func (a Actor) mayDecide(roles []string) bool {
+	return a.Admin || slices.ContainsFunc(a.Roles, func(r string) bool { return slices.Contains(roles, r) })
+}

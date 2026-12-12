@@ -104,10 +104,21 @@ brings it back.
 Every `/v1` route needs `Authorization: Bearer <tenant token>`; a missing or
 unknown token is `401` with `WWW-Authenticate`. A route acts for that tenant
 only: another tenant's agent, approval or input is `404`, exactly like one
-that does not exist. `X-Actor` names the person behind a call and is stored as
-`decided_by` on approvals and answers (the token identifies the tenant, not
-the person). Errors are `{"error": "..."}`; the engine's `ErrNotFound` is
-`404`, `ErrState` `409`, a malformed request `400`.
+that does not exist. The tenant token is the admin credential. `X-Actor` names
+the person behind an admin call and is stored as `tenant:<actor>` in
+`decided_by` and on answers.
+
+A principal (`workflow principal create --tenant ID --name NAME --roles a,b`)
+has its own token and may only read, stream, decide approvals and answer
+inputs; start, message, pause, resume, kill and definitions are `403` for it,
+and its `X-Actor` is ignored (its name is the record). Who may decide a call
+is `tenants.policy.approvers`, e.g.
+`[{"functions":["payment.create"],"roles":["finance"]},{"classes":["irreversible"],"roles":["approver"]}]`:
+the first matching rule decides (a rule with neither key matches all), and a
+call no rule matches needs the role `approver`. A principal without the role
+gets `403` and the approval stays pending; the tenant token may decide anything.
+Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
+`409`, `ErrForbidden` `403`, a malformed request `400`.
 
 | Route | Does |
 | --- | --- |

@@ -60,19 +60,19 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /v1/agents", s.createAgent)
+	mux.HandleFunc("POST /v1/agents", s.admin(s.createAgent))
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
 	mux.HandleFunc("GET /v1/agents/{id}", s.getAgent)
-	mux.HandleFunc("POST /v1/agents/{id}/messages", s.message)
-	mux.HandleFunc("POST /v1/agents/{id}/pause", s.pause)
-	mux.HandleFunc("POST /v1/agents/{id}/resume", s.resume)
-	mux.HandleFunc("POST /v1/agents/{id}/kill", s.kill)
+	mux.HandleFunc("POST /v1/agents/{id}/messages", s.admin(s.message))
+	mux.HandleFunc("POST /v1/agents/{id}/pause", s.admin(s.pause))
+	mux.HandleFunc("POST /v1/agents/{id}/resume", s.admin(s.resume))
+	mux.HandleFunc("POST /v1/agents/{id}/kill", s.admin(s.kill))
 	mux.HandleFunc("POST /v1/agents/{id}/input", s.input)
 	mux.HandleFunc("GET /v1/agents/{id}/steps", s.steps)
 	mux.HandleFunc("GET /v1/agents/{id}/stream", s.stream)
 	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
 	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
-	mux.HandleFunc("PUT /v1/definitions/{id}", s.putDefinition)
+	mux.HandleFunc("PUT /v1/definitions/{id}", s.admin(s.putDefinition))
 	return s.auth(mux)
 }
 
@@ -88,6 +88,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workflow.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, workflow.ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, workflow.ErrState):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
