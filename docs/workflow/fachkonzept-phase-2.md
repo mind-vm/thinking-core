@@ -20,7 +20,10 @@ anvertraut:
    erbitten, nicht garantieren.
 
 Dieses Konzept beschreibt beides. Die Simulation (Teil A) kommt zuerst, weil
-erst sie Workflows (Teil B) testbar macht.
+erst sie Workflows (Teil B) testbar macht. Teil C verbindet beides zu dem
+Ablauf, für den die Engine gedacht ist: Ein Mensch beschreibt seine Absicht,
+ein Assistent schreibt den Workflow und prüft ihn in Simulationsläufen, und
+erst nach der Freigabe durch einen Menschen wird er scharf geschaltet.
 
 ## 1. Leitbild: deterministischer Kern, Welt an den Rändern
 
@@ -337,7 +340,81 @@ Instanzen gibt es zwei Wege:
 - **Ereignisse der Engine:** zum Beispiel „Agent X fertig“. Das braucht man
   erst, wenn Workflows einander starten; vorher reicht `agent()`.
 
-## 16. Konfiguration
+## Teil C: Ein Assistent schreibt Workflows
+
+### 16. Ablauf
+
+Ein Mensch beschreibt, was er will. Ein Assistent schreibt den Workflow,
+validiert ihn in Simulationsläufen und legt ihn zur Freigabe vor. Erst dann
+geht er live:
+
+1. **Absicht:** Der Mensch beschreibt den Ablauf in eigenen Worten, zum
+   Beispiel „Rechnungen über 10 000 € gibt die Buchhaltung frei, dann geht die
+   Rechnung per Mail raus, nach 30 Tagen ohne Zahlung eine Erinnerung“.
+2. **Abnahmekriterien zuerst:** Der Assistent leitet daraus prüfbare
+   Kriterien ab, *bevor* er Code schreibt, und der Mensch bestätigt sie.
+   Beispiele: „über 10 000 € nie ohne Freigabe von `finance`“, „nie mehr als
+   eine Erinnerung“, „`deleteInvoice` kommt nicht vor“. Aus jedem Kriterium
+   wird ein `expect` in einem oder mehreren Szenarien.
+3. **Entwurf:** Der Assistent schreibt den Workflow-Code gegen den Katalog
+   dessen, was er benutzen darf: Agent-Definitionen mit Ein- und
+   Ausgabe-Schema, Funktionen mit Klasse, Effects, Rollen. Der Katalog wird
+   ihm wie heute ein Pack-Prompt gezeigt, als TypeScript-`declare`-Zeilen.
+4. **Prüfschleife:** AST- und Determinismus-Check, dann alle Szenarien
+   (Modus 1). Schlägt etwas fehl, liest der Assistent den Bericht, korrigiert
+   und lässt erneut laufen, bis alles grün ist oder sein Budget erschöpft ist.
+5. **Härtung:** Modell-Probe der beteiligten Agents (Modus 2). Wenn vorhanden,
+   kommen Wiederholungen echter vergangener Fälle hinzu (Modus 4).
+6. **Vorlage:** Der Mensch sieht drei Dinge: den Code als Diff zur
+   Vorversion, den Bericht aller Läufe und die Abdeckung (welcher Zweig und
+   welche Stufe in welchem Szenario lief).
+7. **Scharf schalten:** Ein Prinzipal mit passender Rolle veröffentlicht die
+   Version. Optional folgt zuerst ein Schattenlauf (Modus 3) oder eine
+   Probezeit, in der jeder Effekt der ersten N Instanzen eine Freigabe
+   braucht.
+
+### 17. Warum der Assistent sich nicht selbst bestätigen darf
+
+Schreibt derselbe Assistent Code und Tests, prüfen die Tests womöglich nur,
+was der Code tut, und nicht, was der Mensch wollte. Grüne Tests würden dann
+nichts beweisen. Dagegen hilft:
+
+- **Kriterien vor dem Code, vom Menschen bestätigt** (Schritt 2). Danach darf
+  der Assistent Kriterien nicht mehr ändern, nur ergänzen. Jede Änderung
+  erscheint in der Vorlage.
+- **Szenarien von einem zweiten Agent.** Er sieht die Absicht und die
+  Kriterien, aber nicht den Code, und schreibt die Szenarien, vor allem
+  Grenzfälle wie genau 10 000 €, eine abgelehnte Freigabe, eine Zahlung am
+  Tag 30 oder ein fehlender Kunde.
+- **Invarianten, die die Engine erzwingt.** Was in der Tenant-Policy steht
+  (Freigaberegeln, Allowlists, Budgets), gilt in jedem Lauf. Ein Workflow kann
+  sie nicht umgehen, also muss der Test sie auch nicht beweisen.
+- **Abdeckung als Pflicht.** Jeder Zweig und jede `stage` muss in mindestens
+  einem Szenario laufen. Ein Zweig, den kein Szenario erreicht, blockiert die
+  Vorlage.
+- **Gegenproben.** Wie beim Injection-Korpus wird der Workflow gezielt
+  verändert, etwa eine Freigabe entfernt oder die Schwelle verschoben. Mindestens
+  ein Szenario muss dann scheitern, sonst sind die Szenarien zu schwach.
+
+### 18. Der Assistent ist selbst ein Agent der Engine
+
+Der Assistent braucht nichts Neues. Er läuft als Agent in der Engine, mit
+eigenen Packs:
+
+| Funktion | Klasse | Zweck |
+| --- | --- | --- |
+| `catalog()` | Read | Agents, Funktionen, Effects, Rollen des Tenants |
+| `checkWorkflow(code)` | Compute | AST, Determinismus, Typen gegen den Katalog |
+| `simulate(code, szenario, {runs})` | Compute | Teil A; läuft isoliert und kostet nur Budget |
+| `coverage(code, berichte)` | Compute | Zweige und Stufen ohne Szenario |
+| `proposeWorkflow(code, szenarien, bericht)` | Write | legt einen Entwurf zur Freigabe ab |
+| `publishWorkflow(version)` | gibt es für den Assistenten nicht | nur ein Mensch mit Rolle |
+
+Er kann also simulieren, so oft sein Budget reicht, aber nichts scharf
+schalten. Rückfragen an den Menschen stellt er mit `ask()`, und seine Arbeit
+überlebt Abstürze wie jeder Agent.
+
+## 19. Konfiguration
 
 Vier Schichten, jede als Datei im Repository der Anwendung versioniert:
 
@@ -357,7 +434,7 @@ So wird ausgerollt:
   `workflow workflow put`) die neue Version.
 - Ein Schattenlauf vor dem Go-live ist optional.
 
-## 17. Grafische Ansicht (später)
+## 20. Grafische Ansicht (später)
 
 Ein Editor mit Kästen und Pfeilen ist für Fachanwender nützlich. Er bleibt
 aber eine Ansicht: Er erzeugt aus einfachen Mustern Code (Sequenz,
@@ -370,7 +447,7 @@ Klassisches Flow-Based Programming mit Ports und Datenströmen passt nicht.
 Geschäftsabläufe bestehen vor allem aus Warten, mit wenigen und kleinen Daten.
 Für Datenströme ist Flow-Based Programming gemacht, für Wartezustände nicht.
 
-## 18. Leitbeispiel
+## 21. Leitbeispiel
 
 Als Leitbeispiel dient die **Rechnungsfreigabe** aus Abschnitt 10. Es ist eine
 Annahme und bei der Abstimmung zu bestätigen oder durch einen echten Fall zu
@@ -381,7 +458,7 @@ ersetzen. Sie deckt beides ab:
 Ein guter Prüfstein vor Teil B: Lässt sich der Fall nur mit einem Agent und
 Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 
-## 19. Roadmap
+## 22. Roadmap
 
 | Phase | Inhalt | Voraussetzung |
 | --- | --- | --- |
@@ -390,12 +467,13 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
 | **2.3 Workflows als Code** | Workflow-Definitionen, `agent()` mit Ausgabe-Schema, `approve`, `stage`, `all`/`race`, Verbot direkter Weltaufrufe im Workflow, `continueAsNew` | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
+| **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |
 | **2.5 Schattenlauf** | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
 
-## 20. Entscheidungen für ADRs
+## 23. Entscheidungen für ADRs
 
 - **Simulation ist eine Seam im Gate mit Verweigerung ohne Simulation**, kein
   Observer und kein Flag (Abschnitte 3 und 4).
@@ -404,8 +482,10 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 - **Code ist die Quelle der Wahrheit, ein Graph nur eine Ansicht** (Abschnitt
   17).
 - **Instanzen laufen mit ihrer Startversion zu Ende** (Abschnitt 13).
+- **Ein Assistent darf Workflows entwerfen und simulieren, aber nie
+  veröffentlichen; Abnahmekriterien kommen vor dem Code** (Abschnitte 16–18).
 
-## 21. Offene Fragen
+## 24. Offene Fragen
 
 1. **Leitbeispiel:** Ist die Rechnungsfreigabe ein realer Fall, oder gibt es
    einen besseren?
@@ -419,3 +499,9 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
    belasten oder ein eigenes Budget haben?
 5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
    Wiederholung aufgezeichneter Läufe?
+6. **Probezeit nach dem Scharfschalten:** Soll jeder Effekt der ersten N
+   Instanzen einer neuen Version eine Freigabe brauchen? Wenn ja, wie groß
+   soll N sein?
+7. **Wo der Assistent arbeitet:** in der Engine, also über die API, oder
+   zunächst lokal im CLI gegen eine Simulations-Engine, bevor es eine
+   Oberfläche gibt?
