@@ -126,6 +126,7 @@ type stack struct {
 	counts   string
 	llm      *fakellm.Server
 	token    string
+	tenant   string
 	pool     *pgxpool.Pool
 	procs    []*proc
 }
@@ -181,6 +182,7 @@ func newStackAllowing(t *testing.T, packs, allow string, replies ...string) *sta
 	if tenantID == "" || st.token == "" {
 		t.Fatal("tenant create printed no id and token")
 	}
+	st.tenant = tenantID
 	defFile := filepath.Join(t.TempDir(), "def.json")
 	if err := os.WriteFile(defFile, []byte(`{"id":"mailer","model":"m","packs":[`+packs+`],"allow_irreversible":[`+allow+`]}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -529,5 +531,71 @@ func TestCrashAfterEffectE2E(t *testing.T) {
 	var status string
 	if err := st.pool.QueryRow(context.Background(), `SELECT status FROM outbox`).Scan(&status); err != nil || status != "delivered" {
 		t.Errorf("outbox row = %q (%v), want delivered", status, err)
+	}
+}
+
+// TestKillVersionE2E stops one version of a workflow through the CLI while a
+// worker has its instances asleep, and checks what an operator is promised:
+// that version's instances end, the other version's do not, and the killed
+// version can start nothing more. --hard goes through the kill listener of the
+// real worker process.
+func TestKillVersionE2E(t *testing.T) {
+	st := newStack(t, "")
+	base := st.server()
+	st.worker(nil)
+
+	dir := t.TempDir()
+	def := filepath.Join(dir, "napper.json")
+	if err := os.WriteFile(def, []byte(`{"id":"napper","kind":"workflow","watch_count":2,"code":"sleep(3600000);\nreturn 1;"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for v := 1; v <= 2; v++ {
+		if out := st.run("definition", "put", "--tenant", st.tenant, "--file", def); !strings.Contains(out, "version "+string(rune('0'+v))) {
+			t.Fatalf("definition put: %q", out)
+		}
+	}
+	startOf := func(version int) (id string, code int) {
+		var a struct {
+			ID      string
+			Watched bool
+		}
+		code = st.api(base, "POST", "/v1/agents", map[string]any{"definition": "napper", "version": version, "input": 1}, &a)
+		return a.ID, code
+	}
+	v1a, _ := startOf(1)
+	v1b, _ := startOf(1)
+	v2, _ := startOf(2)
+	for _, id := range []string{v1a, v1b, v2} {
+		st.waitStatus(base, id, "sleeping", wait)
+	}
+
+	out := st.run("kill", "--tenant", st.tenant, "--definition", "napper", "--version", "1", "--hard")
+	if !strings.Contains(out, "killed 2 instances") {
+		t.Fatalf("kill printed %q, want it to say 2 instances", out)
+	}
+	st.waitStatus(base, v1a, "killed", wait)
+	st.waitStatus(base, v1b, "killed", wait)
+	var a struct{ Status string }
+	st.api(base, "GET", "/v1/agents/"+v2, nil, &a)
+	if a.Status != "sleeping" {
+		t.Fatalf("the other version's instance is %q, want sleeping", a.Status)
+	}
+	if _, code := startOf(1); code != http.StatusConflict {
+		t.Fatalf("start on the killed version = %d, want 409", code)
+	}
+	if _, code := startOf(2); code != http.StatusCreated {
+		t.Fatalf("start on the other version = %d, want 201", code)
+	}
+
+	if out := st.run("definition", "unwatch", "--tenant", st.tenant, "--definition", "napper", "--version", "2"); !strings.Contains(out, "no longer watched") {
+		t.Fatalf("unwatch printed %q", out)
+	}
+	var d struct {
+		WatchEndedAt *string `json:"watch_ended_at"`
+		RetiredAt    *string `json:"retired_at"`
+	}
+	st.api(base, "GET", "/v1/definitions/napper/versions/2", nil, &d)
+	if d.WatchEndedAt == nil || d.RetiredAt != nil {
+		t.Fatalf("version 2 after unwatch = %+v, want a closed watch and not retired", d)
 	}
 }

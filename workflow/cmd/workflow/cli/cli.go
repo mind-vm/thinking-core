@@ -54,6 +54,11 @@ commands:
   definition put --tenant ID --file FILE
                                    publish a new version of a definition (an agent,
                                    or a workflow with kind and code_file)
+  definition unwatch --tenant ID --definition X --version N
+                                   close a version's watch (its next instances are not watched)
+  kill --tenant ID --definition X --version N [--hard]
+                                   stop every running instance of one version and retire it:
+                                   it starts no more, other versions are untouched
   check --file FILE                check a workflow definition offline, without a database
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
@@ -85,6 +90,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runTenant(ctx, args[1:], stdout, stderr)
 	case "definition":
 		err = runDefinition(ctx, args[1:], stdout, stderr)
+	case "kill":
+		err = runKill(ctx, args[1:], stdout, stderr)
 	case "check":
 		err = runCheck(args[1:], stdout, stderr)
 	case "principal":
@@ -209,11 +216,17 @@ type definitionFile struct {
 	AllowIrreversible []string        `json:"allow_irreversible"`
 	Limits            workflow.Limits `json:"limits"`
 	Pricing           json.RawMessage `json:"pricing"`
+	// WatchCount is how many instances of the new version are watched; zero
+	// takes the default.
+	WatchCount int `json:"watch_count"`
 }
 
 func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "unwatch" {
+		return runUnwatch(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "put" {
-		return errors.New("usage: workflow definition put --tenant ID --file FILE")
+		return errors.New("usage: workflow definition put --tenant ID --file FILE\n       workflow definition unwatch --tenant ID --definition X --version N")
 	}
 	fs := newFlags("definition put", stderr)
 	tenant := fs.String("tenant", "", "tenant id")
@@ -277,7 +290,7 @@ func readDefinitionFile(path string) (workflow.Definition, error) {
 	}
 	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Agents: agents,
 		Model: df.Model, SystemPrompt: df.SystemPrompt, Packs: df.Packs, AllowIrreversible: df.AllowIrreversible,
-		Limits: df.Limits, Pricing: df.Pricing}, nil
+		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount}, nil
 }
 
 // runCheck checks a workflow definition without a database, so a script can
@@ -481,4 +494,53 @@ func startMemWatch(ctx context.Context, log *slog.Logger, eng *workflow.Engine, 
 		cancel()
 		exit(exitMemory)
 	})
+}
+
+// versionFlags are the flags that name one version of a definition.
+func versionFlags(fs *flag.FlagSet) (tenant, def *string, version *int) {
+	return fs.String("tenant", "", "tenant id"), fs.String("definition", "", "definition id"), fs.Int("version", 0, "version number")
+}
+
+func runKill(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("kill", stderr)
+	tenant, def, version := versionFlags(fs)
+	hard := fs.Bool("hard", false, "also cancel the phases running now, in every process")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tenant == "" || *def == "" || *version < 1 {
+		return errors.New("usage: workflow kill --tenant ID --definition X --version N [--hard]")
+	}
+	eng, closeFn, err := adminEngine(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	n, err := eng.KillVersion(ctx, *tenant, *def, *version, *hard)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "killed %d instances of %s version %d; the version starts no more\n", n, *def, *version)
+	return nil
+}
+
+func runUnwatch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("definition unwatch", stderr)
+	tenant, def, version := versionFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tenant == "" || *def == "" || *version < 1 {
+		return errors.New("usage: workflow definition unwatch --tenant ID --definition X --version N")
+	}
+	eng, closeFn, err := adminEngine(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if err := eng.Unwatch(ctx, *tenant, *def, *version); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s version %d is no longer watched\n", *def, *version)
+	return nil
 }

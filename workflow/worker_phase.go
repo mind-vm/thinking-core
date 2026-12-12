@@ -137,7 +137,7 @@ func (e *Engine) giveUp(ctx context.Context, job *river.Job[PhaseArgs], agentID 
 			agentID, cause.Error()); err != nil {
 			return cause
 		}
-		if err := addEvent(ctx, tx, ag.TenantID, agentID, nil, "status", map[string]any{
+		if err := statusEvent(ctx, tx, ag, ag.Status, StatusFailed, map[string]any{
 			"from": ag.Status, "to": StatusFailed, "failure": cause.Error(),
 		}); err != nil {
 			return cause
@@ -279,7 +279,7 @@ func (e *Engine) failCrashed(ctx context.Context, job *river.Job[PhaseArgs], ag 
 			ag.ID, failure); err != nil {
 			return err
 		}
-		if err := addEvent(ctx, tx, cur.TenantID, ag.ID, nil, "status", map[string]any{
+		if err := statusEvent(ctx, tx, cur, cur.Status, StatusFailed, map[string]any{
 			"from": cur.Status, "to": StatusFailed, "failure": failure,
 		}); err != nil {
 			return err

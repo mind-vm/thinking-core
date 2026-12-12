@@ -121,7 +121,7 @@ func (e *Engine) move(ctx context.Context, tx pgx.Tx, ag Agent, c change) error 
 	for k, v := range c.Event {
 		ev[k] = v
 	}
-	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "status", ev)
+	return statusEvent(ctx, tx, ag, ag.Status, c.To, ev)
 }
 
 // enqueue queues a phase job. A job that is already waiting or running for

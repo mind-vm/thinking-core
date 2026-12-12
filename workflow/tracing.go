@@ -107,11 +107,17 @@ func (e *Engine) startPhase(ctx context.Context, ag Agent) (context.Context, tra
 	if _, err := trace.TraceIDFromHex(id); err != nil {
 		id = newTraceID()
 	}
-	ctx, span := e.tracer.Start(runParent(ctx, id), spanPhase, trace.WithAttributes(
+	attrs := []attribute.KeyValue{
 		attribute.String("workflow.agent_id", ag.ID),
 		attribute.String("workflow.tenant_id", ag.TenantID),
 		attribute.String("workflow.status", string(ag.Status)),
-	))
+	}
+	// Only when true: an unwatched run is the norm and not worth an
+	// attribute on every span of every trace.
+	if ag.Watched {
+		attrs = append(attrs, attribute.Bool("workflow.watched", true))
+	}
+	ctx, span := e.tracer.Start(runParent(ctx, id), spanPhase, trace.WithAttributes(attrs...))
 	return ctx, span, id
 }
 

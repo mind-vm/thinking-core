@@ -39,7 +39,7 @@ import (
 // else in the feed is the agent's own steps, which would send a request per
 // thought. effect_failed is listed before the outbox that emits it exists in
 // every build: a subscription to a type nothing writes yet is harmless.
-var WebhookEvents = []string{"approval", "approval_decided", "input", "status", "effect_failed"}
+var WebhookEvents = []string{"approval", "approval_decided", "input", "status", "effect_failed", "watched"}
 
 const (
 	webhookChannel     = "workflow_webhooks"

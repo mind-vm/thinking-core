@@ -222,7 +222,7 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		}
 	}
 	if v.Status != s.Agent.Status {
-		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "status", map[string]any{
+		if err := statusEvent(ctx, tx, s.Agent, s.Agent.Status, v.Status, map[string]any{
 			"from": s.Agent.Status, "to": v.Status, "reason": v.Reason, "failure": v.Failure,
 		}); err != nil {
 			return err

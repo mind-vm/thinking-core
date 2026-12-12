@@ -28,6 +28,7 @@ type agentJSON struct {
 	Kind              string              `json:"kind"`
 	Stage             string              `json:"stage,omitempty"`
 	Output            *string             `json:"output,omitempty"`
+	Watched           bool                `json:"watched"`
 	BudgetMicros      *int64              `json:"budget_micros,omitempty"`
 	BudgetUsedMicros  int64               `json:"budget_used_micros"`
 	CreatedAt         time.Time           `json:"created_at"`
@@ -37,7 +38,7 @@ type agentJSON struct {
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
 		WaitingReason: a.WaitingReason, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
-		Kind: a.Kind, Stage: a.Stage, Output: a.Output,
+		Kind: a.Kind, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
 		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
@@ -333,6 +334,10 @@ type definitionJSON struct {
 	CodeHash          string          `json:"code_hash,omitempty"`
 	Agents            map[string]int  `json:"agents,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
+	WatchCount        int             `json:"watch_count"`
+	WatchCompleted    int             `json:"watch_completed"`
+	WatchEndedAt      *time.Time      `json:"watch_ended_at,omitempty"`
+	RetiredAt         *time.Time      `json:"retired_at,omitempty"`
 }
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +364,8 @@ func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, definitionJSON{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Model: d.Model,
 		SystemPrompt: d.SystemPrompt, Packs: packs, AllowIrreversible: irreversible, Limits: d.Limits, Pricing: d.Pricing,
-		Code: d.Code, CodeHash: d.CodeHash, Agents: d.Agents, CreatedAt: d.CreatedAt})
+		Code: d.Code, CodeHash: d.CodeHash, Agents: d.Agents, CreatedAt: d.CreatedAt,
+		WatchCount: d.WatchCount, WatchCompleted: d.WatchCompleted, WatchEndedAt: d.WatchEndedAt, RetiredAt: d.RetiredAt})
 }
 
 func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
@@ -374,6 +380,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		AllowIrreversible []string        `json:"allow_irreversible"`
 		Limits            workflow.Limits `json:"limits"`
 		Pricing           json.RawMessage `json:"pricing"`
+		WatchCount        int             `json:"watch_count"`
 	}
 	if !decode(w, r, &req, false) {
 		return
@@ -395,7 +402,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 	d, err := s.eng.PutDefinition(r.Context(), tenantOf(r), workflow.Definition{
 		ID: id, Kind: req.Kind, Description: req.Description, Code: req.Code, Agents: agents,
 		Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
-		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing})
+		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing, WatchCount: req.WatchCount})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -406,6 +413,48 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		out["agents"] = d.Agents
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// versionOf is the version number of the route, or false after answering 404.
+func versionOf(w http.ResponseWriter, r *http.Request) (int, bool) {
+	n, err := strconv.Atoi(r.PathValue("version"))
+	if err != nil || n < 1 {
+		writeError(w, http.StatusNotFound, "not found")
+		return 0, false
+	}
+	return n, true
+}
+
+// killVersion stops every running instance of one version and retires it. It
+// is admin like the other kills: it ends work the whole tenant depends on.
+func (s *Server) killVersion(w http.ResponseWriter, r *http.Request) {
+	version, ok := versionOf(w, r)
+	if !ok {
+		return
+	}
+	hard, err := strconv.ParseBool(r.URL.Query().Get("hard"))
+	if r.URL.Query().Get("hard") != "" && err != nil {
+		writeError(w, http.StatusBadRequest, "hard must be true or false")
+		return
+	}
+	n, err := s.eng.KillVersion(r.Context(), tenantOf(r), r.PathValue("id"), version, hard)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"killed": n})
+}
+
+func (s *Server) unwatch(w http.ResponseWriter, r *http.Request) {
+	version, ok := versionOf(w, r)
+	if !ok {
+		return
+	}
+	if err := s.eng.Unwatch(r.Context(), tenantOf(r), r.PathValue("id"), version); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type webhookJSON struct {
