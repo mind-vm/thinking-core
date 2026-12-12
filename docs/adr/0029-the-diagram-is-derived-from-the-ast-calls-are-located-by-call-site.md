@@ -34,12 +34,15 @@ shifts it, and the same node gets different numbers in different runs.
   a copy of the schema; it does not import Flowit, whose repository is private.
   Mermaid is a second rendering of the same graph.
 - **Node IDs come from structure:** `<stage>/<kind>:<name or ordinal>`. The
-  stage name is written as in the code (Unicode); only `/`, `:` and `%` are
-  percent-escaped. Before the first `stage()` the stage segment is empty
+  stage name is written as in the code (Unicode); only `/`, `:`, `%` and `#` (and
+  control characters) are percent-escaped, so the `#2` suffix cannot be forged
+  by a label. Before the first `stage()` the stage segment is empty
   (`/agent:klassifizieren`). A repeat within a stage gets `#2`, `#3`. Edge IDs
   are `<source>#<sourceHandle>-><target>`.
 - **Handles are fixed:** `in`/`out`; `when:<label>` and `else` on a branch;
-  `approved` and `rejected` on an approval. Positions are `{0,0}`; the engine
+  `approved` and `rejected` on an approval; `error` (label "bei Fehler")
+  from every observable node inside a `try` with a non-empty `catch` to the
+  catch entry. Positions are `{0,0}`; the engine
   gives only layout hints (`rank`, `order`) and Flowit places the nodes.
 - **A runtime call is located by its call site, not its ordinal.** The core
   reports `Call.Sites`: the (line, column) of the open call in each script

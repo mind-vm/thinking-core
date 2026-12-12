@@ -55,7 +55,12 @@ func CheckWorkflow(code string, agents map[string]bool) (err error) {
 	return checkWorkflow(code, agents)
 }
 
-func checkWorkflow(code string, agents map[string]bool) error {
+// ParseWorkflow parses code in the wrapper a workflow runs in and returns the
+// program and the body of the wrapper function. The diagram generator reads
+// the same tree the check judged, so the two cannot disagree on what a
+// script contains; a position in the program is a position in code once
+// the one line the wrapper adds is taken off Line.
+func ParseWorkflow(code string) (*ast.Program, *ast.BlockStatement, error) {
 	prog, perr := parser.ParseFile(nil, "", prefix+code+suffix, 0)
 	if perr != nil {
 		// `await` is a plain identifier outside an async function, so the
@@ -64,12 +69,20 @@ func checkWorkflow(code string, agents map[string]bool) error {
 		var aerr error
 		prog, aerr = parser.ParseFile(nil, "", asyncPrefix+code+suffix, 0)
 		if aerr != nil {
-			return syntaxError(perr)
+			return nil, nil, syntaxError(perr)
 		}
 	}
 	body, ok := wrapperBody(prog)
 	if !ok {
-		return fmt.Errorf("the workflow could not be checked: unexpected program shape")
+		return nil, nil, fmt.Errorf("the workflow could not be checked: unexpected program shape")
+	}
+	return prog, body, nil
+}
+
+func checkWorkflow(code string, agents map[string]bool) error {
+	prog, body, err := ParseWorkflow(code)
+	if err != nil {
+		return err
 	}
 	c := &wfChecker{
 		prog: prog, agents: agents,
