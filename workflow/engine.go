@@ -195,6 +195,10 @@ func New(opts Options) (*Engine, error) {
 	if opts.EffectWorkers <= 0 {
 		opts.EffectWorkers = 4
 	}
+	if len(opts.Effects) > 0 && opts.EffectTimeout >= opts.JobTimeout {
+		return nil, fmt.Errorf("workflow: EffectTimeout (%s) must be below JobTimeout (%s), or River cancels a delivery that is within its limit",
+			opts.EffectTimeout, opts.JobTimeout)
+	}
 	if err := validateEffects(opts.Effects, opts.Capabilities); err != nil {
 		return nil, err
 	}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 )
@@ -435,7 +437,25 @@ func TestOutbox_SweepReoffersRowsWithoutAJob(t *testing.T) {
 		t.Fatalf("sweep = %d, %v; want 1 re-offered", n, err)
 	}
 	if n, err := r.eng.sweepOutbox(ctx); err != nil || n != 0 || jobs() != 1 {
-		t.Fatalf("second sweep = %d, %v with %d jobs; want 0 and 1: a live job must not be doubled", n, err, jobs())
+		t.Fatalf("second sweep = %d, %v with %d jobs; want 0 and 1", n, err, jobs())
+	}
+	// The sweep's own filter would hide a missing uniqueness, so offer the
+	// same row to River twice: the second insert must be skipped as a duplicate.
+	var live string
+	if err := r.pool.QueryRow(ctx, `SELECT args->>'effect_id' FROM river_job WHERE kind = 'outbox_effect'`).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.withTx(ctx, func(tx pgx.Tx) error {
+		res, err := r.eng.river.InsertTx(ctx, tx, OutboxArgs{EffectID: live}, outboxInsertOpts(3))
+		if err != nil {
+			return err
+		}
+		if !res.UniqueSkippedAsDuplicate {
+			t.Error("a second job for a row that has a live one was inserted: outbox jobs are not unique")
+		}
+		return nil
+	}); err != nil || jobs() != 1 {
+		t.Fatalf("direct insert: %v, %d jobs; want 1", err, jobs())
 	}
 	var status string
 	if err := r.pool.QueryRow(ctx, `SELECT status FROM outbox WHERE id = $1`, exhausted).Scan(&status); err != nil || status != "failed" {
@@ -451,5 +471,149 @@ func TestOutbox_SweepReoffersRowsWithoutAJob(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := rec.count(); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
+	}
+}
+
+// (1) A committed intent that a re-run contradicts is not delivered as if it
+// matched: the receipt the script got names a call whose row says another.
+// The phase must not commit, and a retry would diverge the same way, so the
+// agent fails with the reason.
+func TestOutbox_DivergedIntentFailsTheAgent(t *testing.T) {
+	rec := &recorder{}
+	r, _ := effectRig(t, rec, nil, fakellm.Script(`var r = notify("bob@x"); answer(r.status)`))
+	r.defineAllowing("a", []string{"notify"}, []string{"notify"})
+	ag := r.start("a", "go")
+	ctx := context.Background()
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
+		t.Fatalf("think = %v, %v", out, err)
+	}
+	var seq int64
+	if err := r.pool.QueryRow(ctx, `SELECT max(seq) FROM steps WHERE session_id = $1 AND step_type = 'execute_js'`, ag.ID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status)
+		 VALUES ($1, $2, $3, 0, 'notify', '["other@x"]', $4, 'pending')`,
+		r.tenant.ID, ag.ID, seq, effectKey(ag.ID, seq, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("act = %v, %v; want outFinished (the agent is failed, not retried)", out, err)
+	}
+	got := r.agent(ag.ID)
+	if got.Status != StatusFailed || !strings.Contains(got.Failure, "diverged") || !strings.Contains(got.Failure, fmt.Sprint(seq)) {
+		t.Fatalf("agent = %s %q, want failed with a divergence reason naming the step", got.Status, got.Failure)
+	}
+	if n := r.callRows(ag.ID, "notify"); n != 0 {
+		t.Fatalf("notify cache rows = %d, want 0: the phase did not commit", n)
+	}
+}
+
+// An identical re-staging of a committed intent is not a divergence.
+func TestOutbox_SameIntentAgainIsQuiet(t *testing.T) {
+	rec := &recorder{}
+	r, _ := effectRig(t, rec, nil, fakellm.Script(`var r = notify("bob@x"); answer(r.status)`))
+	r.defineAllowing("a", []string{"notify"}, []string{"notify"})
+	ag := r.start("a", "go")
+	ctx := context.Background()
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
+		t.Fatalf("think = %v, %v", out, err)
+	}
+	var seq int64
+	if err := r.pool.QueryRow(ctx, `SELECT max(seq) FROM steps WHERE session_id = $1 AND step_type = 'execute_js'`, ag.ID).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status)
+		 VALUES ($1, $2, $3, 0, 'notify', '[ "bob@x" ]', $4, 'delivered')`,
+		r.tenant.ID, ag.ID, seq, effectKey(ag.ID, seq, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("act = %v, %v", out, err)
+	}
+	if got := r.agent(ag.ID); got.Status != StatusCompleted {
+		t.Fatalf("agent = %s %q, want completed", got.Status, got.Failure)
+	}
+}
+
+// (2) A delivery that was already in progress when the kill committed cannot
+// be recalled; the row must say what happened.
+func TestOutbox_DeliveryInFlightDuringHardKillIsRecorded(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	rec := &recorder{fail: func(int) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	r, _ := effectRig(t, rec, nil, fakellm.Script(`notify("bob@x"); sleep(3600000); answer("up")`))
+	r.defineAllowing("a", []string{"notify"}, []string{"notify"})
+	ag := r.start("a", "go")
+	ctx := context.Background()
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, true); err != nil || out != outContinue {
+		t.Fatalf("think = %v, %v", out, err)
+	}
+	if out, err := r.eng.runPhase(ctx, nil, ag.ID, false); err != nil || out != outFinished {
+		t.Fatalf("act = %v, %v", out, err)
+	}
+	r.run()
+	select {
+	case <-started:
+	case <-time.After(wait):
+		t.Fatal("delivery never started")
+	}
+	if err := r.eng.Kill(ctx, r.tenant.ID, ag.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.outbox(ag.ID)[0].Status; got != "cancelled" {
+		t.Fatalf("status after the kill = %s, want cancelled", got)
+	}
+	close(release)
+	row := r.waitOutbox(ag.ID, "delivered")
+	if row.Attempts != 1 || r.eventCount(ag.ID, "effect_delivered") != 1 {
+		t.Fatalf("row = %+v, delivered events = %d; want the delivery recorded once", row, r.eventCount(ag.ID, "effect_delivered"))
+	}
+}
+
+// (3) A delivery must be able to finish inside River's own job timeout.
+// (4) A name that is already something else is refused.
+func TestNewRefusesEffectsThatCannotWork(t *testing.T) {
+	pool, _ := newRigParts(t)
+	ef := Effect{Class: sandbox.Irreversible, Deliver: func(context.Context, Delivery) error { return nil }}
+	if _, err := New(Options{Pool: pool, Effects: map[string]Effect{"x": ef}, EffectTimeout: time.Hour}); err == nil {
+		t.Error("EffectTimeout above JobTimeout was accepted")
+	}
+	for _, name := range []string{"sleep", "input", "require", "markdown", "http", "fetch", "ai", "answer", "state", "console"} {
+		if _, err := New(Options{Pool: pool, Effects: map[string]Effect{name: ef}}); err == nil {
+			t.Errorf("an effect named %q was accepted", name)
+		}
+	}
+}
+
+// (6) The headline case: the script queues, then waits for a person at a later
+// call. The queueing commits with the suspension; the re-run after the yes
+// gets the same receipt from the cache and queues nothing again.
+func TestOutbox_EffectSurvivesALaterSuspension(t *testing.T) {
+	rec := &recorder{}
+	r, f := effectRig(t, rec, nil, fakellm.Script(`var r = notify("bob@x"); countSend("x"); answer(r.id)`))
+	r.defineAllowing("a", []string{"notify", "countSend"}, []string{"notify"})
+	ag := r.start("a", "go")
+	r.run()
+	ap := r.waitApproval("pending")
+	if ap.Func != "countSend" {
+		t.Fatalf("approval for %s, want countSend", ap.Func)
+	}
+	row := r.waitOutbox(ag.ID, "delivered")
+	if err := r.eng.Decide(context.Background(), r.tenant.ID, ap.ID, Decision{Approve: true, Actor: Actor{Name: "alice", Admin: true}}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	time.Sleep(300 * time.Millisecond)
+	if n := len(r.outbox(ag.ID)); n != 1 || r.eventCount(ag.ID, "effect_queued") != 1 || rec.count() != 1 || f.sent.Load() != 1 {
+		t.Fatalf("rows=%d queued events=%d deliveries=%d sends=%d; want 1 each", n, r.eventCount(ag.ID, "effect_queued"), rec.count(), f.sent.Load())
+	}
+	steps := r.steps(ag.ID)
+	if last := steps[len(steps)-1]; last.Content != row.Key {
+		t.Fatalf("answer = %q, want the receipt id %q replayed from the cache", last.Content, row.Key)
 	}
 }

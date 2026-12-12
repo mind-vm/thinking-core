@@ -311,7 +311,8 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 	if hard {
 		// What the agent promised and nobody has delivered is taken back; a
 		// soft kill lets it go, because those effects were approved and
-		// committed before anyone said stop.
+		// committed before anyone said stop. A delivery already in progress
+		// cannot be recalled: its row is recorded delivered when it ends.
 		// Their jobs go in the same transaction, so none is left to wake up
 		// later and find nothing to do.
 		jobs, err := tx.Query(ctx,

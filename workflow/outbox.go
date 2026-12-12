@@ -2,8 +2,10 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +23,19 @@ type OutboxArgs struct {
 }
 
 func (OutboxArgs) Kind() string { return "outbox_effect" }
+
+// errDiverged means a script re-ran differently from the run that committed
+// one of its effects. Retrying would diverge the same way, and delivering
+// either side would be a lie to the script or to the world.
+var errDiverged = errors.New("the script diverged from an effect it already committed")
+
+func sameJSON(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return a == b
+	}
+	return reflect.DeepEqual(x, y)
+}
 
 func (e *Engine) effectMaxAttempts(name string) int {
 	if n := e.opts.Effects[name].MaxAttempts; n > 0 {
@@ -116,6 +131,19 @@ func (e *Engine) enqueueEffects(ctx context.Context, tx pgx.Tx, ag Agent, items 
 			 ON CONFLICT DO NOTHING RETURNING id::text`,
 			ag.TenantID, ag.ID, it.Seq, it.Index, it.Name, string(it.Args), key).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Queued by an earlier commit. The same call again is the replay
+			// of a script, and nothing is owed; a different one means the
+			// script is no longer the one that got that receipt.
+			var name, args string
+			if err := tx.QueryRow(ctx,
+				`SELECT name, args::text FROM outbox WHERE agent_id = $1 AND script_seq = $2 AND call_index = $3`,
+				ag.ID, it.Seq, it.Index).Scan(&name, &args); err != nil {
+				return fmt.Errorf("workflow: read queued effect %s: %w", key, err)
+			}
+			if name != it.Name || !sameJSON(args, string(it.Args)) {
+				return fmt.Errorf("%w: call %d of the script at step %d is now %s%s, but %s%s was already queued under that receipt",
+					errDiverged, it.Index, it.Seq, it.Name, it.Args, name, args)
+			}
 			continue
 		}
 		if err != nil {
@@ -224,16 +252,17 @@ func (e *Engine) deliver(ctx context.Context, ef Effect, d Delivery) (err error)
 	return ef.Deliver(ctx, d)
 }
 
-// settleEffect records the end of a delivery with its event. Only a row that
-// is still pending changes: a kill that cancelled it while the receiver was
-// being called wins, and says nothing more.
+// settleEffect records the end of a delivery with its event. A delivery that
+// happened is recorded over a kill's cancellation, because the kill could not
+// recall a call already in progress and the row must not say otherwise. A
+// failure is only recorded on a pending row: a cancelled one stays cancelled.
 func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, name, status, errText, event string) error {
 	ctx = context.WithoutCancel(ctx)
 	return e.withTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE outbox SET status = $2, last_error = nullif($3, ''),
 			        delivered_at = CASE WHEN $2 = 'delivered' THEN now() END
-			 WHERE id = $1 AND status = 'pending'`, id, status, errText)
+			 WHERE id = $1 AND (status = 'pending' OR ($2 = 'delivered' AND status = 'cancelled'))`, id, status, errText)
 		if err != nil {
 			return fmt.Errorf("workflow: settle effect: %w", err)
 		}
