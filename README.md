@@ -367,7 +367,8 @@ handful of behaviours that are load-bearing in ways the types do not show.
 It is written for an agent working here, and is the fastest orientation for
 a person too.
 
-GitHub Actions only builds (`.github/workflows/ci.yml`). Checks run locally
+GitHub Actions builds every module and runs only the workflow engine's tests,
+against a Postgres service (`.github/workflows/ci.yml`). Checks run locally
 before every pull request:
 
 ```sh
