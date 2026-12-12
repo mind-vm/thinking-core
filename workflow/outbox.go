@@ -74,7 +74,7 @@ func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		n = 0
 		rows, err := tx.Query(ctx,
-			`SELECT o.id::text, o.tenant_id::text, o.agent_id::text, o.name, o.idem_key, o.attempts FROM outbox o
+			`SELECT o.id::text, o.tenant_id::text, o.agent_id::text, o.name, o.idem_key, o.attempts, o.script_seq, o.call_index FROM outbox o
 			 WHERE o.status = 'pending' AND o.created_at < $1
 			   AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'outbox_effect' AND j.args->>'effect_id' = o.id::text AND `+liveJob+`)
 			 ORDER BY o.created_at LIMIT 500 FOR UPDATE OF o SKIP LOCKED`, e.now().Add(-(e.opts.EffectTimeout + time.Minute)))
@@ -84,10 +84,12 @@ func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
 		type row struct {
 			id, tenant, agent, name, key string
 			attempts                     int
+			seq                          int64
+			index                        int
 		}
 		pending, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.id, &x.tenant, &x.agent, &x.name, &x.key, &x.attempts)
+			return x, r.Scan(&x.id, &x.tenant, &x.agent, &x.name, &x.key, &x.attempts, &x.seq, &x.index)
 		})
 		if err != nil {
 			return err
@@ -100,7 +102,7 @@ func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
 					return err
 				}
 				if err := addEvent(ctx, tx, r.tenant, r.agent, nil, "effect_failed", map[string]any{
-					"id": r.id, "name": r.name, "key": r.key, "error": msg,
+					"id": r.id, "name": r.name, "key": r.key, "error": msg, "seq": r.seq, "index": r.index,
 				}); err != nil {
 					return err
 				}
@@ -155,7 +157,7 @@ func (e *Engine) enqueueEffects(ctx context.Context, tx pgx.Tx, ag Agent, items 
 			return fmt.Errorf("workflow: enqueue delivery of %s: %w", key, err)
 		}
 		if err := addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "effect_queued", map[string]any{
-			"id": id, "name": it.Name, "key": key,
+			"id": id, "name": it.Name, "key": key, "seq": it.Seq, "index": it.Index,
 		}); err != nil {
 			return err
 		}
@@ -193,14 +195,15 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	e := w.e
 	var (
 		tenantID, agentID, name, args, key string
-		attempt                            int
+		attempt, index                     int
+		seq                                int64
 	)
 	// Counted before the delivery, so an attempt that killed its worker still
 	// counts toward MaxAttempts and a poison effect cannot be retried forever.
 	err := e.pool.QueryRow(ctx,
 		`UPDATE outbox SET attempts = attempts + 1 WHERE id = $1 AND status = 'pending'
-		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts`,
-		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt)
+		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts, script_seq, call_index`,
+		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt, &seq, &index)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Delivered by an earlier attempt, cancelled by a kill, or gone
 		// with its agent.
@@ -219,7 +222,7 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 		})
 	}
 	if derr == nil {
-		return e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, "delivered", "", "effect_delivered")
+		return e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, seq, index, "delivered", "", "effect_delivered")
 	}
 	if ctx.Err() != nil {
 		// The process is going away; nothing is known about the outcome, and
@@ -230,7 +233,7 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	msg := e.opts.Redactor.Apply(derr.Error())
 	var perm permanentError
 	if errors.As(derr, &perm) || job.Attempt >= job.MaxAttempts {
-		if err := e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, "failed", msg, "effect_failed"); err != nil {
+		if err := e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, seq, index, "failed", msg, "effect_failed"); err != nil {
 			return err
 		}
 		return river.JobCancel(derr)
@@ -267,7 +270,7 @@ func (e *Engine) deliver(ctx context.Context, ef Effect, d Delivery) (err error)
 // happened is recorded over a kill's cancellation, because the kill could not
 // recall a call already in progress and the row must not say otherwise. A
 // failure is only recorded on a pending row: a cancelled one stays cancelled.
-func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, name, status, errText, event string) error {
+func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, name string, seq int64, index int, status, errText, event string) error {
 	ctx = context.WithoutCancel(ctx)
 	return e.withTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
@@ -280,7 +283,7 @@ func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, n
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		payload := map[string]any{"id": id, "name": name, "key": key}
+		payload := map[string]any{"id": id, "name": name, "key": key, "seq": seq, "index": index}
 		if errText != "" {
 			payload["error"] = errText
 		}

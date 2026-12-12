@@ -340,7 +340,9 @@ func (e *Engine) deliveredResume(call sandbox.CallRef, value json.RawMessage) pe
 func (e *Engine) wakeParent(ctx context.Context, tx pgx.Tx, childID string) error {
 	var parentID *string
 	var status, name string
-	err := tx.QueryRow(ctx, `SELECT parent_id::text, status, definition_id FROM agents WHERE id = $1`, childID).Scan(&parentID, &status, &name)
+	var pseq *int64
+	var pidx *int
+	err := tx.QueryRow(ctx, `SELECT parent_id::text, status, definition_id, parent_seq, parent_index FROM agents WHERE id = $1`, childID).Scan(&parentID, &status, &name, &pseq, &pidx)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && parentID == nil) {
 		return nil
 	}
@@ -358,9 +360,13 @@ func (e *Engine) wakeParent(ctx context.Context, tx pgx.Tx, childID string) erro
 		// What the parent's end did to its children is not news to it.
 		return nil
 	}
-	if err := addEvent(ctx, tx, parent.TenantID, parent.ID, nil, "agent_finished", map[string]any{
-		"child_id": childID, "name": name, "status": status,
-	}); err != nil {
+	fin := map[string]any{"child_id": childID, "name": name, "status": status}
+	if pseq != nil && pidx != nil {
+		// Where in the parent's script the child was started, so a diagram can
+		// put the child's end on the spawn node.
+		fin["seq"], fin["index"] = *pseq, *pidx
+	}
+	if err := addEvent(ctx, tx, parent.TenantID, parent.ID, nil, "agent_finished", fin); err != nil {
 		return err
 	}
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -52,6 +53,11 @@ type commitSpec struct {
 	// Job is the River job to complete when Last; nil outside River (tests).
 	Job  *river.Job[PhaseArgs]
 	Last bool
+
+	// Calls are the gate's accounts of this phase's calls and Code the
+	// workflow they were made in; both are set for workflow instances only.
+	Calls *callFeed
+	Code  string
 
 	// TraceID is the trace of the run this phase belongs to, empty when the
 	// engine has no TracerProvider.
@@ -258,6 +264,32 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 			seq := st.Seq
 			if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, &seq, st.StepType, map[string]any{
 				"run_id": st.RunID, "content": st.Content, "tool_args": st.ToolArgs,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	// With the steps, so a dropped or fenced phase leaves none: its calls may
+	// not have happened, and a diagram must not show them as done.
+	if s.Flush {
+		for _, c := range s.Calls.calls(s.Code) {
+			// A Sensitive call is never cached, so a script re-run after a wait
+			// executes it again and reports it as new; the feed already has its
+			// account. Only a "suspended" one is superseded.
+			var seen bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM events WHERE agent_id = $1 AND type = 'call'
+				   AND (payload::jsonb->>'run_id') = $2 AND (payload::jsonb->>'seq') = $3 AND (payload::jsonb->>'index') = $4
+				   AND payload::jsonb->>'verdict' <> 'suspended')`,
+				s.Agent.ID, runID, strconv.FormatInt(c.Seq, 10), strconv.Itoa(c.Index)).Scan(&seen); err != nil {
+				return fmt.Errorf("workflow: read call events: %w", err)
+			}
+			if seen {
+				continue
+			}
+			if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "call", map[string]any{
+				"run_id": runID, "seq": c.Seq, "index": c.Index, "name": c.Name, "verdict": c.Verdict,
+				"line": c.Line, "col": c.Col, "sites": c.Sites,
 			}); err != nil {
 				return err
 			}

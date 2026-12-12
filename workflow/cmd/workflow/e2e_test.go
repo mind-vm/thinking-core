@@ -16,11 +16,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 	"github.com/mind-vm/thinking-core/workflow/internal/pgtest"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
@@ -680,6 +682,73 @@ func subset(want, got any) bool {
 // agents, and a person with the role finance who answers the question the
 // workflow asks. Each case is a scenario file of the example, so what the
 // simulator promised is what the engine is held to.
+// wantNodes is the path each case takes through workflow.js, as the diagram's
+// node ids, written out by hand (the same paths as the example's own
+// positions_test, which holds the simulator to them).
+var wantNodes = map[string][]string{
+	"ueber_limit_freigegeben": {"/agent:klassifizieren", "prüfung/stage:prüfung", "prüfung/approval:finance",
+		"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/agent:anschreiben", "rechnung/fork:1",
+		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:1", "zahlung/code:zahlungsstatus"},
+	"ueber_limit_abgelehnt": {"/agent:klassifizieren", "prüfung/stage:prüfung", "prüfung/approval:finance"},
+	"nicht_bezahlt_erinnerung": {"/agent:klassifizieren", "prüfung/stage:prüfung",
+		"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/agent:anschreiben", "rechnung/fork:1",
+		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:1", "zahlung/code:zahlungsstatus",
+		"zahlung/effect:notify"},
+}
+
+// feedNodes reads an instance's "call" events in call order (a call that
+// waited has two accounts, the later one stands) and returns the node each
+// one locates to, a call's repeats on one line shown once.
+func feedNodes(t *testing.T, pool *pgxpool.Pool, id string, g *diagram.Graph) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		`SELECT payload::text FROM events WHERE agent_id = $1 AND type = 'call' ORDER BY id`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type key struct{ seq, index int64 }
+	last := map[key][][2]int{}
+	var keys []key
+	for rows.Next() {
+		var raw string
+		_ = rows.Scan(&raw)
+		var p struct {
+			Seq, Index int64
+			Sites      [][2]int
+		}
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		k := key{p.Seq, p.Index}
+		if _, ok := last[k]; !ok {
+			keys = append(keys, k)
+		}
+		last[k] = p.Sites
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].seq != keys[j].seq {
+			return keys[i].seq < keys[j].seq
+		}
+		return keys[i].index < keys[j].index
+	})
+	var out []string
+	for _, k := range keys {
+		var sites []diagram.Pos
+		for _, s := range last[k] {
+			sites = append(sites, diagram.Pos{Line: s[0], Col: s[1]})
+		}
+		n, ok := g.Locate(sites)
+		if !ok {
+			t.Fatalf("call %v at %v maps to no node", k, last[k])
+		}
+		if len(out) == 0 || out[len(out)-1] != n {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func TestRechnungsfreigabeE2E(t *testing.T) {
 	cases := []string{"ueber_limit_freigegeben", "ueber_limit_abgelehnt", "nicht_bezahlt_erinnerung"}
 	loaded := map[string]rfCase{}
@@ -755,6 +824,19 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 			_ = json.NewDecoder(resp.Body).Decode(out)
 		}
 		return resp.StatusCode
+	}
+
+	code, err := os.ReadFile(filepath.Join(exampleDir, "workflow.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := diagram.Generate(string(code), diagram.Options{
+		Agents:  map[string]diagram.AgentInfo{"klassifizieren": {}, "anschreiben": {}},
+		Effects: map[string]bool{"notify": true},
+		Packs:   map[string]bool{"createInvoice": true, "zahlungsstatus": true},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	for _, name := range cases {
@@ -864,6 +946,13 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 				if len(approvals) != 1 || approvals[0]["role"] != want.Approvals[0].Roles[0] || approvals[0]["func"] != want.Approvals[0].Call {
 					t.Errorf("approval = %v, scenario expects %+v", approvals, want.Approvals[0])
 				}
+			}
+
+			// Every gated call the run made is on the feed with its position, and
+			// each position finds its node in the diagram of the same code: the
+			// whole chain, from the gate through the engine's commit to Locate.
+			if got, want := feedNodes(t, st.pool, ag.ID, g), wantNodes[name]; !reflect.DeepEqual(got, want) {
+				t.Errorf("call events locate to %v, want %v", got, want)
 			}
 
 			// The agents ran as children of the instance and ended: the

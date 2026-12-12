@@ -491,6 +491,7 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		}
 		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
 			"approval_id": approvalID, "status": status, "by": actor.Name, "reason": e.opts.Redactor.Apply(reason),
+			"seq": seq, "index": idx,
 		}); err != nil {
 			return err
 		}
