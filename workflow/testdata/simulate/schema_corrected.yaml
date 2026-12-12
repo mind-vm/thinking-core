@@ -1,0 +1,22 @@
+# The model first answers with a string where the schema wants a number; the
+# engine sends it back with the path and the problem, and the second answer
+# passes.
+name: schema-corrected
+definition:
+  id: orders
+  model: m
+  system_prompt: You are a careful clerk.
+  output_schema:
+    type: object
+    required: [total]
+    properties:
+      total: { type: number }
+llm:
+  - script: |
+      answer({ total: "12" })
+  - script: |
+      answer({ total: 12 })
+input: "Summarise the order"
+expect:
+  status: completed
+  answer: { equals: '{"total":12}' }

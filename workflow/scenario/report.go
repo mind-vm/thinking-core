@@ -45,6 +45,11 @@ type Result struct {
 	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
 	Answer     string          `json:"answer"`
 	Failure    string          `json:"failure"`
+	// Warnings are what the run finished with that a person should read but
+	// that did not change its status (an answer the core accepted although it
+	// still broke the output schema). Absent when empty, so a report without
+	// any is the one it always was.
+	Warnings []string `json:"warnings,omitempty"`
 	// Stages and Output are a workflow run's, and absent for an agent's, so
 	// the report of an agent scenario is the one it always was.
 	Stages     []string                   `json:"stages,omitempty"`

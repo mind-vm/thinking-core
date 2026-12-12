@@ -94,6 +94,7 @@ type definitionDoc struct {
 	AllowIrreversible []string        `json:"allow_irreversible"`
 	Limits            Limits          `json:"limits"`
 	Pricing           json.RawMessage `json:"pricing,omitempty"`
+	OutputSchema      json.RawMessage `json:"output_schema,omitempty"`
 	Draft             bool            `json:"draft"`
 }
 
@@ -132,7 +133,7 @@ func readSnapshot(raw string) (definitionDoc, error) {
 
 func (d definitionDoc) definition() Definition {
 	return Definition{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: d.Packs,
-		AllowIrreversible: d.AllowIrreversible, Limits: d.Limits, Pricing: d.Pricing}
+		AllowIrreversible: d.AllowIrreversible, Limits: d.Limits, Pricing: d.Pricing, OutputSchema: d.OutputSchema}
 }
 
 func docOf(d Definition, draft bool) definitionDoc {
@@ -140,7 +141,7 @@ func docOf(d Definition, draft bool) definitionDoc {
 		d.Kind = "" // an agent's snapshot is the one it always was
 	}
 	return definitionDoc{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: nonNil(d.Packs),
-		AllowIrreversible: nonNil(d.AllowIrreversible), Limits: d.Limits, Pricing: d.Pricing, Draft: draft}
+		AllowIrreversible: nonNil(d.AllowIrreversible), Limits: d.Limits, Pricing: d.Pricing, OutputSchema: d.OutputSchema, Draft: draft}
 }
 
 // draftID names a draft that gave no id. It is only a label in the report.
@@ -163,6 +164,7 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 		AllowIrreversible []string        `json:"allow_irreversible"`
 		Limits            Limits          `json:"limits"`
 		Pricing           json.RawMessage `json:"pricing"`
+		OutputSchema      json.RawMessage `json:"output_schema"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -184,6 +186,16 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 	if _, err := parsePricing(in.Pricing); err != nil {
 		return Definition{}, invalidf("definition: %v", err)
 	}
+	if len(in.OutputSchema) > 0 && string(in.OutputSchema) != "null" {
+		if in.Kind == KindWorkflow {
+			return Definition{}, invalidf("definition: output_schema belongs to an agent")
+		}
+		if err := CheckOutputSchema(in.OutputSchema); err != nil {
+			return Definition{}, invalidf("definition: %v", err)
+		}
+	} else {
+		in.OutputSchema = nil
+	}
 	if in.ID == "" {
 		in.ID = draftID
 	}
@@ -196,7 +208,7 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 			SystemPrompt: in.SystemPrompt, Packs: in.Packs, AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing}, nil
 	}
 	return Definition{ID: in.ID, Model: in.Model, SystemPrompt: in.SystemPrompt, Packs: in.Packs,
-		AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing}, nil
+		AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing, OutputSchema: in.OutputSchema}, nil
 }
 
 // inlineDraft is def in the form a scenario's definition: key takes.

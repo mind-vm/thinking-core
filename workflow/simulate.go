@@ -270,7 +270,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 		defer func() { world = st.Snapshot() }()
 
 		sessions := agentloopmem.NewSessionStore(clock.Now)
-		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.SystemPrompt})
+		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.sessionPrompt()})
 		ag := Agent{ID: simSession, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version}
 		var client llm.Client = model
 		if h.wrapClient != nil {
@@ -359,6 +359,14 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, run in
 				if len(followups) > 0 {
 					req.Message, followups = followups[0], followups[1:]
 					continue
+				}
+				// The engine completes an agent whose answer stays wrong after
+				// its corrections (the core accepts it with a warning), so the
+				// simulation must too, or it would report an outcome production
+				// never reaches. The warning keeps it visible; turning it into
+				// a failure is delivery's rule, for the caller of agent().
+				if _, err := ParseOutput(def, answer); err != nil {
+					res.Warnings = append(res.Warnings, "the answer does not match the output schema: "+err.Error())
 				}
 				res.Status = scenario.StatusCompleted
 				return

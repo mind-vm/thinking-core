@@ -206,9 +206,12 @@ func (e *Engine) GetDefinition(ctx context.Context, tenantID, id string, version
 // CheckDefinition runs the checks PutDefinition runs on a workflow that need
 // no database: the code against the static rules and the sandbox's own check.
 // It cannot know whether the agents it names exist, which only a publish can
-// tell. An agent definition has nothing to check offline.
+// tell. An agent definition has its output schema to check, if it has one.
 func CheckDefinition(d Definition) error {
 	if d.Kind != KindWorkflow {
+		if d.hasOutputSchema() {
+			return CheckOutputSchema(d.OutputSchema)
+		}
 		return nil
 	}
 	return checkWorkflowDefinition(d)

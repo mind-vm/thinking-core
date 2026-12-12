@@ -216,6 +216,7 @@ type definitionFile struct {
 	AllowIrreversible []string        `json:"allow_irreversible"`
 	Limits            workflow.Limits `json:"limits"`
 	Pricing           json.RawMessage `json:"pricing"`
+	OutputSchema      json.RawMessage `json:"output_schema"`
 	// WatchCount is how many instances of the new version are watched; zero
 	// takes the default.
 	WatchCount int `json:"watch_count"`
@@ -299,7 +300,7 @@ func parseDefinitionFile(raw []byte, path, dir string) (workflow.Definition, err
 	}
 	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Agents: agents,
 		Model: df.Model, SystemPrompt: df.SystemPrompt, Packs: df.Packs, AllowIrreversible: df.AllowIrreversible,
-		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount}, nil
+		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount, OutputSchema: df.OutputSchema}, nil
 }
 
 // runCheck checks a workflow definition without a database, so a script can

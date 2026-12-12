@@ -178,3 +178,36 @@ func TestKillVersionAndUnwatchOverHTTP(t *testing.T) {
 		t.Fatal("unwatch left the watch open")
 	}
 }
+
+// A schema the engine cannot enforce is the client's to fix: 400, naming the
+// keyword, and nothing is published.
+func TestOutputSchemaOverHTTP(t *testing.T) {
+	e := newEnv(t, true, 0)
+	tok := e.tokenA
+	var out map[string]any
+	code := e.call(tok, "PUT", "/v1/definitions/clerk", map[string]any{
+		"model":         "m",
+		"output_schema": map[string]any{"type": "object", "properties": map[string]any{"a": map[string]any{"type": "string", "pattern": "^x"}}},
+	}, &out)
+	if code != http.StatusBadRequest || !strings.Contains(strings.ToLower(joinValues(out)), `"pattern"`) {
+		t.Fatalf("PUT with an unsupported keyword = %d %v, want 400 naming it", code, out)
+	}
+	if code := e.call(tok, "GET", "/v1/definitions/clerk", nil, nil); code != http.StatusNotFound {
+		t.Fatalf("a refused definition was stored: %d", code)
+	}
+	if code := e.call(tok, "PUT", "/v1/definitions/clerk", map[string]any{
+		"model": "m", "output_schema": map[string]any{"type": "object", "required": []string{"a"}},
+	}, nil); code != http.StatusCreated {
+		t.Fatalf("PUT with a supported schema = %d", code)
+	}
+}
+
+func joinValues(m map[string]any) string {
+	var b strings.Builder
+	for _, v := range m {
+		if s, ok := v.(string); ok {
+			b.WriteString(s)
+		}
+	}
+	return b.String()
+}

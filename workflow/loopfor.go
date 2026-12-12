@@ -231,9 +231,13 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		MaxIterations:  def.Limits.MaxIterations,
 		RunTimeout:     phaseTimeoutFor(o, def),
 		ScriptCheck:    scriptcheck.Check,
+		AnswerCheck:    answerCheck(def),
 		Redactor:       o.Redactor,
 		TracerProvider: o.TracerProvider,
 		Now:            env.now,
 		Entropy:        env.entropy,
+		// Zero would mean one, and negative unlimited; with no check it is
+		// never read, so the default config stays as it was.
+		MaxAnswerCorrections: answerCorrectionsFor(def),
 	})
 }
