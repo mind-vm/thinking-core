@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -34,6 +36,102 @@ func wrapWorkflow(code string) string { return wfPrefix + code + wfSuffix }
 // exactly these through unasked; matching on a "wf." prefix instead would let
 // any host pack that picks such a name inherit the exemption.
 var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true}
+
+// wfApprove is the gated function behind approve(). It is not in wfBuiltins:
+// those are allowed unasked and their cache records wait for the phase's
+// commit, and approve is the opposite on both counts. It is asked every time,
+// by the policy, and its yes must be in the cache the moment it is given.
+const wfApprove = "wf.approve"
+
+// An approval's role is a name a principal can hold, and it becomes part of
+// the function an approver reads ("approve:finance"), so it is kept to
+// characters that cannot make that line say something else.
+var roleName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+const (
+	// maxApproveDataBytes bounds what an approver is shown; it is stored
+	// with the approval and in the step that holds the suspension.
+	maxApproveDataBytes = 64 << 10
+	// maxApproveTTL is the longest an approve() may wait. A wait with no end
+	// is a workflow nobody can reason about; a year is longer than any
+	// process that is meant to finish.
+	maxApproveTTL = 365 * 24 * time.Hour
+)
+
+// workflowApprovalPayload is the suspension payload of an approval. It is the
+// core's payload plus what only approve() knows: who the question is for and
+// how long it may wait. Both are read back by openApproval, which stores them.
+type workflowApprovalPayload struct {
+	Func     string          `json:"func"`
+	Class    string          `json:"class"`
+	Question string          `json:"question"`
+	Reason   string          `json:"reason"`
+	Targets  []string        `json:"targets"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	Role     string          `json:"role,omitempty"`
+	TTLMs    int64           `json:"ttl_ms,omitempty"`
+}
+
+// wfApprovals asks the way the core does, except for approve(): its question
+// is addressed to a role and may carry its own deadline, and its function is
+// named "approve:<role>" so that the feed, the approvals list and a scenario
+// all read it as the question it is and not as the plumbing behind it.
+type wfApprovals struct{ inner sandbox.Approvals }
+
+func (a wfApprovals) RequestApproval(ctx context.Context, c sandbox.Call, question, reason string) (bool, error) {
+	if c.Name != wfApprove {
+		return a.inner.RequestApproval(ctx, c, question, reason)
+	}
+	role, data, ttl, err := approveArgs(c)
+	if err != nil {
+		return false, err
+	}
+	p := workflowApprovalPayload{
+		Func: "approve:" + role, Class: c.Class.String(), Question: question, Reason: reason,
+		Targets: []string{}, Role: role, TTLMs: ttl.Milliseconds(),
+	}
+	if data != nil {
+		p.Args = data
+	}
+	return false, sandbox.Suspend(sandbox.SuspendApproval, p)
+}
+
+// approveArgs reads and checks approve()'s arguments: the role, the data the
+// approver is shown as JSON (nil when there is none), and the deadline (zero
+// for the engine's default).
+func approveArgs(c sandbox.Call) (role string, data json.RawMessage, ttl time.Duration, err error) {
+	role, _ = c.Arg(0).(string)
+	if !roleName.MatchString(role) {
+		return "", nil, 0, fmt.Errorf("approve: the role must be a name of 1 to 64 letters, digits, '_', '.' or '-' (the role a principal holds), got %v", c.Arg(0))
+	}
+	if v := c.Arg(1); v != nil {
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return "", nil, 0, fmt.Errorf("approve: the data cannot be shown to an approver as JSON: %w", merr)
+		}
+		if len(b) > maxApproveDataBytes {
+			return "", nil, 0, fmt.Errorf("approve: the data is %d bytes, over the %d an approver is shown; pass what the decision needs, not everything", len(b), maxApproveDataBytes)
+		}
+		data = b
+	}
+	var ms float64
+	switch n := c.Arg(2).(type) {
+	case nil:
+	case int64:
+		ms = float64(n)
+	case float64:
+		ms = n
+	default:
+		return "", nil, 0, fmt.Errorf("approve: ttl must be a number of milliseconds or a duration like ms(\"2d\"), got %v", c.Arg(2))
+	}
+	if c.Arg(2) != nil {
+		if !(ms >= 1) || time.Duration(ms)*time.Millisecond > maxApproveTTL {
+			return "", nil, 0, fmt.Errorf("approve: ttl must be between 1ms and 365 days, got %v", c.Arg(2))
+		}
+		ttl = time.Duration(ms) * time.Millisecond
+	}
+	return role, data, ttl, nil
+}
 
 // defaultWorkflowMaxCalls is the gated calls one workflow script may make. It
 // is higher than an agent's: a script a person wrote is not looping on a
@@ -152,6 +250,33 @@ func workflowPack(st *effectStage) sandbox.Pack {
 				Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return nil, nil },
 			},
 			{
+				Name:  wfApprove,
+				Class: sandbox.Write,
+				Validate: func(c sandbox.Call) error {
+					_, _, _, err := approveArgs(c)
+					return err
+				},
+				Ask: func(c sandbox.Call) string {
+					role, data, _, _ := approveArgs(c)
+					q := "The workflow asks " + role + " to approve"
+					if len(data) > 0 {
+						q += ": " + truncate(string(data), 400)
+					}
+					return q
+				},
+				// The gate lets a call through only after a person said yes
+				// (workflowPolicy asks every time), so reaching the handler
+				// is the answer. A no never gets here: the gate throws, and
+				// the library turns that into false. The core hands a
+				// resolution of "granted" or "denied" to the gate and not to
+				// Call.Resolved, so the handler could not read it anyway.
+				Handler: func(sandbox.Call) (any, error) { return true, nil },
+				// In a simulation the gate still asks, and the scenario answers
+				// (answers.approvals["approve:<role>"]) at the suspension; only
+				// the handler is simulated, and it has nothing to reach.
+				Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return true, nil },
+			},
+			{
 				Name:  "wf.continueAsNew",
 				Class: sandbox.Write,
 				Validate: func(c sandbox.Call) error {
@@ -183,6 +308,13 @@ func workflowPack(st *effectStage) sandbox.Pack {
 			}
 		},
 	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 // continueInput is the next run's input as canonical JSON.
@@ -242,16 +374,35 @@ const workflowLibJS = `
     return null;
   };
 
-  ['agent', 'approve', 'all', 'race'].forEach(function (name) {
+  // A refusal reaches the script as the gate's own error, whose text starts
+  // with the function's name and says the user declined (an expiry is a
+  // refusal with a reason). Anything else is a mistake of the script, or the
+  // engine's, and stays an error: a typo in a role must not read as "no".
+  var declined = 'wf.approve: the user declined this';
+  g.approve = function (role, data, opts) {
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new Error('approve: the third argument is an options object like {ttl: ms("2d")}');
+    }
+    var ttl = opts && opts.ttl !== undefined ? g.ms(opts.ttl) : null;
+    try {
+      return wf.approve(role, data === undefined ? null : data, ttl);
+    } catch (e) {
+      if (e && typeof e.message === 'string' && e.message.indexOf(declined) === 0) return false;
+      throw e;
+    }
+  };
+
+  ['agent', 'all', 'race'].forEach(function (name) {
     g[name] = function () {
-      throw new Error(name + '() is not available in this version of the engine: child agents and approvals are not implemented yet, so this workflow cannot run');
+      throw new Error(name + '() is not available in this version of the engine: child agents are not implemented yet, so this workflow cannot run');
     };
   });
 })();
 `
 
 // workflowPolicy is the policy of a workflow instance: the agent's policy,
-// with three differences.
+// with four differences. The first is that approve() is always a question
+// to a person, whatever the definition's rules say.
 //
 //   - wf.stage and wf.continueAsNew are allowed whatever the definition's
 //     rules say. They are the instance's own bookkeeping; asking a person
@@ -269,6 +420,12 @@ func workflowPolicy(inner sandbox.Policy, effects map[string]Effect, specs *spec
 	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
 		if wfBuiltins[c.Name] {
 			return sandbox.Allow()
+		}
+		if c.Name == wfApprove {
+			// Whatever the definition's rules say, and before the class
+			// checks: approve() exists to ask a person, so a policy that would
+			// let a Write through must not let this one through unasked.
+			return sandbox.Approve("approve() asks the role it names; nobody can be asked in this run.")
 		}
 		switch c.Class {
 		case sandbox.Compute:

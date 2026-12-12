@@ -22,9 +22,12 @@ type Approval struct {
 	CallIndex int
 	Func      string
 	Class     string
-	Question  string
-	Reason    string
-	Targets   []string
+	// Role is who the question was addressed to (approve() in a workflow);
+	// empty when the tenant's approver rules decide.
+	Role     string
+	Question string
+	Reason   string
+	Targets  []string
 	// Payload is the suspension's payload after redaction, arguments
 	// included: what the approver sees of the call.
 	Payload json.RawMessage
@@ -86,7 +89,7 @@ func (e *Engine) onSuspended(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbo
 
 func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {
 	payload := e.redactJSON(s.Payload)
-	var p sandbox.ApprovalPayload
+	var p workflowApprovalPayload
 	// A payload that does not parse still deserves a question: the call's
 	// name is known from the suspension itself.
 	_ = json.Unmarshal(payload, &p)
@@ -100,15 +103,19 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 	}
 	script = e.opts.Redactor.Apply(script)
 
-	expires := e.now().Add(e.opts.ApprovalTTL)
+	ttl := e.opts.ApprovalTTL
+	if p.TTLMs > 0 {
+		ttl = time.Duration(p.TTLMs) * time.Millisecond
+	}
+	expires := e.now().Add(ttl)
 	var id string
 	err = tx.QueryRow(ctx,
-		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending')
+		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status, role)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending', $13)
 		 ON CONFLICT (agent_id, script_seq, call_index) DO NOTHING
 		 RETURNING id::text`,
 		ag.TenantID, ag.ID, s.Call.Seq, s.Call.Index, p.Func, p.Class, p.Question, p.Reason, nonNil(p.Targets),
-		string(payload), script, expires).Scan(&id)
+		string(payload), script, expires, nullIfEmpty(p.Role)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The same call suspended again (a repair that re-derived the
 		// suspension): the question already exists and so does its timer.
@@ -122,9 +129,13 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 	if _, err := e.river.InsertTx(ctx, tx, ApprovalExpireArgs{ApprovalID: id}, &river.InsertOpts{ScheduledAt: expires}); err != nil {
 		return fmt.Errorf("workflow: schedule approval expiry: %w", err)
 	}
-	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "approval", map[string]any{
+	ev := map[string]any{
 		"approval_id": id, "func": p.Func, "class": p.Class, "question": p.Question, "expires_at": expires,
-	})
+	}
+	if p.Role != "" {
+		ev["role"] = p.Role
+	}
+	return addEvent(ctx, tx, ag.TenantID, ag.ID, nil, "approval", ev)
 }
 
 func (e *Engine) openInput(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {

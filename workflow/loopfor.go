@@ -188,7 +188,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		gate: sandbox.GateConfig{
 			// Nobody can be asked while a worker holds the script, so a
 			// call that needs a person suspends it instead.
-			Approvals:      sandbox.SuspendingApprovals(),
+			Approvals:      wfApprovals{inner: sandbox.SuspendingApprovals()},
 			MaxCalls:       maxCalls,
 			MaxResultBytes: maxBytes,
 			Observer:       env.observer,

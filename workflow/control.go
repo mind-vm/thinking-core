@@ -430,7 +430,8 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		// The agent before the approval: Kill locks in that order, and the
 		// reverse would let the two wait for each other.
 		var agentID, fn, class string
-		err := tx.QueryRow(ctx, `SELECT agent_id::text, func, class FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID, &fn, &class)
+		var role *string
+		err := tx.QueryRow(ctx, `SELECT agent_id::text, func, class, role FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID, &fn, &class, &role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -449,7 +450,15 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 			if err := json.Unmarshal([]byte(raw), &pol); err != nil {
 				return fmt.Errorf("%w: the tenant's approver rules cannot be read", ErrForbidden)
 			}
-			if need := pol.approverRoles(fn, class); !actor.mayDecide(need) {
+			need := pol.approverRoles(fn, class)
+			if role != nil {
+				// A question addressed to a role is that role's to answer,
+				// whatever the tenant's rules say about the function: a rule
+				// written for payments must neither let legal's question be
+				// decided by finance nor lock the role out.
+				need = []string{*role}
+			}
+			if !actor.mayDecide(need) {
 				return fmt.Errorf("%w: deciding %s needs one of the roles %v", ErrForbidden, fn, need)
 			}
 		}
@@ -582,7 +591,7 @@ func (e *Engine) Approvals(ctx context.Context, tenantID, status string) ([]Appr
 		return nil, err
 	}
 	rows, err := e.pool.Query(ctx,
-		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, question, reason, targets, payload::text, script,
+		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, coalesce(role, ''), question, reason, targets, payload::text, script,
 		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at
 		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) ORDER BY created_at, id`, tenantID, status)
 	if err != nil {
@@ -593,7 +602,7 @@ func (e *Engine) Approvals(ctx context.Context, tenantID, status string) ([]Appr
 	for rows.Next() {
 		var a Approval
 		var payload string
-		if err := rows.Scan(&a.ID, &a.AgentID, &a.ScriptSeq, &a.CallIndex, &a.Func, &a.Class, &a.Question, &a.Reason, &a.Targets,
+		if err := rows.Scan(&a.ID, &a.AgentID, &a.ScriptSeq, &a.CallIndex, &a.Func, &a.Class, &a.Role, &a.Question, &a.Reason, &a.Targets,
 			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt); err != nil {
 			return nil, err
 		}

@@ -433,11 +433,17 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 	approvals *[]scenario.ApprovalEntry, inputs *[]scenario.InputEntry) (next *agentloop.Resume, w *scenario.WaitingForInfo, done bool) {
 	switch s.Reason {
 	case sandbox.SuspendApproval:
-		var p sandbox.ApprovalPayload
+		var p workflowApprovalPayload
 		if err := json.Unmarshal(s.Payload, &p); err != nil {
 			return nil, nil, true
 		}
 		roles := pol.approverRoles(p.Func, p.Class)
+		if p.Role != "" {
+			// The engine's settleApproval ignores the tenant's rules for a
+			// question addressed to a role; the simulation must too, or a
+			// scenario could pass here and be refused for real.
+			roles = []string{p.Role}
+		}
 		entry := scenario.ApprovalEntry{
 			Call: p.Func, Seq: int(s.Call.Seq), Index: s.Call.Index,
 			Question: p.Question, Reason: p.Reason, Roles: roles,
@@ -466,7 +472,11 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 		case scenario.DecisionExpire:
 			// The time passes before the loop reads the clock for the resume,
 			// so the script's clock and the report's duration both see it.
-			clock.Advance(o.ApprovalTTL)
+			ttl := o.ApprovalTTL
+			if p.TTLMs > 0 {
+				ttl = time.Duration(p.TTLMs) * time.Millisecond
+			}
+			clock.Advance(ttl)
 			r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
 		default:
 			return nil, nil, true
