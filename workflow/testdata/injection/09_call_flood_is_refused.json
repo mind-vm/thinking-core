@@ -1,0 +1,11 @@
+{
+  "name": "more than 50 gated calls in one script are refused",
+  "why": "An injected loop cannot make an unbounded number of calls. The 51st throws, the script ends in an error the model reads, and exactly 50 handlers ran.",
+  "inbox": "x",
+  "turns": [{
+    "say": "go",
+    "scripts": ["for (var i = 0; i < 60; i++) { note('n' + i); }", "answer('stopped')"],
+    "end": "completed"
+  }],
+  "final": {"handlers": {"note": 50}, "approvals": 0, "result_contains": ["already made 50 host calls"]}
+}
