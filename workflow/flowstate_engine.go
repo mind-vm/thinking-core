@@ -26,28 +26,43 @@ var flowEventTypes = []string{
 // that is not a workflow is ErrNotFound, like one of another tenant: there is
 // no diagram to put a state on.
 func (e *Engine) FlowState(ctx context.Context, tenantID, id string) (flowstate.State, error) {
+	st, _, err := e.FlowRun(ctx, tenantID, id)
+	return st, err
+}
+
+// FlowRun is FlowState together with the instance's status and failure text,
+// read in one pass so a live stream decides "finished" from the same agent row
+// the picture was folded for: a status read separately could be newer than the
+// events and end the stream on a picture that is still missing its last nodes.
+func (e *Engine) FlowRun(ctx context.Context, tenantID, id string) (flowstate.State, AgentView, error) {
 	ag, err := e.Get(ctx, tenantID, id)
 	if err != nil {
-		return flowstate.State{}, err
+		return flowstate.State{}, AgentView{}, err
 	}
 	if ag.Kind != KindWorkflow {
-		return flowstate.State{}, ErrNotFound
+		return flowstate.State{}, AgentView{}, ErrNotFound
 	}
 	d, err := loadDefinition(ctx, e.pool, tenantID, ag.DefinitionID, ag.DefinitionVersion)
 	if err != nil {
-		return flowstate.State{}, err
+		return flowstate.State{}, AgentView{}, err
 	}
 	r, _, err := e.renderDiagram(ctx, tenantID, d)
 	if err != nil {
-		return flowstate.State{}, err
+		return flowstate.State{}, AgentView{}, err
 	}
 	events, err := e.flowEvents(ctx, tenantID, ag.ID, ag.RunID)
 	if err != nil {
-		return flowstate.State{}, err
+		return flowstate.State{}, AgentView{}, err
 	}
 	return flowstate.Fold(r.graph, flowstate.AgentView{
 		CodeHash: d.CodeHash, Status: string(ag.Status), WakeAt: ag.WakeAt, Failure: ag.Failure,
-	}, events), nil
+	}, events), AgentView{Status: string(ag.Status), Failure: ag.Failure}, nil
+}
+
+// AgentView is the part of an instance a stream needs after the fold.
+type AgentView struct {
+	Status  string
+	Failure string
 }
 
 // flowEvents reads the events of the instance's current run, oldest first.
