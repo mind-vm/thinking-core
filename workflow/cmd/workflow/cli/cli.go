@@ -52,6 +52,9 @@ commands:
   tenant create --name NAME        create a tenant and print its token (once)
   definition put --tenant ID --file FILE
                                    publish a new version of a definition
+  simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
+                                   run scenarios offline; exit 0 pass, 1 expectation failed,
+                                   2 usage, 3 simulator error
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -81,6 +84,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runDefinition(ctx, args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
+	case "simulate":
+		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

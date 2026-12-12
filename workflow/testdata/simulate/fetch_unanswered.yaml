@@ -1,0 +1,12 @@
+name: fetch-unanswered
+agent: fetcher
+input: "Read the status page"
+llm:
+  - script: |
+      const r = fetch("https://status.example.com/");
+      answer(r.body)
+functions:
+  fetch: { returns: { status: 200, body: "all systems up", headers: {} } }
+expect:
+  status: waiting
+  waiting_for: { kind: approval, call: fetch }

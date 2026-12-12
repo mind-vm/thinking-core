@@ -1,0 +1,11 @@
+name: fetch-gap
+agent: fetcher
+input: "Read the status page"
+llm:
+  - script: |
+      const r = fetch("https://status.example.com/");
+      answer(r.body)
+answers:
+  approvals: { fetch: approve }
+expect:
+  status: completed

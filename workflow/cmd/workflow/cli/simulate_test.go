@@ -1,0 +1,155 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mind-vm/thinking-core/workflow/cmd/workflow/cli"
+)
+
+const (
+	defJSON = `{"id":"fetcher","model":"scripted","packs":["fetch"]}`
+	script  = "  - script: |\n      answer(fetch('https://status.example.com/').body)\n"
+	answerF = "functions:\n  fetch: { returns: { status: 200, body: ok, headers: {} } }\n"
+	approve = "answers:\n  approvals: { fetch: approve }\n"
+)
+
+func sim(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var o, e bytes.Buffer
+	code = cli.Run(context.Background(), append([]string{"simulate"}, args...), &o, &e, cli.Options{})
+	return code, o.String(), e.String()
+}
+
+func write(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func scn(name, expect string, extra ...string) string {
+	return "name: " + name + "\nagent: fetcher\ninput: go\nllm:\n" + script + strings.Join(extra, "") + expect
+}
+
+func TestSimulatePassAndFail(t *testing.T) {
+	dir := t.TempDir()
+	def := write(t, dir, "def.json", defJSON)
+	pass := write(t, dir, "pass.yaml", scn("pass", "expect:\n  status: completed\n  answer: { equals: ok }\n", answerF, approve))
+	fail := write(t, dir, "fail.yaml", scn("fail", "expect:\n  status: completed\n  answer: { equals: nope }\n", answerF, approve))
+
+	code, out, errs := sim(t, "--scenario", pass, "--definition", def)
+	if code != 0 {
+		t.Fatalf("pass: exit %d, stderr %s", code, errs)
+	}
+	var rep struct {
+		Runs []struct{ Status string }
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Runs) != 1 || rep.Runs[0].Status != "completed" {
+		t.Fatalf("stdout is not one report: %v %s", err, out)
+	}
+	if !strings.Contains(errs, "pass run 1: pass completed") {
+		t.Errorf("stderr = %q", errs)
+	}
+
+	code, _, errs = sim(t, "--scenario", fail, "--definition", def)
+	if code != 1 || !strings.Contains(errs, "FAIL") {
+		t.Errorf("fail: exit %d, stderr %s", code, errs)
+	}
+}
+
+func TestSimulateDirectoryIsAnArray(t *testing.T) {
+	dir := t.TempDir()
+	sd := filepath.Join(dir, "s")
+	_ = os.Mkdir(sd, 0o755)
+	def := write(t, dir, "def.json", defJSON)
+	write(t, sd, "a.yaml", scn("a", "expect:\n  status: completed\n", answerF, approve))
+	write(t, sd, "b.yaml", scn("b", "expect:\n  status: waiting\n", answerF))
+	write(t, sd, "notes.txt", "not a scenario")
+	code, out, errs := sim(t, "--scenario", sd, "--definition", def)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errs)
+	}
+	var reps []struct{ Scenario string }
+	if err := json.Unmarshal([]byte(out), &reps); err != nil || len(reps) != 2 || reps[0].Scenario != "a" || reps[1].Scenario != "b" {
+		t.Fatalf("want [a b], got %v %s", err, out)
+	}
+	// One failing scenario fails the directory.
+	write(t, sd, "c.yaml", scn("c", "expect:\n  status: failed\n", answerF, approve))
+	if code, _, _ := sim(t, "--scenario", sd, "--definition", def); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+}
+
+func TestSimulateUsageErrorsExit2(t *testing.T) {
+	dir := t.TempDir()
+	def := write(t, dir, "def.json", defJSON)
+	ok := write(t, dir, "ok.yaml", scn("ok", "", answerF, approve))
+	bad := write(t, dir, "bad.yaml", "name: x\nbogus: 1\n")
+	other := write(t, dir, "other.json", `{"id":"other","model":"m"}`)
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no scenario", nil, "--scenario is required"},
+		{"missing file", []string{"--scenario", filepath.Join(dir, "nope.yaml")}, "no such file"},
+		{"parse error", []string{"--scenario", bad}, "bogus"},
+		{"no definition", []string{"--scenario", ok}, "--definition"},
+		{"wrong definition", []string{"--scenario", ok, "--definition", other}, `"other"`},
+		{"zero runs", []string{"--scenario", ok, "--definition", def, "--runs", "0"}, "--runs"},
+		{"bad policy", []string{"--scenario", ok, "--definition", def, "--policy", bad}, "not valid JSON"},
+	}
+	for _, c := range cases {
+		code, out, errs := sim(t, c.args...)
+		if code != 2 || !strings.Contains(errs, c.want) || out != "" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q (want 2 and %q)", c.name, code, out, errs, c.want)
+		}
+	}
+}
+
+func TestSimulateInlineDefinitionNeedsNoFlag(t *testing.T) {
+	dir := t.TempDir()
+	y := "name: inline\ndefinition: " + defJSON + "\ninput: go\nllm:\n" + script + answerF + approve + "expect:\n  status: completed\n"
+	if code, _, errs := sim(t, "--scenario", write(t, dir, "i.yaml", y)); code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, errs)
+	}
+}
+
+func TestSimulateRunsAreIdenticalAndOutWritesAFile(t *testing.T) {
+	dir := t.TempDir()
+	def := write(t, dir, "def.json", defJSON)
+	sc := write(t, dir, "s.yaml", scn("r", "expect:\n  status: completed\n", answerF, approve))
+	outFile := filepath.Join(dir, "report.json")
+	code, out, errs := sim(t, "--scenario", sc, "--definition", def, "--runs", "2", "--out", outFile)
+	if code != 0 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %s", code, out, errs)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Runs []map[string]any
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil || len(rep.Runs) != 2 {
+		t.Fatalf("want 2 runs: %v", err)
+	}
+	for _, r := range rep.Runs {
+		delete(r, "run")
+		delete(r, "duration") // wall time is the one thing that may differ
+	}
+	a, _ := json.Marshal(rep.Runs[0])
+	b, _ := json.Marshal(rep.Runs[1])
+	if string(a) != string(b) {
+		t.Errorf("runs differ:\n%s\n%s", a, b)
+	}
+}

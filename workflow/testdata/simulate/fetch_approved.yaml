@@ -1,0 +1,16 @@
+name: fetch-approved
+agent: fetcher
+input: "Read the status page"
+llm:
+  - script: |
+      const r = fetch("https://status.example.com/");
+      answer(r.body)
+functions:
+  fetch: { returns: { status: 200, body: "all systems up", headers: {} } }
+answers:
+  approvals: { fetch: approve }
+expect:
+  status: completed
+  approvals:
+    - { call: fetch, reason_contains: "reaches a host this tenant has not allowed" }
+  answer: { equals: "all systems up" }
