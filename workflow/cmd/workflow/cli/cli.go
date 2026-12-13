@@ -76,6 +76,8 @@ commands:
                                    make the secret that signs incoming webhooks (printed once);
                                    the previous one keeps working for 24 hours
   inbound secret list --tenant ID  the secrets that still verify: id, created, expires
+  signal --tenant ID (--instance ID | --workflow X --key K) NAME [payload.json] [--idempotency-key K]
+                                   send a signal to a waiting workflow instance, by id or by its key
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -115,6 +117,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runInbound(ctx, args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
+	case "signal":
+		err = runSignal(ctx, args[1:], stdout, stderr)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":

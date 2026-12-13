@@ -37,6 +37,21 @@ var ErrSignalBufferFull = fmt.Errorf("%w: the instance already holds %d signals 
 // belongs to another one.
 var ErrSignalConflict = fmt.Errorf("%w: the idempotency key was used for a different signal", ErrState)
 
+// ErrSignalTooLarge is a payload over what a signal may carry. It is an
+// ErrInvalid too, so a caller that does not care keeps its one check; one that
+// answers over HTTP can tell a 413 from the other refusals.
+var ErrSignalTooLarge = errors.New("workflow: signal payload too large")
+
+type tooLargeError struct{ InvalidError }
+
+func (e *tooLargeError) Is(target error) bool {
+	return target == ErrSignalTooLarge || e.InvalidError.Is(target)
+}
+
+func tooLargef(format string, args ...any) error {
+	return &tooLargeError{InvalidError{Msg: fmt.Sprintf(format, args...)}}
+}
+
 // SignalSpec is a signal to send. It addresses one instance, either by id or
 // by the business key it has among the live instances of a definition.
 type SignalSpec struct {
@@ -129,7 +144,7 @@ func normalizeSignalPayload(raw json.RawMessage) (json.RawMessage, error) {
 	// Cheap refusal first, so that nothing large is parsed; the size that
 	// counts is the canonical one, below.
 	if len(raw) > 4*maxSignalPayloadBytes {
-		return nil, invalidf("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(raw), maxSignalPayloadBytes)
+		return nil, tooLargef("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(raw), maxSignalPayloadBytes)
 	}
 	canon, err := canonicalPayload(raw)
 	if err != nil {
@@ -139,7 +154,7 @@ func normalizeSignalPayload(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, invalidf("the payload must be a JSON object, got %s; wrap it, as {\"value\": ...}", payloadKind(canon))
 	}
 	if len(canon) > maxSignalPayloadBytes {
-		return nil, invalidf("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(canon), maxSignalPayloadBytes)
+		return nil, tooLargef("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(canon), maxSignalPayloadBytes)
 	}
 	return canon, nil
 }
@@ -189,7 +204,7 @@ func checkDeliveredSize(def Definition, stored json.RawMessage) error {
 		limit = n
 	}
 	if n := deliveredSize(stored); n > limit {
-		return invalidf("the payload is %d bytes once delivered, over the %d bytes one call of %s@%d may return; send less", n, limit, def.ID, def.Version)
+		return tooLargef("the payload is %d bytes once delivered, over the %d bytes one call of %s@%d may return; send less", n, limit, def.ID, def.Version)
 	}
 	return nil
 }

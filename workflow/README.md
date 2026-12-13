@@ -262,6 +262,16 @@ least 10000. The tick runs in its own River queue (`triggers`).
 `GET /v1/definitions/{id}/triggers` shows each trigger's state and last 20
 runs. Migration 0020 adds the tables and `definitions.triggers`.
 
+**Signals.** `POST /v1/workflows/instances/{id}/signals` and `workflow signal`
+send what a `signal(name)` waits for. An instance is addressed by its id, or by
+the `key` it was started with, which is looked for among live instances only:
+a key that names another instance next month never inherits what was sent to
+this one. The tenant token and principals holding the `signaler` role may send;
+a retry should carry an `idempotency_key`, which makes it the same signal even
+after the instance has ended. `workflow signal --tenant ID (--instance ID |
+--workflow X --key K) NAME [payload.json] [--idempotency-key K]` goes straight
+to the database like the other administrative commands.
+
 **Diagram.** `GET /v1/workflows/{id}/diagram` and `workflow diagram` draw a
 workflow from its code; nothing is stored. A call to a function the script does
 not declare and the language and sandbox do not provide (`createInvoice`,
@@ -319,7 +329,10 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default) or Mermaid text (`text/plain`); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
 | `GET /v1/workflows/instances/{id}/flowit-state` | where an instance stands, on the diagram of the version it is pinned to, in the shape of Flowit's `setStatuses`: `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`. Every node is listed (`idle` included, so a client can reset); only edges with a status are. Folded from the current run's events (ADR-0029); `404` unknown, another tenant's, or not a workflow instance |
 | `GET /v1/workflows/instances/{id}/flowit` | the same state as a live Flowit run stream (SSE, `data:` frames only, no `event:` line): `run.start`, the current picture, then `node.status`/`edge.status` on every change; `run.end`, or `run.error` (`failed: <node ids>`, `stopped`) once the instance is finished and nothing is still queued (waits at most 30 s for a last effect). `?runId=` is echoed; a reconnect (`Last-Event-ID`) to a finished instance is `204` |
-| `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`; `201` |
+| `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`, and optionally a `key` (its business key, shown as `correlation_key`; `409` while a live instance of the definition has it); `201` |
+| `POST /v1/workflows/instances/{id}/signals` | `{name, payload?, idempotency_key?}` sends a signal to a live workflow instance; `202 {id, instance_id, name, payload, source, sent_by, idempotency_key?, created_at, delivered, duplicate}`: `delivered` says the instance was waiting and is woken, false that the signal is buffered for its `signal()`; `duplicate` that the same `idempotency_key` had already sent this very message and nothing was written. `403` without the tenant token or the `signaler` role, `404` unknown or another tenant's, `409` the instance has ended or the key was used for another message, `413` payload (or body) too large, `422` a name the version does not wait for or a payload that is not a JSON object, `429` the instance already holds 100 untaken signals |
+| `POST /v1/workflows/{definition}/signals` | the same with `key` in the body: addresses the live instance of the definition that was started with that key; `404` when none is live |
+| `GET /v1/workflows/instances/{id}/signals` | `{signals: [...]}`, oldest first, each with `consumed_at`, `consumed_seq` and `consumed_index` once an instance has taken it |
 | `GET /v1/agents?status=&parent=` | the tenant's agents, newest first (at most 1000); `parent` lists the agents one workflow instance started with `agent()`, each of which names it in `parent_id` |
 | `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |
 | `POST /v1/agents/{id}/messages` | `{message}`; `409` for a workflow instance, which takes no messages |
