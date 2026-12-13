@@ -424,7 +424,7 @@ const (
 // a pack function, or nothing the diagram knows.
 func (b *builder) kindOf(c *ast.CallExpression) string {
 	switch name := calleeName(c); name {
-	case "agent", "approve", "all", "race", "sleep", "continueAsNew", "stage":
+	case "agent", "approve", "all", "race", "sleep", "signal", "continueAsNew", "stage":
 		return name
 	}
 	// A pack call is any call whose callee is rooted in a free identifier: one
@@ -450,7 +450,7 @@ func (b *builder) kindOf(c *ast.CallExpression) string {
 // call they must not hide inside another expression.
 func strong(kind string) bool {
 	switch kind {
-	case "agent", "approve", "all", "race", "sleep", "continueAsNew", kindEffect:
+	case "agent", "approve", "all", "race", "sleep", "signal", "continueAsNew", kindEffect:
 		return true
 	}
 	return false
@@ -674,6 +674,18 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 			data["duration"] = b.nodeText(c.ArgumentList[0])
 		}
 		n = b.newNode(kindWait, b.ordinal(kindWait), labelWait, c.Idx0(), c.Idx1(), data)
+	case "signal":
+		name := ""
+		if len(c.ArgumentList) > 0 {
+			name, _ = litString(c.ArgumentList[0])
+		}
+		data := map[string]any{"signal": name}
+		if t := b.optionText(c, 1, "timeout"); t != "" {
+			data["timeout"] = t
+		}
+		// The prefix keeps the ID apart from a sleep's ordinal: a signal may be
+		// called "1", and "wait:1" is already the first sleep of the stage.
+		n = b.newNode(kindWait, "signal "+name, signalLabel(name), c.Idx0(), c.Idx1(), data)
 	case "all", "race":
 		return b.parallel(c, kind, from, to)
 	case kindEffect:

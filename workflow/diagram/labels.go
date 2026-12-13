@@ -19,6 +19,8 @@ const (
 	labelForkRace   = "Parallel (der Schnellste)"
 )
 
+func signalLabel(name string) string { return "wartet auf Signal „" + name + "“" }
+
 func approvalLabel(role string) string { return "Freigabe durch " + role }
 
 // warnNested says why a step is drawn as processing: a call that waits or

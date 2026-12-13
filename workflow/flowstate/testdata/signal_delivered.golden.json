@@ -1,0 +1,36 @@
+{
+  "code_hash": "",
+  "nodes": {
+    "danach/effect:notify": {
+      "status": "idle"
+    },
+    "danach/end:1": {
+      "status": "idle"
+    },
+    "danach/stage:danach": {
+      "status": "done"
+    },
+    "rechnung/agent:anschreiben": {
+      "status": "done"
+    },
+    "rechnung/fork:1": {
+      "status": "done"
+    },
+    "rechnung/join:1": {
+      "status": "done"
+    },
+    "rechnung/stage:rechnung": {
+      "status": "done"
+    },
+    "rechnung/wait:signal zahlungseingang": {
+      "status": "done"
+    }
+  },
+  "edges": {
+    "rechnung/agent:anschreiben#out-\u003erechnung/join:1": "done",
+    "rechnung/fork:1#out-\u003erechnung/agent:anschreiben": "done",
+    "rechnung/join:1#out-\u003erechnung/wait:signal zahlungseingang": "done",
+    "rechnung/stage:rechnung#out-\u003erechnung/fork:1": "done",
+    "rechnung/wait:signal zahlungseingang#out-\u003edanach/stage:danach": "done"
+  }
+}
