@@ -46,6 +46,76 @@ nie freien Text.
 Eingabe: `{ "auftrag": "<Text>", "mahnfrist": <Millisekunden, optional> }`.
 Ergebnis: `{ "status": "bezahlt" | "erinnert" | "abgelehnt", "rechnung": "R-0001" }`.
 
+## Das Diagramm
+
+So sieht der Kunde den Ablauf. Das Diagramm wird aus `workflow.js` erzeugt
+(im Ordner `workflow/`: `go run ./examples/rechnungsfreigabe/cmd/rechnungsfreigabe
+diagram --file examples/rechnungsfreigabe/rechnungsfreigabe.json --definitions
+examples/rechnungsfreigabe --format mermaid`), nie gezeichnet; ändert sich der Code, ändert es sich mit. Für
+Flowit gibt es dasselbe als FlowJSON, dazu den Stand einer laufenden Instanz
+und die Abdeckung der Szenarien (`simulate --coverage`).
+
+```mermaid
+flowchart TD
+    %% /agent:klassifizieren
+    n1["klassifizieren"]
+    %% prüfung/stage:prüfung
+    n2[["prüfung"]]
+    %% prüfung/branch:über Limit
+    n3{"über Limit"}
+    %% prüfung/approval:finance
+    n4{{"Freigabe durch finance"}}
+    %% prüfung/end:1
+    n5(("Ende"))
+    %% rechnung/stage:rechnung
+    n6[["rechnung"]]
+    %% rechnung/code:createInvoice
+    n7["createInvoice"]
+    %% rechnung/fork:1
+    n8(("Parallel (alle)"))
+    %% rechnung/agent:anschreiben
+    n9["anschreiben"]
+    %% rechnung/join:1
+    n10(("Zusammenführung"))
+    %% versand/stage:versand
+    n11[["versand"]]
+    %% versand/effect:notify
+    n12>"notify"]
+    %% zahlung/stage:zahlung
+    n13[["zahlung"]]
+    %% zahlung/wait:1
+    n14(["Warten"])
+    %% zahlung/code:zahlungsstatus
+    n15["zahlungsstatus"]
+    %% zahlung/branch:bezahlt
+    n16{"bezahlt"}
+    %% zahlung/end:1
+    n17(("Ende"))
+    %% zahlung/effect:notify
+    n18>"notify"]
+    %% zahlung/end:2
+    n19(("Ende"))
+    n1 --> n2
+    n2 --> n3
+    n3 -->|"über Limit"| n4
+    n4 -->|"nicht freigegeben"| n5
+    n4 -->|"freigegeben"| n6
+    n3 -->|"sonst"| n6
+    n6 --> n7
+    n7 --> n8
+    n8 --> n9
+    n9 --> n10
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+    n13 --> n14
+    n14 --> n15
+    n15 --> n16
+    n16 -->|"bezahlt"| n17
+    n16 -->|"sonst"| n18
+    n18 --> n19
+```
+
 ## Was die Engine für Sie sicherstellt
 
 - **Die Mail geht genau einmal hinaus.** Sie wird erst verschickt, nachdem der

@@ -145,7 +145,7 @@ it bears on.
 | [0026](0026-simulations-are-jobs-over-in-memory-runs.md) | Simulations are jobs over in-memory runs, isolated from agents | Exploring | Medium |
 | [0027](0027-a-workflow-is-a-program-run-of-the-agent-loop.md) | A workflow is a program run of the agent loop | Working | Medium |
 | [0028](0028-children-are-agents-a-parent-waits-on-an-event-suspension.md) | Children are agents; a parent waits on an event suspension | Working | Medium |
-| [0029](0029-the-diagram-is-derived-from-the-ast-calls-are-located-by-call-site.md) | The diagram is derived from the AST; calls are located by call site | Exploring | Low |
+| [0029](0029-the-diagram-is-derived-from-the-ast-calls-are-located-by-call-site.md) | The diagram is derived from the AST; calls are located by call site | Working | Medium |
 
 ## Lineage
 
