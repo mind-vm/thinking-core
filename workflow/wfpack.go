@@ -342,6 +342,10 @@ type wfEnv struct {
 	// ("" when it has none). A key is not changed once set, so correlate()
 	// compares against it without a query.
 	key string
+	// runVersion is the definition version the current run started with: what
+	// version() returns. It is the agent row's run_version, which only the
+	// commit that starts a run writes.
+	runVersion int64
 	// keyHolder returns the id of another live instance of this definition that
 	// holds key, or "" when none does. Nil in a simulation, which has no other
 	// instances to collide with.
@@ -511,6 +515,16 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			_ = rt.Set("__wfBranch", func(label string, value bool) {
 				st.noteBranch(rt.CaptureCallStack(branchFrames, nil), label, value)
 			})
+			// version() is ungated for the same reason as the two above, and is
+			// safe for the same reason: it reads one number, the version this
+			// run started with, and nothing that can differ between a run and
+			// its replay. Gated, it would take a call index and shift every
+			// call after it. It is not the instance's current definition
+			// version: that may move under a waiting instance, and a branch
+			// written for "v3 and later" must take the same side every time
+			// the run is replayed.
+			runVersion := env.runVersion
+			_ = rt.Set("version", func() int64 { return runVersion })
 			if _, err := rt.RunScript("workflow:lib", workflowLibJS); err != nil {
 				// A library that does not load is a bug of ours, found by the
 				// first test that builds a workflow sandbox.

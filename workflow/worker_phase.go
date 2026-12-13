@@ -356,6 +356,14 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 				// program runs, which would read their steps (the children's
 				// outputs among them) as its own history.
 				req.Script = wrapWorkflow(def.Code)
+				// The commit below pins run_version to the definition version
+				// as this run starts, but the script runs before that commit.
+				// The loop built above holds the number of the run that just
+				// ended, so build it again with the one this run will have;
+				// otherwise version() would read the old run's number in the
+				// first phase and the new one in every later phase.
+				ag.RunVersion = ag.DefinitionVersion
+				l, stage = e.loopFor(ag, def, phase)
 			}
 			if state != nil {
 				req.InitialState = json.RawMessage(*state)

@@ -255,3 +255,10 @@ func TestGenerateRefusesWhatTheCheckRefuses(t *testing.T) {
 		}
 	}
 }
+
+// version() reads the run's own number: it is not a step, so a script that
+// switches on it draws the same diagram as one that switches on anything else.
+func TestShapeVersionHasNoNode(t *testing.T) {
+	g := gen(t, `if (when("new from v3", version() >= 3)) { agent("anschreiben", {}); } createInvoice(1);`)
+	wantNodes(t, g, "/branch:new from v3", "/agent:anschreiben", "/code:createInvoice", "/end:1")
+}

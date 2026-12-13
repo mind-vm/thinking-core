@@ -261,6 +261,10 @@ func simulateRun(ctx context.Context, o *Options, in SimulationInput, run int) s
 type simHooks struct {
 	// wrapClient wraps the scripted model, to read what the loop sent it.
 	wrapClient func(llm.Client) llm.Client
+	// runVersion is what version() answers. Zero is the definition's own
+	// version, which is what a run of it would have started with; a dry run of a
+	// migration (a later phase) asks for the number the live instance holds.
+	runVersion int
 }
 
 func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo int, h simHooks) scenario.Result {
@@ -303,7 +307,10 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 
 		sessions := agentloopmem.NewSessionStore(clock.Now)
 		sessions.Put(agentloop.Session{ID: simSession, Model: def.Model, SystemPrompt: def.sessionPrompt()})
-		ag := Agent{ID: simSession, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version}
+		ag := Agent{ID: simSession, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version, RunVersion: def.Version}
+		if h.runVersion > 0 {
+			ag.RunVersion = h.runVersion
+		}
 		var client llm.Client = model
 		if h.wrapClient != nil {
 			client = h.wrapClient(client)

@@ -647,8 +647,8 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 		foreign = &f
 	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input, correlation_key)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, nullif($13, ''))
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input, correlation_key, run_version)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, nullif($13, ''), $4)
 		 ON CONFLICT DO NOTHING`,
 		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign, spec.Key)
 	if err != nil {
