@@ -37,6 +37,11 @@ type Event struct {
 	ApprovalID string
 	Status     string // approval_decided, agent_finished
 	Stage      string // wait_timeout
+	// Mode and Signal are a wait_timeout's: Mode "signal" is a signal() whose
+	// deadline passed, and Signal names it. It has no stage, so it must never be
+	// matched to a join by the stage alone.
+	Mode   string
+	Signal string
 	// Cause is "cancelled" on an agent_finished when the engine ended the
 	// child itself (a race lost, a timeout) and not a person or a failure.
 	Cause string
@@ -285,6 +290,9 @@ func callStatus(ix *index, node string, ev Event, cur AgentView, started, finish
 	n := ix.node[node]
 	switch n.Type {
 	case diagram.KindWait:
+		if sig, _ := n.Data["signal"].(string); sig != "" {
+			return StatusRunning, "wartet auf Signal „" + sig + "“"
+		}
 		if cur.Status == "sleeping" && cur.WakeAt != nil {
 			return StatusRunning, "wartet bis " + cur.WakeAt.UTC().Format(time.RFC3339)
 		}
@@ -398,12 +406,31 @@ func combine(a, b Visit) Visit {
 	return a
 }
 
-// timedOut marks the joins whose wait ran out. wait_timeout names the stage
-// but not the call, so the k-th timeout of a stage is the k-th join entered in
-// it, which is where a run waits at most once per pass.
+// timedOut marks the waits whose deadline ran out. A join's wait_timeout names
+// the stage but not the call, so the k-th timeout of a stage is the k-th join
+// entered in it, which is where a run waits at most once per pass. A signal's
+// names the signal instead and has no stage: it is read apart, first, because
+// the stage test below lets an event with no stage match every join, and a
+// timed-out signal() would turn a join of the same stage red.
 func timedOut(ix *index, visits []Visit, timeouts []Event) {
 	used := map[int]bool{}
 	for _, t := range timeouts {
+		if t.Mode == "signal" {
+			for i, v := range visits {
+				if used[i] || ix.node[v.Node].Type != diagram.KindWait {
+					continue
+				}
+				if sig, _ := ix.node[v.Node].Data["signal"].(string); sig != t.Signal {
+					continue
+				}
+				used[i] = true
+				// Not an error: a signal that never came is one of the two
+				// outcomes the script asked for with a timeout.
+				visits[i].Status, visits[i].Message = StatusDone, "Frist abgelaufen, ohne Signal"
+				break
+			}
+			continue
+		}
 		pick := -1
 		for i, v := range visits {
 			if used[i] || ix.node[v.Node].Type != diagram.KindJoin {

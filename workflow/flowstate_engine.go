@@ -119,6 +119,8 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID, runID string
 			Status     string   `json:"status"`
 			Stage      string   `json:"stage"`
 			Cause      string   `json:"cause"`
+			Mode       string   `json:"mode"`
+			Signal     string   `json:"signal"`
 		}
 		// Content of a step is not needed and may be large; a payload that
 		// does not decode is left out rather than failing the picture.
@@ -131,6 +133,7 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID, runID string
 		}
 		ev.Type, ev.RunID, ev.Name, ev.Verdict, ev.Error = typ, p.RunID, p.Name, p.Verdict, p.Error
 		ev.Sites, ev.Role, ev.ApprovalID, ev.Status, ev.Stage, ev.Cause = p.Sites, p.Role, p.ApprovalID, p.Status, p.Stage, p.Cause
+		ev.Mode, ev.Signal = p.Mode, p.Signal
 		if len(ev.Sites) == 0 && p.Line > 0 {
 			ev.Sites = [][2]int{{p.Line, p.Col}}
 		}
