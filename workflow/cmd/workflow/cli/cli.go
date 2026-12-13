@@ -78,6 +78,9 @@ commands:
   inbound secret list --tenant ID  the secrets that still verify: id, created, expires
   signal --tenant ID (--instance ID | --workflow X --key K) NAME [payload.json] [--idempotency-key K]
                                    send a signal to a waiting workflow instance, by id or by its key
+  migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
+                                   move waiting instances of version N onto version M when a
+                                   dry run proves the new code makes the calls they already made
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -119,6 +122,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "signal":
 		err = runSignal(ctx, args[1:], stdout, stderr)
+	case "migrate-instances":
+		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":

@@ -1226,3 +1226,90 @@ func TestSignalCLI(t *testing.T) {
 		t.Errorf("help does not list signal: %v %q", err, out)
 	}
 }
+
+// TestMigrateInstancesCLI moves a waiting instance with the real binary: the
+// dry run says what would happen and changes nothing, the real run moves it,
+// and the signal that wakes it afterwards finishes it with the new version.
+func TestMigrateInstancesCLI(t *testing.T) {
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
+	base := st.server()
+	st.worker(nil)
+	put := func(code string) {
+		t.Helper()
+		if c := st.api(base, "PUT", "/v1/definitions/order", map[string]any{"kind": "workflow", "code": code}, nil); c != 201 {
+			t.Fatalf("PUT = %d", c)
+		}
+	}
+	put(`const p = signal("paid"); return {amount: p.amount};`)
+	var ag struct{ ID string }
+	if c := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "order", "input": map[string]any{}}, &ag); c != 201 {
+		t.Fatalf("start = %d", c)
+	}
+	st.waitStatus(base, ag.ID, "waiting", wait)
+	put(`const p = signal("paid"); return {amount: p.amount, v2: true};`)
+	put(`const p = signal("refund"); return p;`)
+
+	args := func(more ...string) []string {
+		return append([]string{"migrate-instances", "--tenant", st.tenant, "--workflow", "order"}, more...)
+	}
+	out := st.run(args("--from", "1", "--to", "2", "--dry-run")...)
+	if !strings.Contains(out, ag.ID+"  migratable") || !strings.Contains(out, "dry run, nothing was changed") {
+		t.Fatalf("dry run: %q", out)
+	}
+	var cur struct {
+		DefinitionVersion int `json:"definition_version"`
+	}
+	st.api(base, "GET", "/v1/agents/"+ag.ID, nil, &cur)
+	if cur.DefinitionVersion != 1 {
+		t.Fatalf("the dry run moved the instance to %d", cur.DefinitionVersion)
+	}
+
+	out = st.run(args("--from", "1", "--to", "3", "--apply", "--instance", ag.ID)...)
+	if !strings.Contains(out, ag.ID+"  divergent") || !strings.Contains(out, "at call #0") || !strings.Contains(out, "line 1") || !strings.Contains(out, "1 divergent") {
+		t.Fatalf("divergent: %q", out)
+	}
+
+	out = st.run(args("--from", "1", "--to", "2", "--apply", "--instance", ag.ID, "--instance", ag.ID)...)
+	if !strings.Contains(out, ag.ID+"  migrated") || !strings.Contains(out, "1 migrated") {
+		t.Fatalf("apply: %q", out)
+	}
+	st.api(base, "GET", "/v1/agents/"+ag.ID, nil, &cur)
+	if cur.DefinitionVersion != 2 {
+		t.Fatalf("definition_version = %d, want 2", cur.DefinitionVersion)
+	}
+	st.run("signal", "--tenant", st.tenant, "--instance", ag.ID, "paid", writeJSONFile(t, `{"amount": 7}`))
+	st.waitStatus(base, ag.ID, "completed", wait)
+	var done struct{ Output string }
+	st.api(base, "GET", "/v1/agents/"+ag.ID, nil, &done)
+	if done.Output != `{"amount":7,"v2":true}` {
+		t.Fatalf("output = %q, want version 2's", done.Output)
+	}
+
+	for what, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no versions":  {[]string{"migrate-instances", "--tenant", st.tenant, "--workflow", "order"}, "usage: workflow migrate-instances"},
+		"same version": {args("--from", "2", "--to", "2", "--dry-run"), "two different versions"},
+		"unknown":      {args("--from", "1", "--to", "9", "--dry-run"), "not found"},
+		"neither":      {args("--from", "1", "--to", "2"), "usage: workflow migrate-instances"},
+		"both":         {args("--from", "1", "--to", "2", "--dry-run", "--apply"), "usage: workflow migrate-instances"},
+	} {
+		_, errs, err := st.runBin(st.realBin, tc.args...)
+		if err == nil || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: err %v, stderr %q, want %q", what, err, errs, tc.want)
+		}
+	}
+	if out, _, err := st.runBin(st.realBin, "help"); err != nil || !strings.Contains(out, "migrate-instances --tenant") {
+		t.Errorf("help does not list migrate-instances: %v %q", err, out)
+	}
+}
+
+func writeJSONFile(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "p.json")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}

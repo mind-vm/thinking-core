@@ -186,6 +186,10 @@ type hooks struct {
 	// afterFlush runs inside the commit transaction once the phase's steps
 	// and effects are written; an error rolls the commit back.
 	afterFlush func() error
+	// beforeMigrate runs between a migration's plan and the apply of one
+	// instance, which is where an instance moves on in the real world: the
+	// fence and the proof inside the apply are what a test of it goes through.
+	beforeMigrate func(ctx context.Context, agentID string)
 	// beforeSimulate runs in a simulation job just before the run; a panic
 	// here is the build failing, which is what the last-attempt path is for.
 	beforeSimulate func(simulationID string, run int)

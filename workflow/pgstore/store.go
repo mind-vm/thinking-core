@@ -36,7 +36,7 @@ type Querier interface {
 // Store is an agentloop.StepStore and SessionStore that commits every call on
 // its own.
 type Store struct {
-	pool *pgxpool.Pool
+	q Querier
 }
 
 var (
@@ -45,7 +45,14 @@ var (
 )
 
 // New returns a Store on pool. The schema is applied by the migrate package.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func New(pool *pgxpool.Pool) *Store { return &Store{q: pool} }
+
+// On is the store reading and writing through q, a transaction usually. A
+// caller that holds a row lock and needs more reads must make them on the
+// connection that holds it: a read through the pool waits for a second
+// connection, and with the pool full of writers queued on that very lock
+// nobody ever gets one.
+func (s *Store) On(q Querier) *Store { return &Store{q: q} }
 
 // CreateSession makes the session row steps and grants refer to. It is an
 // upsert so a session that UpdateData already created gets its model and
@@ -64,18 +71,18 @@ func (s *Store) CreateSession(ctx context.Context, q Querier, id, model, systemP
 // Get implements agentloop.SessionStore. An unknown id is a zero Session, not
 // an error and not a new row.
 func (s *Store) Get(ctx context.Context, id string) (agentloop.Session, error) {
-	return getSession(ctx, s.pool, id)
+	return getSession(ctx, s.q, id)
 }
 
 // Exists implements agentloop.SessionStore.
 func (s *Store) Exists(ctx context.Context, id string) (bool, error) {
-	return sessionExists(ctx, s.pool, id)
+	return sessionExists(ctx, s.q, id)
 }
 
 // UpdateData implements agentloop.SessionStore, creating the session on first
 // write.
 func (s *Store) UpdateData(ctx context.Context, id string, snapshot json.RawMessage) error {
-	return upsertData(ctx, s.pool, id, snapshot)
+	return upsertData(ctx, s.q, id, snapshot)
 }
 
 // Finalize implements agentloop.SessionStore. It only updates: a run that
@@ -83,7 +90,7 @@ func (s *Store) UpdateData(ctx context.Context, id string, snapshot json.RawMess
 // and inventing the row would give the engine's agents a session it never
 // asked for.
 func (s *Store) Finalize(ctx context.Context, id string, sum agentloop.FinalizeSummary) error {
-	return finalize(ctx, s.pool, id, sum)
+	return finalize(ctx, s.q, id, sum)
 }
 
 // Append implements agentloop.StepStore. The session must exist: the steps
@@ -92,11 +99,11 @@ func (s *Store) Finalize(ctx context.Context, id string, sum agentloop.FinalizeS
 func (s *Store) Append(ctx context.Context, step agentloop.RunStep) (int64, error) {
 	step.CreatedAt = stamp(step.CreatedAt)
 	var seq int64
-	if err := s.pool.QueryRow(ctx, "SELECT nextval('step_seq')").Scan(&seq); err != nil {
+	if err := s.q.QueryRow(ctx, "SELECT nextval('step_seq')").Scan(&seq); err != nil {
 		return 0, fmt.Errorf("pgstore: allocate seq: %w", err)
 	}
 	step.Seq = seq
-	if err := insertStep(ctx, s.pool, step); err != nil {
+	if err := insertStep(ctx, s.q, step); err != nil {
 		return 0, err
 	}
 	return seq, nil
@@ -105,7 +112,7 @@ func (s *Store) Append(ctx context.Context, step agentloop.RunStep) (int64, erro
 // LastN implements agentloop.StepStore. The loop replays the result straight
 // into the context window, so it is oldest-first.
 func (s *Store) LastN(ctx context.Context, sessionID string, n int) ([]agentloop.RunStep, error) {
-	return lastN(ctx, s.pool, sessionID, n)
+	return lastN(ctx, s.q, sessionID, n)
 }
 
 // StepsAfter returns a session's steps with Seq > after, oldest first, for a
@@ -114,7 +121,7 @@ func (s *Store) StepsAfter(ctx context.Context, session string, after int64, lim
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	rows, err := s.pool.Query(ctx, stepCols+` FROM steps WHERE session_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`, session, after, limit)
+	rows, err := s.q.Query(ctx, stepCols+` FROM steps WHERE session_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`, session, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: steps after %d for %s: %w", after, session, err)
 	}
@@ -125,7 +132,7 @@ func (s *Store) StepsAfter(ctx context.Context, session string, after int64, lim
 // of the log a script that waits is replayed from, without the history of the
 // runs before it.
 func (s *Store) RunSteps(ctx context.Context, session, runID string) ([]agentloop.RunStep, error) {
-	rows, err := s.pool.Query(ctx, stepCols+` FROM steps WHERE session_id = $1 AND run_id = $2 ORDER BY seq ASC`, session, runID)
+	rows, err := s.q.Query(ctx, stepCols+` FROM steps WHERE session_id = $1 AND run_id = $2 ORDER BY seq ASC`, session, runID)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: steps of run %s of %s: %w", runID, session, err)
 	}

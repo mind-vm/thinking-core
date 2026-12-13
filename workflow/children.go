@@ -11,6 +11,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
 // Children are agents a workflow instance started with agent(). The instance
@@ -53,8 +54,13 @@ func lockParentOf(ctx context.Context, tx pgx.Tx, agentID string) error {
 // countChildren is how many agents the run whose script is step seq has
 // started and committed.
 func (e *Engine) countChildren(ctx context.Context, parentID string, seq int64) (int, error) {
+	return countChildrenOn(ctx, e.pool, parentID, seq)
+}
+
+// countChildrenOn is countChildren on the connection the caller holds.
+func countChildrenOn(ctx context.Context, q pgstore.Querier, parentID string, seq int64) (int, error) {
 	var n int
-	err := e.pool.QueryRow(ctx, `SELECT count(*) FROM agents WHERE parent_id = $1 AND parent_seq = $2`, parentID, seq).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT count(*) FROM agents WHERE parent_id = $1 AND parent_seq = $2`, parentID, seq).Scan(&n)
 	return n, err
 }
 
@@ -496,8 +502,13 @@ func (e *Engine) Children(ctx context.Context, tenantID, parentID string) ([]Age
 // agentVersionOpen is nil when the version may be started and otherwise says
 // in the words a script reads why it may not.
 func (e *Engine) agentVersionOpen(ctx context.Context, tenantID, name string, version int) error {
+	return agentVersionOpenOn(ctx, e.pool, tenantID, name, version)
+}
+
+// agentVersionOpenOn is agentVersionOpen on the connection the caller holds.
+func agentVersionOpenOn(ctx context.Context, q pgstore.Querier, tenantID, name string, version int) error {
 	var retired bool
-	err := e.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT retired_at IS NOT NULL FROM definitions WHERE tenant_id = $1 AND id = $2 AND version = $3`,
 		tenantID, name, version).Scan(&retired)
 	if err != nil {

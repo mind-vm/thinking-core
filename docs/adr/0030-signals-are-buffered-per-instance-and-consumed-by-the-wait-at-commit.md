@@ -192,8 +192,8 @@ captured request is useless a second time.
 - Rate limiting in the engine.
 - Triggers on engine events ("agent X finished").
 - Migrating a waiting instance to a newer version, `version()` and the dry run:
-  ADR-0031, written with PR 10, because rewriting a stored script breaks
-  "steps are immutable" on purpose.
+  [ADR-0031](0031-migrating-a-waiting-instance-rewrites-its-script-after-a-replay-proves-it.md),
+  because rewriting a stored script breaks "steps are immutable" on purpose.
 
 ## What would change our mind
 

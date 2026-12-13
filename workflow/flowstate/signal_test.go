@@ -105,3 +105,22 @@ func TestCoverageOfASignalWait(t *testing.T) {
 		t.Errorf("signal wait = %+v, want done 2×", n)
 	}
 }
+
+// A branch event names a when() by its position in the code the instance ran
+// then, so the ones from before a migration say nothing about the new diagram;
+// call events are keyed by (seq, index) and are left alone.
+func TestSinceMigrationDropsOldBranchEventsOnly(t *testing.T) {
+	evs := []Event{
+		{Type: "call", Seq: 3, Index: 0},
+		{Type: "branch", Sites: [][2]int{{2, 9}}},
+		{Type: "migrated"},
+		{Type: "branch", Sites: [][2]int{{4, 9}}},
+	}
+	got := sinceMigration(evs)
+	if len(got) != 3 || got[0].Type != "call" || got[1].Type != "migrated" || got[2].Sites[0][0] != 4 {
+		t.Fatalf("got %+v", got)
+	}
+	if len(sinceMigration(evs[:2])) != 2 {
+		t.Error("a feed without a migration was cut")
+	}
+}

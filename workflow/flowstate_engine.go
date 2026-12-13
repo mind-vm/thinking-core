@@ -17,12 +17,13 @@ import (
 var flowEventTypes = []string{
 	"call", "approval", "approval_decided",
 	"effect_queued", "effect_delivered", "effect_failed",
-	"agent_started", "agent_finished", "wait_timeout", "branch",
+	"agent_started", "agent_finished", "wait_timeout", "branch", "migrated",
 }
 
 // FlowState is the state of a workflow instance on its own diagram: the
-// diagram of the version the instance was started with, never the newest, and
-// only the current run of it (a continueAsNew begins a new one). An instance
+// diagram of the version the instance holds (the one it was started with,
+// unless a migration moved it), never simply the newest, and only the current
+// run of it (a continueAsNew begins a new one). An instance
 // that is not a workflow is ErrNotFound, like one of another tenant: there is
 // no diagram to put a state on.
 func (e *Engine) FlowState(ctx context.Context, tenantID, id string) (flowstate.State, error) {

@@ -92,7 +92,7 @@ func (s *Store) BeginPhase() *Phase {
 // that is dropped leaves a gap, which the contract allows.
 func (p *Phase) Append(ctx context.Context, step agentloop.RunStep) (int64, error) {
 	var seq int64
-	if err := p.s.pool.QueryRow(ctx, "SELECT nextval('step_seq')").Scan(&seq); err != nil {
+	if err := p.s.q.QueryRow(ctx, "SELECT nextval('step_seq')").Scan(&seq); err != nil {
 		return 0, fmt.Errorf("pgstore: allocate seq: %w", err)
 	}
 	step.Seq = seq
@@ -110,7 +110,7 @@ func (p *Phase) Append(ctx context.Context, step agentloop.RunStep) (int64, erro
 // a Seq present on both sides counts once, which is what a Phase read after
 // its Flush looks like.
 func (p *Phase) LastN(ctx context.Context, id string, n int) ([]agentloop.RunStep, error) {
-	committed, err := lastN(ctx, p.s.pool, id, n)
+	committed, err := lastN(ctx, p.s.q, id, n)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (p *Phase) LastN(ctx context.Context, id string, n int) ([]agentloop.RunSte
 // Get implements agentloop.SessionStore with the phase's own UpdateData laid
 // over the stored session.
 func (p *Phase) Get(ctx context.Context, id string) (agentloop.Session, error) {
-	sess, err := getSession(ctx, p.s.pool, id)
+	sess, err := getSession(ctx, p.s.q, id)
 	if err != nil {
 		return sess, err
 	}
@@ -157,7 +157,7 @@ func (p *Phase) Exists(ctx context.Context, id string) (bool, error) {
 	if buffered {
 		return true, nil
 	}
-	return sessionExists(ctx, p.s.pool, id)
+	return sessionExists(ctx, p.s.q, id)
 }
 
 // UpdateData implements agentloop.SessionStore. The last call wins, as it
@@ -270,7 +270,7 @@ func (c phaseCalls) Get(ctx context.Context, k sandbox.CallKey) (sandbox.CallRec
 		return r, true, nil
 	}
 	c.p.mu.Unlock()
-	return getCall(ctx, c.p.s.pool, k)
+	return getCall(ctx, c.p.s.q, k)
 }
 
 // Put implements sandbox.CallCache. Unless DeferPuts claimed the name it is
@@ -282,7 +282,7 @@ func (c phaseCalls) Put(ctx context.Context, k sandbox.CallKey, r sandbox.CallRe
 	deferred := c.p.deferPut != nil && c.p.deferPut(r.Name)
 	c.p.mu.Unlock()
 	if !deferred {
-		if err := putCall(ctx, c.p.s.pool, k, r); err != nil {
+		if err := putCall(ctx, c.p.s.q, k, r); err != nil {
 			return err
 		}
 	}

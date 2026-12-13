@@ -147,6 +147,7 @@ it bears on.
 | [0028](0028-children-are-agents-a-parent-waits-on-an-event-suspension.md) | Children are agents; a parent waits on an event suspension | Working | Medium |
 | [0029](0029-the-diagram-is-derived-from-the-ast-calls-are-located-by-call-site.md) | The diagram is derived from the AST; calls are located by call site | Working | Medium |
 | [0030](0030-signals-are-buffered-per-instance-and-consumed-by-the-wait-at-commit.md) | Signals are buffered per instance and consumed by the wait at commit; triggers are rows | Exploring | Low |
+| [0031](0031-migrating-a-waiting-instance-rewrites-its-script-after-a-replay-proves-it.md) | Migrating a waiting instance rewrites its script, after a replay proves it | Exploring | Low |
 
 ## Lineage
 

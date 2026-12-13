@@ -26,7 +26,7 @@ func (s *Store) CallResults(ctx context.Context, session string, names []string,
 	if len(names) == 0 {
 		return []CallResult{}, nil
 	}
-	rows, err := s.pool.Query(ctx,
+	rows, err := s.q.Query(ctx,
 		`SELECT name, result::text FROM pack_calls
 		 WHERE session_id = $1 AND name = ANY($2) AND script_seq > 0 AND err = ''
 		 ORDER BY created_at DESC, script_seq DESC, call_index DESC LIMIT $3`,
@@ -54,7 +54,7 @@ func (s *Store) CallResults(ctx context.Context, session string, names []string,
 // session's first step is its first user message, which the check must be able
 // to tell from the rest (see taintVerdict).
 func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error) {
-	rows, err := s.pool.Query(ctx,
+	rows, err := s.q.Query(ctx,
 		`SELECT content FROM steps WHERE session_id = $1 AND step_type IN ('user', 'resume') ORDER BY seq`, session)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: human texts of %s: %w", session, err)
@@ -77,7 +77,7 @@ func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error
 // message, which would otherwise count as a person's words.
 func (s *Store) ForeignInputs(ctx context.Context, session string) ([]string, error) {
 	var raw *string
-	err := s.pool.QueryRow(ctx, `SELECT foreign_input::text FROM agents WHERE id = $1`, session).Scan(&raw)
+	err := s.q.QueryRow(ctx, `SELECT foreign_input::text FROM agents WHERE id = $1`, session).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return []string{}, nil
 	}

@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
 // otherKeyHolder is the live instance, other than ag, that holds key among the
@@ -14,8 +16,13 @@ import (
 // the phase's transaction: it only lets a script see a refusal early enough to
 // catch it, and the unique index is what actually keeps the key unique.
 func (e *Engine) otherKeyHolder(ctx context.Context, ag Agent, key string) (string, error) {
+	return otherKeyHolderOn(ctx, e.pool, ag, key)
+}
+
+// otherKeyHolderOn is otherKeyHolder on the connection the caller holds.
+func otherKeyHolderOn(ctx context.Context, q pgstore.Querier, ag Agent, key string) (string, error) {
 	var holder string
-	err := e.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND correlation_key = $3
 		   AND id <> $4 AND status NOT IN ('completed', 'failed', 'killed')`,
 		ag.TenantID, ag.DefinitionID, key, ag.ID).Scan(&holder)
