@@ -102,6 +102,18 @@ func (s *Server) streamFlowit(w http.ResponseWriter, r *http.Request) {
 	tick := time.NewTicker(s.heartbeat)
 	defer tick.Stop()
 	for {
+		if prev.CodeHash != "" && st.CodeHash != prev.CodeHash {
+			// A migration moved the instance onto another version's diagram
+			// while this stream was open. Node ids of the old diagram mean
+			// nothing on the new one, so the client starts over exactly as
+			// it does on a reconnect: run.start, then the whole picture. The
+			// message carries no hash (the protocol has no field for it); the
+			// client asks flowit-state for the new code_hash.
+			if !send(flowstate.RunMessage{Type: flowstate.TypeRunStart, RunID: runID}) {
+				return
+			}
+			prev = flowstate.State{}
+		}
 		if !send(flowstate.Diff(prev, st, runID)...) {
 			return
 		}

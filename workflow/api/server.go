@@ -85,6 +85,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/definitions/{id}/triggers", s.getTriggers)
 	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/kill", s.admin(s.killVersion))
 	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/unwatch", s.admin(s.unwatch))
+	mux.HandleFunc("POST /v1/definitions/{id}/migrations", s.admin(s.migrateInstances))
 	mux.HandleFunc("GET /v1/workflows/{id}/diagram", s.getDiagram)
 	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit-state", s.getFlowState)
 	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit", s.streamFlowit)

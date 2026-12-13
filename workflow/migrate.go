@@ -13,6 +13,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
 // A waiting instance runs the script it was started with, not its definition's
@@ -36,8 +37,8 @@ type MigrationSpec struct {
 	// Instances are the instances to consider; empty is every live instance of
 	// the definition that runs From.
 	Instances []string
-	// DryRun is read by whatever applies a plan. PlanMigration never writes,
-	// so it plans the same either way.
+	// DryRun makes MigrateInstances stop at the plan. PlanMigration never
+	// writes, so it plans the same either way.
 	DryRun bool
 	By     Actor
 }
@@ -76,48 +77,71 @@ type MigrationResult struct {
 	// apply that writes only if the row is still at it cannot rewrite a log
 	// that moved since the proof.
 	Version int64 `json:"version,omitempty"`
+
+	// replay is what the proof saw the new code do, kept for the apply: where
+	// each call and each when() before the wait sits in the new code, which
+	// is what the instance's diagram state is re-placed by. It is the proof's
+	// own observation, not a second computation, so it cannot disagree with it.
+	replay *migrationReplay
+}
+
+// migrationReplay is the part of a proof the apply writes down.
+type migrationReplay struct {
+	// calls are the sites of each call index in the new code's coordinates.
+	calls map[int][][2]int
+	// branches are the when() outcomes the replay evaluated, in the new
+	// code's coordinates.
+	branches []scenario.BranchEntry
 }
 
 // PlanMigration runs the dry run for every instance the spec names. A problem
 // with one instance is its result; an error is for a request that cannot be
 // answered at all (an unknown version, a database that does not respond).
 func (e *Engine) PlanMigration(ctx context.Context, tenant string, spec MigrationSpec) ([]MigrationResult, error) {
+	out, _, err := e.planFor(ctx, tenant, spec)
+	return out, err
+}
+
+// planFor is PlanMigration, and the definition it plans for: the apply needs it
+// again and must not read it a second time, as a second read could be of
+// something else.
+func (e *Engine) planFor(ctx context.Context, tenant string, spec MigrationSpec) ([]MigrationResult, Definition, error) {
 	if spec.Definition == "" || spec.From <= 0 || spec.To <= 0 || spec.From == spec.To {
-		return nil, fmt.Errorf("%w: a migration names a definition and two different versions of it", ErrInvalid)
+		return nil, Definition{}, fmt.Errorf("%w: a migration names a definition and two different versions of it", ErrInvalid)
 	}
 	if len(spec.Instances) > maxMigrationInstances {
-		return nil, fmt.Errorf("%w: %d instances is more than one migration takes (%d); send them in parts", ErrInvalid, len(spec.Instances), maxMigrationInstances)
+		return nil, Definition{}, fmt.Errorf("%w: %d instances is more than one migration takes (%d); send them in parts", ErrInvalid, len(spec.Instances), maxMigrationInstances)
 	}
 	from, err := loadDefinition(ctx, e.pool, tenant, spec.Definition, spec.From)
 	if err != nil {
-		return nil, err
+		return nil, Definition{}, err
 	}
 	to, err := loadDefinition(ctx, e.pool, tenant, spec.Definition, spec.To)
 	if err != nil {
-		return nil, err
+		return nil, Definition{}, err
 	}
 	if from.Kind != KindWorkflow || to.Kind != KindWorkflow {
-		return nil, fmt.Errorf("%w: only a workflow's waiting instances can be migrated; an agent's script is whatever its model wrote", ErrInvalid)
+		return nil, Definition{}, fmt.Errorf("%w: only a workflow's waiting instances can be migrated; an agent's script is whatever its model wrote", ErrInvalid)
 	}
 
 	ids := spec.Instances
 	if len(ids) == 0 {
 		if ids, err = e.liveInstances(ctx, tenant, spec.Definition, spec.From); err != nil {
-			return nil, err
+			return nil, Definition{}, err
 		}
 	}
 	out := make([]MigrationResult, 0, len(ids))
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, Definition{}, err
 		}
 		res, err := e.planOne(ctx, tenant, id, spec, to)
 		if err != nil {
-			return nil, err
+			return nil, Definition{}, err
 		}
 		out = append(out, res)
 	}
-	return out, nil
+	return out, to, nil
 }
 
 // liveInstances are the instances of a version that have not ended, running
@@ -156,6 +180,9 @@ func skipped(id, why string) MigrationResult {
 
 // planOne decides whether an instance can be judged at all, and judges it.
 func (e *Engine) planOne(ctx context.Context, tenant, id string, spec MigrationSpec, to Definition) (MigrationResult, error) {
+	if notFoundIfNotUUID(tenant, id) != nil {
+		return skipped(id, "no such instance"), nil
+	}
 	ag, err := loadAgent(ctx, e.pool, id)
 	if errors.Is(err, ErrNotFound) || (err == nil && ag.TenantID != tenant) {
 		// Another tenant's instance looks the same as none.
@@ -164,27 +191,45 @@ func (e *Engine) planOne(ctx context.Context, tenant, id string, spec MigrationS
 	if err != nil {
 		return MigrationResult{}, err
 	}
+	if res := judgeable(ag, spec, to); res != nil {
+		return *res, nil
+	}
+	return e.planMigration(ctx, ag, to)
+}
+
+// judgeable says why an instance cannot be judged at all, or nil. The apply
+// asks it again of the instance it holds the lock on: the plan's answer is
+// about a row that may have moved.
+func judgeable(ag Agent, spec MigrationSpec, to Definition) *MigrationResult {
+	skip := func(why string) *MigrationResult { r := skipped(ag.ID, why); return &r }
 	switch {
 	case ag.DefinitionID != spec.Definition:
-		return skipped(id, fmt.Sprintf("it is an instance of %s, not %s", ag.DefinitionID, spec.Definition)), nil
+		return skip(fmt.Sprintf("it is an instance of %s, not %s", ag.DefinitionID, spec.Definition))
 	case ag.DefinitionVersion != spec.From:
-		return skipped(id, fmt.Sprintf("it runs version %d, not %d", ag.DefinitionVersion, spec.From)), nil
+		return skip(fmt.Sprintf("it runs version %d, not %d", ag.DefinitionVersion, spec.From))
 	case to.RetiredAt != nil:
-		return skipped(id, fmt.Sprintf("version %d was killed and takes no more instances", spec.To)), nil
+		return skip(fmt.Sprintf("version %d was killed and takes no more instances", spec.To))
 	}
 	switch ag.Status {
 	case StatusCompleted, StatusFailed, StatusKilled:
-		return skipped(id, "it has ended"), nil
+		return skip("it has ended")
 	case StatusCreated, StatusRunning:
-		return skipped(id, "it is running: a script that is running is not stopped at a wait to compare; try again once it waits"), nil
+		return skip("it is running: a script that is running is not stopped at a wait to compare; try again once it waits")
 	}
 	if len(ag.PendingResume) > 0 {
-		return skipped(id, "its wait has been answered and the answer is not taken yet; try again once it has moved on"), nil
+		return skip("its wait has been answered and the answer is not taken yet; try again once it has moved on")
 	}
 	if ag.Suspension == nil || ag.RunID == "" {
-		return skipped(id, "it is not stopped at a call"), nil
+		return skip("it is not stopped at a call")
 	}
-	return e.planMigration(ctx, ag, to)
+	return nil
+}
+
+// storedScript is the text a run keeps of its script: the wrapped code, redacted
+// as every stored step is. The proof runs it and the apply stores it, so the
+// two cannot differ.
+func (e *Engine) storedScript(to Definition) string {
+	return e.opts.Redactor.Apply(wrapWorkflow(to.Code))
 }
 
 // planMigration is the dry run of one waiting instance against the code of to.
@@ -196,7 +241,7 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 	if err != nil {
 		return res, err
 	}
-	steps, why := dryRunSteps(run, open, e.opts.Redactor.Apply(wrapWorkflow(to.Code)))
+	steps, why := dryRunSteps(run, open, e.storedScript(to))
 	if why != "" {
 		return skipped(ag.ID, why), nil
 	}
@@ -226,8 +271,10 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 	if err != nil {
 		return res, err
 	}
+	stage := &effectStage{}
 	dr := &dryRun{
-		code: to.Code, open: open, recorded: recorded, old: old,
+		stage: stage,
+		code:  to.Code, open: open, recorded: recorded, old: old,
 		seen: map[int]dryCall{}, evs: map[int]dryEvent{},
 	}
 	// The options the real loop is built from, less the tracer: a proof is no
@@ -244,7 +291,7 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 		grants:  readOnlyGrants{inner: e.store.Grants(), mem: sandbox.NewMemoryGrants()},
 		history: e.store,
 		rules:   e.tenantRules(ag),
-		stage:   &effectStage{},
+		stage:   stage,
 		// What a Validate reads must be what production's reads, or a call
 		// the new definition would refuse (an agent version that was killed
 		// since) passes the proof and fails the instance after the apply. All
@@ -300,11 +347,18 @@ func dryRunSteps(run []agentloop.RunStep, open *sandbox.Suspension, script strin
 		switch {
 		case s.StepType == "user" && !hasUser:
 			hasUser = true
-			var m map[string]any
-			if json.Unmarshal(s.ToolArgs, &m) != nil || m["kind"] != "program" {
+			// Raw values, so that whatever else the step holds is written back
+			// as it was and not as a float64 would print it.
+			var m map[string]json.RawMessage
+			var kind string
+			if json.Unmarshal(s.ToolArgs, &m) != nil || json.Unmarshal(m["kind"], &kind) != nil || kind != "program" {
 				return nil, "its run was not started with a script of the definition"
 			}
-			m["script"] = script
+			sb, err := json.Marshal(script)
+			if err != nil {
+				return nil, "its first step cannot be read"
+			}
+			m["script"] = sb
 			b, err := json.Marshal(m)
 			if err != nil {
 				return nil, "its first step cannot be read"
@@ -331,6 +385,7 @@ func dryRunSteps(run []agentloop.RunStep, open *sandbox.Suspension, script strin
 // the script see an error where it saw an answer, and a script that catches
 // the error then does something else, possibly the side effect again.
 type dryRun struct {
+	stage    *effectStage
 	code     string
 	open     *sandbox.Suspension
 	recorded map[int]sandbox.CallRecord
@@ -356,6 +411,7 @@ type dryEvent struct {
 	name, verdict, err string
 	cached             bool
 	line, col          int
+	sites              [][2]int
 }
 
 // oldCallAccounts reads the call events of one script run. A call that
@@ -404,7 +460,7 @@ func (d *dryRun) onEvent(ev agentloop.RunEvent) {
 	}
 	c := dryEvent{
 		name: asString(p["name"]), verdict: asString(p["verdict"]), err: asString(p["error"]),
-		line: int(asInt64(p["line"])), col: int(asInt64(p["col"])),
+		line: int(asInt64(p["line"])), col: int(asInt64(p["col"])), sites: asSites(p["sites"]),
 	}
 	c.cached, _ = p["cached"].(bool)
 	d.mu.Lock()
@@ -569,8 +625,24 @@ func (d *dryRun) judge(res *MigrationResult, e *Engine, out agentloop.StepResult
 		return
 	}
 	res.Outcome = MigrationMigratable
+	res.replay = d.replay(open.Index)
 	res.Reason = fmt.Sprintf("the %d calls before the wait were delivered from the record and the new code waits in %s at call #%d as the instance does",
 		open.Index, open.Name, open.Index)
+}
+
+// replay is what the apply needs of a proof that passed: the sites of each
+// call up to and including the wait, in the author's coordinates (as the call
+// feed writes them), and the when() outcomes the replay evaluated.
+func (d *dryRun) replay(upTo int) *migrationReplay {
+	r := &migrationReplay{calls: map[int][][2]int{}, branches: d.stage.branchEntries(d.code)}
+	for i := 0; i <= upTo; i++ {
+		if ev, ok := d.evs[i]; ok {
+			if sites := AuthorSites(d.code, ev.sites); len(sites) > 0 {
+				r.calls[i] = sites
+			}
+		}
+	}
+	return r
 }
 
 // sameSuspension compares the wait the new code stopped at with the one the

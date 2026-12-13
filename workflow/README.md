@@ -274,6 +274,26 @@ after the instance has ended. `workflow signal --tenant ID (--instance ID |
 --workflow X --key K) NAME [payload.json] [--idempotency-key K]` goes straight
 to the database like the other administrative commands.
 
+**Moving waiting instances to a new version.** An instance runs the script its
+log holds, not its definition's code, so publishing a fix does not reach the
+instances already waiting. `POST /v1/definitions/{id}/migrations` with
+`{from, to, dry_run, instances?}` (the tenant token only; `dry_run` must be
+given, at most 200 instances, none named means every live instance of `from`)
+and `workflow migrate-instances --tenant ID --workflow X --from 2 --to 3
+[--dry-run] [--instance ID]...` replay the new code over each waiting
+instance's recorded run and answer one result per instance: `migrated`,
+`migratable` (a dry run), `divergent` (the call index, what it was, what the
+new code does there, and its line in the new code) or `skipped` (running,
+ended, another version, answer not yet taken, or "moved since the dry run").
+Only code after the wait may differ: the calls before it and the wait itself
+(same signal and timeout, same approval, same sleep) must be the same, and a
+marked call before the wait cannot be proven. A migrated instance keeps its
+status, its approvals, its deadline and its `version()` (the run's, not the
+new one); its script is the new version's, and its diagram state is placed on
+the new version's diagram. This is the one place a stored step is rewritten:
+read [ADR-0031](../docs/adr/0031-migrating-a-waiting-instance-rewrites-its-script-after-a-replay-proves-it.md)
+before relying on it.
+
 **Diagram.** `GET /v1/workflows/{id}/diagram` and `workflow diagram` draw a
 workflow from its code; nothing is stored. A call to a function the script does
 not declare and the language and sandbox do not provide (`createInvoice`,
@@ -332,6 +352,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/workflows/instances/{id}/flowit-state` | where an instance stands, on the diagram of the version it is pinned to, in the shape of Flowit's `setStatuses`: `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`. Every node is listed (`idle` included, so a client can reset); only edges with a status are. Folded from the current run's events (ADR-0029); `404` unknown, another tenant's, or not a workflow instance |
 | `GET /v1/workflows/instances/{id}/flowit` | the same state as a live Flowit run stream (SSE, `data:` frames only, no `event:` line): `run.start`, the current picture, then `node.status`/`edge.status` on every change; `run.end`, or `run.error` (`failed: <node ids>`, `stopped`) once the instance is finished and nothing is still queued (waits at most 30 s for a last effect). `?runId=` is echoed; a reconnect (`Last-Event-ID`) to a finished instance is `204` |
 | `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`, and optionally a `key` (its business key, shown as `correlation_key`; `409` while a live instance of the definition has it); `201` |
+| `POST /v1/definitions/{id}/migrations` | `{from, to, dry_run, instances?}` moves the waiting instances of version `from` onto `to` where a replay proves it safe (ADR-0031); `200 {dry_run, results: [{instance_id, outcome, reason, at?}]}`; tenant token only (`403` otherwise), `400` for a missing `dry_run`, equal versions, an agent or more than 200 instances, `404` an unknown definition or version |
 | `POST /v1/workflows/instances/{id}/signals` | `{name, payload?, idempotency_key?}` sends a signal to a live workflow instance; `202 {id, instance_id, name, payload, source, sent_by, idempotency_key?, created_at, delivered, duplicate}`: `delivered` says the instance was waiting and is woken, false that the signal is buffered for its `signal()`; `duplicate` that the same `idempotency_key` had already sent this very message and nothing was written. `403` without the tenant token or the `signaler` role, `404` unknown or another tenant's, `409` the instance has ended or the key was used for another message, `413` payload (or body) too large, `422` a name the version does not wait for or a payload that is not a JSON object, `429` the instance already holds 100 untaken signals |
 | `POST /v1/workflows/{definition}/signals` | the same with `key` in the body: addresses the live instance of the definition that was started with that key; `404` when none is live |
 | `GET /v1/workflows/instances/{id}/signals` | `{signals: [...]}`, oldest first, each with `consumed_at`, `consumed_seq` and `consumed_index` once an instance has taken it |

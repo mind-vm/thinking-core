@@ -100,6 +100,7 @@ type call struct {
 // did is not shown (the run is the one that began with the latest run_id).
 func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 	events = currentRun(events)
+	events = sinceMigration(events)
 
 	calls := map[key]*Event{}
 	approvals := map[key]Event{} // pending or decided, by call
@@ -313,6 +314,34 @@ func currentRun(events []Event) []Event {
 		}
 	}
 	return events[start:]
+}
+
+// sinceMigration drops the branch events written before the instance's latest
+// migration. A branch event names a when() by its position in the code the
+// instance ran then; after a migration the diagram is the new version's, and
+// the old position can be a different when() there. The migration writes the
+// outcomes again in the new code's positions, after its own event. Call events
+// need no such cut: a call is keyed by (seq, index), which a migration does not
+// move, and the later account of a call replaces the earlier, so the call
+// events the migration wrote again are the ones that place it.
+func sinceMigration(events []Event) []Event {
+	last := -1
+	for i, ev := range events {
+		if ev.Type == "migrated" {
+			last = i
+		}
+	}
+	if last < 0 {
+		return events
+	}
+	out := make([]Event, 0, len(events))
+	for i, ev := range events {
+		if ev.Type == "branch" && i < last {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
 }
 
 // callStatus is what a call's own account says about its node, before the
