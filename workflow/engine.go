@@ -667,6 +667,11 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 			} else if err != nil {
 				return "", false, fmt.Errorf("workflow: find the holder of key %q: %w", spec.Key, err)
 			}
+			// The holder is the instance this very start names: a repeat of it
+			// (or a concurrent one) and not another start taking the key.
+			if parent == nil && spec.fixedID != "" && holder == spec.fixedID {
+				return id, false, nil
+			}
 			return "", false, fmt.Errorf("%w: instance %s already has key %q", ErrState, holder, spec.Key)
 		}
 		return id, false, nil

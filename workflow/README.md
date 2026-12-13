@@ -373,6 +373,51 @@ per process. A `: heartbeat` comment goes out every 15 s, and each one also
 re-reads the table, so a lost notification costs latency, not an event. The
 stream stays open after the agent finishes; close it from the client.
 
+**Incoming webhooks.** A third party can start a workflow or send it a signal
+with `POST /hooks/{tenant_id}`. This is the one route outside `/v1` and the one
+that takes no bearer token: the call proves itself by a signature, and what it
+may do is what the workflow's own published version declares in `triggers`
+(`webhook.start`, `webhook.signals`; see Triggers). Create the secret once with
+`workflow inbound secret rotate --tenant ID` (or `POST /v1/inbound/secrets`,
+admin); `GET /v1/inbound/secrets` and `inbound secret list` show ids and expiry
+and never a value. Rotating keeps the previous secret valid for 24 hours and
+ends any older one, so at most two verify.
+
+The sender sets `Webhook-Id` (1 to 200 of `A-Za-z0-9_:-`, the same on every
+retry of one message) and `Webhook-Signature: t=<unix>,v1=<hex>` where `v1` is
+the hex HMAC-SHA256, under the secret, of `<t>.<Webhook-Id>.<raw body>`. Several
+`v1=` entries are allowed, to sign with both secrets while switching. The time
+must be within 5 minutes of the server's. The body is JSON, at most 320 KiB:
+
+    {"action":"start","workflow":"lead","key":"L-1","input":{...}}
+    {"action":"signal","workflow":"lead","key":"L-1","signal":"paid","payload":{...}}
+    {"action":"signal","instance":"<uuid>","signal":"paid"}
+
+Signing from a shell:
+
+    BODY='{"action":"signal","workflow":"lead","key":"L-1","signal":"paid"}'
+    ID=msg_$(date +%s)   # reuse the same id when you retry this message
+    T=$(date +%s)
+    SIG=$(printf '%s.%s.%s' "$T" "$ID" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+    curl -X POST "https://host/hooks/$TENANT" -H "Webhook-Id: $ID" \
+         -H "Webhook-Signature: t=$T,v1=$SIG" -d "$BODY"
+
+Answers: `202` with the instance (the first time) or `200` with the stored
+answer and `"duplicate": true` (a retry of the same id and body; ids are kept 7
+days); `409` for the same id with another body; `403` when the signature is good
+but the definition does not allow it; `413` over the limit; `400` for a malformed
+envelope. Only a call that took effect is remembered, so a refused one (a `403`, or a
+`404` for an instance that does not exist yet) can be retried under the same id
+and succeed later; the price is that a captured, signed, refused request can
+also be replayed within its five-minute window and take effect then. Everything
+that fails to prove itself (unknown or malformed tenant,
+wrong signature, stale time, missing headers) is the same `401` with the same
+body. An instance started this way keeps what the sender wrote as foreign input,
+and its first message is the constant `(started by webhook)`; a signal's payload
+is untrusted too. The route logs neither body nor secret. It does no rate
+limiting: put that in the reverse proxy in front of the server, where the client
+address is known.
+
 **Webhooks.** A subscription (`events` from `approval`, `approval_decided`,
 `input`, `status`, `effect_failed`; all when omitted) gets a `POST` per event:
 `{id, type, tenant_id, agent_id, seq, created_at, payload}`, with

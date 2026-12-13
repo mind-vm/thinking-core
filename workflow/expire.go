@@ -136,7 +136,10 @@ func (w *sweepWorker) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.e.purgeTriggerRuns(ctx)
+	if _, err := w.e.purgeTriggerRuns(ctx); err != nil {
+		return err
+	}
+	_, err = w.e.purgeInboundMessages(ctx)
 	return err
 }
 
