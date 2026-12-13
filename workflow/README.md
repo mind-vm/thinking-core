@@ -233,6 +233,17 @@ the worker delivers it as an effect. `workflow diagram --file def.json
 --definition X [--version N]` it reads the stored version. Both need a binary
 built with the host's effects, as `serve` does.
 
+**Instance state and coverage on the diagram.** `flowit-state` and `flowit`
+put a running instance on its diagram, and `GET /v1/simulations/{id}/coverage`
+puts a simulation's runs on it; all three speak Flowit's status format. Where a
+branch arm contains no call, a live instance's state guesses the arm (the
+shortest route between the calls it saw) and leaves an ambiguous route `idle`;
+simulations record what every `when()` returned, so coverage never guesses.
+Two things a UI must know: a browser's `EventSource` sends no headers, so the
+stream is reached through a same-origin proxy that adds the bearer token; and
+every open stream folds the run again on each change, which is cheap for one
+viewer and linear in viewers.
+
 ## HTTP API
 
 Every `/v1` route needs `Authorization: Bearer <token>`, a tenant token or a
@@ -263,6 +274,8 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
 | `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
 | `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default) or Mermaid text (`text/plain`); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
+| `GET /v1/workflows/instances/{id}/flowit-state` | where an instance stands, on the diagram of the version it is pinned to, in the shape of Flowit's `setStatuses`: `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`. Every node is listed (`idle` included, so a client can reset); only edges with a status are. Folded from the current run's events (ADR-0029); `404` unknown, another tenant's, or not a workflow instance |
+| `GET /v1/workflows/instances/{id}/flowit` | the same state as a live Flowit run stream (SSE, `data:` frames only, no `event:` line): `run.start`, the current picture, then `node.status`/`edge.status` on every change; `run.end`, or `run.error` (`failed: <node ids>`, `stopped`) once the instance is finished and nothing is still queued (waits at most 30 s for a last effect). `?runId=` is echoed; a reconnect (`Last-Event-ID`) to a finished instance is `204` |
 | `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`; `201` |
 | `GET /v1/agents?status=&parent=` | the tenant's agents, newest first (at most 1000); `parent` lists the agents one workflow instance started with `agent()`, each of which names it in `parent_id` |
 | `GET /v1/agents/{id}` | status, waiting reason, suspension, budget use |

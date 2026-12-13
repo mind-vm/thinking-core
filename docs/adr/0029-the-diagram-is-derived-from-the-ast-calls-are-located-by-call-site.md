@@ -1,9 +1,9 @@
 # ADR-0029: The diagram is derived from the AST; calls are located by call site
 
-- **Status:** Exploring
-- **Confidence:** Low — decided before the generator exists; the rules below are the plan for Phase 2.3a and are checked against one lead example only
+- **Status:** Working
+- **Confidence:** Medium — the generator is fuzzed against CheckWorkflow, its positions are checked byte for byte against goja at runtime, and the lead example's calls land on the expected nodes in all eight scenarios and in the engine; live state still guesses arms that contain no call, and nothing has run under production load
 - **Decided:** 2026-12-12
-- **Last reviewed:** 2026-12-12
+- **Last reviewed:** 2026-12-13
 - **Consumers:** the customer-facing workflow diagram, the live and snapshot
   status of an instance, and simulation coverage
   ([ADR-0027](0027-a-workflow-is-a-program-run-of-the-agent-loop.md),
@@ -112,3 +112,9 @@ contract with the UI, and `diagram_version` is the only lever.
 ## Revisions
 
 - 2026-12-12 — Written before the implementation (Phase 2.3a, PR0).
+- 2026-12-13 — Implemented (PR #101 to #108). Changes from the plan: a `try`
+  with a real catch gets `error` edges from every step in its body; pack calls
+  are found by free identifier (no capability is built); exactly-once call
+  accounts live in `call_accounts`; events carry `run_id`; simulations record
+  what each `when()` returned, so coverage observes branches instead of
+  guessing them (the engine's live state still guesses arms without calls).
