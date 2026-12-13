@@ -109,6 +109,9 @@ type Definition struct {
 	// Signals are the names a workflow's code waits for, read from the code at
 	// publish. A signal sent under another name is refused.
 	Signals []string
+	// Triggers say what starts a workflow without a person. Only a workflow
+	// has them.
+	Triggers Triggers
 	// Pricing is read by the budget meter: {"input_micros_per_mtok": n,
 	// "output_micros_per_mtok": n}. Empty means a free definition (a local
 	// model), whose calls cost nothing; a malformed value is refused by
@@ -194,4 +197,9 @@ type StartSpec struct {
 	// can find it. Empty has none. A live instance of the same definition that
 	// has the key already makes the start an ErrState.
 	Key string
+
+	// fixedID names the agent a start creates, so that starting the same
+	// thing twice (a trigger's slot, replayed) is one agent. Unexported: a
+	// caller that chooses ids could take over another's.
+	fixedID string
 }

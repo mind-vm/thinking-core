@@ -44,6 +44,8 @@ beside it).
 | `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
 | `definition put --tenant ID --file F` | publishes a new version (an agent, or a workflow: `kind`, `code_file`, `agents`) |
+| `triggers list --tenant ID --definition X` | a workflow's cron triggers: next slot, source version and the last runs |
+| `triggers next --tenant ID --definition X [-n 5]` or `--file F` | the next times each cron trigger fires, so a schedule can be read before it runs (offline with `--file`) |
 | `check --file F` | checks a workflow definition offline, without a database |
 
 **Roles.** `server` serves the API and inserts jobs but works none, so it
@@ -231,6 +233,27 @@ binary registers none.
 a principal with the role the script named. Migrations 0011 to 0015 add the
 tables.
 
+**Cron triggers.** A workflow definition may carry `triggers.cron`, up to ten:
+`{name, schedule, tz?, input?, overlap?, missed?}`. `schedule` is five fields or
+a descriptor (`@daily`, `@every 5m`, nothing finer than a minute); the zone is
+`tz` (an IANA name, default UTC), and `CRON_TZ=` in the schedule is refused. A
+periodic job (`trigger_tick`, every 30 s and once on start, run by the leader
+like the sweep, so it needs a `worker` or `all` process) starts one instance per
+slot, so a slot starts up to 30 s late. Each slot is decided once, whichever
+engine ticks: the row is locked `SKIP LOCKED`, `trigger_runs` is keyed by
+(trigger, slot) and the instance id is derived from the slot. `overlap: skip`
+(default) starts nothing while the trigger's last instance has not ended;
+`missed: once` (default) starts one instance for all slots that passed while
+nothing ticked and records how many (`missed`), `skip` starts none. It starts
+the version that was latest when the trigger was published; a killed version is
+refused with the reason in `trigger_runs`, and publishing a new version re-arms
+it (a schedule that did not change keeps its next slot). The input is the
+publisher's own, so it is an ordinary start, not a foreign one. DST: robfig/cron
+skips a local time that does not exist (02:30 on the spring day) and fires one
+that happens twice (02:30 on the autumn day) twice; `triggers next` shows it.
+`GET /v1/definitions/{id}/triggers` shows each trigger's state and last 20
+runs. Migration 0020 adds the tables and `definitions.triggers`.
+
 **Diagram.** `GET /v1/workflows/{id}/diagram` and `workflow diagram` draw a
 workflow from its code; nothing is stored. A call to a function the script does
 not declare and the language and sandbox do not provide (`createInvoice`,
@@ -282,7 +305,8 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 
 | Route | Does |
 | --- | --- |
-| `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
+| `PUT /v1/definitions/{id}` | publishes a version: `{model, system_prompt, packs, allow_irreversible, limits, pricing}`, or for a workflow `{kind: "workflow", code, agents?, description?, triggers?}` (`model` optional); `201 {id, version}`; `400` for code a workflow check refuses or an unknown agent |
+| `GET /v1/definitions/{id}/triggers` | the definition's cron triggers: `{cron: [{name, schedule, tz, next_fire_at, source_version, overlap, missed, last_instance_id, runs: [last 20 slots]}]}` |
 | `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
 | `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default) or Mermaid text (`text/plain`); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
 | `GET /v1/workflows/instances/{id}/flowit-state` | where an instance stands, on the diagram of the version it is pinned to, in the shape of Flowit's `setStatuses`: `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`. Every node is listed (`idle` included, so a client can reset); only edges with a status are. Folded from the current run's events (ADR-0029); `404` unknown, another tenant's, or not a workflow instance |

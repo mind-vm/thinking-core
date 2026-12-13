@@ -274,6 +274,7 @@ func New(opts Options) (*Engine, error) {
 	river.AddWorker(workers, &ApprovalExpireWorker{e: e})
 	river.AddWorker(workers, &WaitDeadlineWorker{e: e})
 	river.AddWorker(workers, &sweepWorker{e: e})
+	river.AddWorker(workers, &triggerTickWorker{e: e})
 	river.AddWorker(workers, &outboxWorker{e: e})
 	// Registered on every engine: River refuses to insert a kind it has no
 	// worker for, and an insert-only API process must be able to queue runs.
@@ -294,11 +295,20 @@ func New(opts Options) (*Engine, error) {
 		}
 		// Only a client that works jobs has a leader to run the timer, and
 		// running on start makes a restarted fleet look at once.
-		cfg.PeriodicJobs = []*river.PeriodicJob{river.NewPeriodicJob(
-			river.PeriodicInterval(sweepInterval),
-			func() (river.JobArgs, *river.InsertOpts) { return SweepArgs{}, nil },
-			&river.PeriodicJobOpts{RunOnStart: true},
-		)}
+		cfg.PeriodicJobs = []*river.PeriodicJob{
+			river.NewPeriodicJob(
+				river.PeriodicInterval(sweepInterval),
+				func() (river.JobArgs, *river.InsertOpts) { return SweepArgs{}, nil },
+				&river.PeriodicJobOpts{RunOnStart: true},
+			),
+			// Thirty seconds is the latency of a schedule: a slot is started
+			// at most that late, which a minute-grained cron can live with.
+			river.NewPeriodicJob(
+				river.PeriodicInterval(triggerTickEvery),
+				func() (river.JobArgs, *river.InsertOpts) { return TriggerTickArgs{}, nil },
+				&river.PeriodicJobOpts{RunOnStart: true},
+			),
+		}
 	}
 	c, err := river.NewClient(riverpgxv5.New(opts.Pool), cfg)
 	if err != nil {
@@ -439,6 +449,13 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	default:
 		return Definition{}, fmt.Errorf("%w: definition %s: kind must be %q or %q, not %q", ErrInvalidDefinition, d.ID, KindAgent, KindWorkflow, d.Kind)
 	}
+	if err := checkTriggers(&d); err != nil {
+		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+	}
+	triggers, err := json.Marshal(d.Triggers)
+	if err != nil {
+		return Definition{}, err
+	}
 	limits, err := json.Marshal(d.Limits)
 	if err != nil {
 		return Definition{}, err
@@ -494,15 +511,20 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
-		                          kind, description, code, code_hash, agents, watch_count, output_schema, signals)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json, $16
+		                          kind, description, code, code_hash, agents, watch_count, output_schema, signals, triggers)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json, $16, $17::json
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
 		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
-		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema), d.Signals).
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema), d.Signals, string(triggers)).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
+	}
+	// In the publish's own transaction: a version and the schedule rows that
+	// say what it starts are published together or not at all.
+	if err := syncCronTriggers(ctx, tx, tenantID, d, e.now()); err != nil {
+		return Definition{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Definition{}, err
@@ -588,6 +610,8 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 	}
 	if parent != nil {
 		id = parent.ID
+	} else if spec.fixedID != "" {
+		id = spec.fixedID
 	} else if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
 		return "", false, err
 	}
