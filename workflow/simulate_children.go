@@ -302,13 +302,10 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 // redactDelivered is what the script sees of a delivery, as the engine's
 // deliveredResume: what is stored, which is the redacted value.
 func (r *simRun) redactDelivered(value json.RawMessage) json.RawMessage {
-	if r.o.Redactor == nil {
-		return value
-	}
-	if out := r.o.Redactor.ApplyBytes(append([]byte(nil), value...)); json.Valid(out) {
-		return out
-	}
-	return json.RawMessage(`"[redacted]"`)
+	// Value by value, as the engine's deliveredResume: redacting the bytes of
+	// the whole document would swap all of it for a marker whenever a secret
+	// that is a number broke it.
+	return redactJSONWith(r.o.Redactor, value)
 }
 
 // waitMode reads the mode of a SuspendEvent's payload; an unreadable one is

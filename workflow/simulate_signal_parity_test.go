@@ -105,3 +105,26 @@ func TestSignal_SimulatorAndEngineAgree(t *testing.T) {
 	// No signal at all.
 	signalParity(t, "never", nil, nil, []scenario.SignalAnswer{gate})
 }
+
+// A secret that is a number is redacted in that one value, in the engine and
+// in the simulator alike; the script sees the rest of the payload.
+func TestSignal_RedactionParity(t *testing.T) {
+	const code = `return signal("go");`
+	const want = `{"card":"[REDACTED]","ok":true}`
+	r := newRig(t, func(o *Options) { o.Redactor = newSecretRedactor(t, "4111111111") })
+	r.defineWF("wf", code)
+	r.run()
+	ag := r.startInstance("wf", `null`)
+	r.waitStatus(ag.ID, StatusWaiting, wait)
+	r.mustSend(ag.ID, "go", `{"card":4111111111,"ok":true}`)
+	eng := r.waitStatus(ag.ID, StatusCompleted, wait)
+	if got := normJSON(t, r.outputOf(eng)); got != want {
+		t.Fatalf("engine output %s, want %s", got, want)
+	}
+	so := newSimRig(t)
+	so.opts.Redactor = newSecretRedactor(t, "4111111111")
+	sc, d := sigScenario(t, code, scenario.SignalAnswer{Name: "go", Payload: json.RawMessage(`{"card":4111111111,"ok":true}`)})
+	if got := normJSON(t, string(so.one(sc, d, "").Output)); got != want {
+		t.Fatalf("simulator output %s, want %s", got, want)
+	}
+}

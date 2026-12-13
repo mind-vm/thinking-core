@@ -151,3 +151,95 @@ func TestScenarioSignals_Validation(t *testing.T) {
 		t.Errorf("36h = %v", d)
 	}
 }
+
+func sigScenario(t *testing.T, code string, sigs ...scenario.SignalAnswer) (*scenario.Scenario, Definition) {
+	t.Helper()
+	sc := &scenario.Scenario{
+		Name: "x", Definition: json.RawMessage(`{"id":"wf","kind":"workflow"}`), Input: json.RawMessage(`null`), Signals: sigs,
+	}
+	return sc, Definition{ID: "wf", Kind: KindWorkflow, Code: code}
+}
+
+func jsonOf(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// What Engine.Signal turns away at the door a scenario must not send: the
+// size counts the delivered value, HTML-escaped, against the call cap.
+func TestSimulateSignal_RefusesWhatTheDoorWould(t *testing.T) {
+	big := json.RawMessage(`{"k":"` + strings.Repeat("<", 50<<10) + `"}`)
+	sc, d := sigScenario(t, `return signal("go");`, scenario.SignalAnswer{Name: "go", Payload: big})
+	if _, err := Simulate(context.Background(), newSimRig(t).opts, SimulationInput{Scenario: sc, Definition: d}); err == nil ||
+		!strings.Contains(err.Error(), "once delivered") || !strings.Contains(err.Error(), "262144") {
+		t.Fatalf("50 KiB of '<': err = %v", err)
+	}
+
+	d.Limits.MaxResultBytes = 200
+	sc.Signals[0].Payload = jsonOf(map[string]string{"k": strings.Repeat("x", 500)})
+	if _, err := Simulate(context.Background(), newSimRig(t).opts, SimulationInput{Scenario: sc, Definition: d}); err == nil ||
+		!strings.Contains(err.Error(), "over the 200 bytes") {
+		t.Fatalf("Limits.MaxResultBytes 200: err = %v", err)
+	}
+}
+
+// A 15 KiB payload of '<' is 90 KiB in the file's own JSON form and 15 KiB on
+// the wire: the engine takes it, so validation must.
+func TestScenarioSignals_SizeIsMeasuredUnescaped(t *testing.T) {
+	sc, d := sigScenario(t, `return signal("go");`, scenario.SignalAnswer{Name: "go", Payload: jsonOf(map[string]string{"k": strings.Repeat("<", 15<<10)})})
+	rep, err := Simulate(context.Background(), newSimRig(t).opts, SimulationInput{Scenario: sc, Definition: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Runs[0].Status != scenario.StatusCompleted {
+		t.Fatalf("status %s %q", rep.Runs[0].Status, rep.Runs[0].Failure)
+	}
+}
+
+// The script sees the payload redacted value by value, as the engine delivers
+// it: a secret that is a number costs that one value, not the whole payload.
+func TestSimulateSignal_RedactsValueByValue(t *testing.T) {
+	r := newSimRig(t)
+	r.opts.Redactor = newSecretRedactor(t, "4111111111")
+	sc, d := sigScenario(t, `return signal("go");`, scenario.SignalAnswer{Name: "go", Payload: json.RawMessage(`{"card":4111111111,"ok":true}`)})
+	res := r.one(sc, d, "")
+	if res.Status != scenario.StatusCompleted || normJSON(t, string(res.Output)) != `{"card":"[REDACTED]","ok":true}` {
+		t.Fatalf("status %s output %s", res.Status, res.Output)
+	}
+}
+
+func manySignals(name string, n int) []scenario.SignalAnswer {
+	out := make([]scenario.SignalAnswer, n)
+	for i := range out {
+		out[i] = scenario.SignalAnswer{Name: name}
+	}
+	return out
+}
+
+// The door holds 100 signals nothing has taken. The 101st is refused, except
+// the one a waiting instance takes straight off the door.
+func TestSimulateSignal_BufferCap(t *testing.T) {
+	const code = `if (when("never", input)) { signal("other"); } return signal("go", { timeout: ms("1h") });`
+	run := func(sigs []scenario.SignalAnswer) scenario.Result {
+		sc, d := sigScenario(t, code, sigs...)
+		return newSimRig(t).one(sc, d, "")
+	}
+
+	res := run(manySignals("other", 101))
+	if res.Status != scenario.StatusError || !strings.Contains(res.Failure, "signals[100]") || !strings.Contains(res.Failure, "100 signals") {
+		t.Fatalf("101 buffered: %s %q", res.Status, res.Failure)
+	}
+	if res = run(manySignals("other", 100)); res.Status != scenario.StatusCompleted {
+		t.Fatalf("100 buffered: %s %q", res.Status, res.Failure)
+	}
+	// The instance waits for "go" when it arrives: it never sits in the buffer.
+	sigs := append(manySignals("other", 100), scenario.SignalAnswer{Name: "go", At: "30m"})
+	if res = run(sigs); res.Status != scenario.StatusCompleted || string(res.Output) != `{}` {
+		t.Fatalf("the awaited signal at 100 held: %s %q %s", res.Status, res.Failure, res.Output)
+	}
+	// Arriving before the wait it is buffered like any other, and refused.
+	sigs = append(manySignals("other", 100), scenario.SignalAnswer{Name: "go"})
+	if res = run(sigs); res.Status != scenario.StatusError {
+		t.Fatalf("a 101st that nobody waits for: %s %q", res.Status, res.Failure)
+	}
+}

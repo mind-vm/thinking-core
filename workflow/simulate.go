@@ -97,6 +97,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 			}
 		}
 	}
+	if _, err := newSimSignals(withSimDefaults(o), in.Scenario, in.Definition); err != nil {
+		return nil, fmt.Errorf("workflow: scenario: %w", err)
+	}
 	if _, err := parseTenantPolicy(in.Policy); err != nil {
 		return nil, err
 	}
@@ -311,7 +314,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
 			sessions: sessions, steps: steps, rec: rec,
 		}
-		if run.sigs, err = newSimSignals(sc); err != nil {
+		if run.sigs, err = newSimSignals(o, sc, def); err != nil {
 			fail("%v", err)
 			return
 		}
@@ -400,6 +403,12 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		answer, waiting = out.answer, out.waiting
 	}()
 
+	if run != nil && len(run.sigs) > 0 && res.Status != scenario.StatusError {
+		// Signals that arrive after the last signal() still reach the door.
+		if err := run.admit(clock.Now().Sub(sc.StartTime()), nil); err != nil {
+			fail("%v", err)
+		}
+	}
 	res.Answer = answer
 	res.WaitingFor = waiting
 	res.Approvals, res.Inputs = approvals, inputs

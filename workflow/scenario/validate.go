@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,18 +157,29 @@ func validateSignals(s *Scenario, wf bool, add func(string, string, ...any)) {
 			add(p+".name", "%q must be 1 to 64 letters, digits, '_', '.' or '-'", sg.Name)
 		}
 		if len(sg.Payload) > 0 {
-			var m map[string]json.RawMessage
-			switch {
-			case len(sg.Payload) > maxSignalPayload:
-				add(p+".payload", "is %d bytes, over the %d a signal may carry", len(sg.Payload), maxSignalPayload)
-			case json.Unmarshal(sg.Payload, &m) != nil || m == nil:
+			var m map[string]any
+			if json.Unmarshal(sg.Payload, &m) != nil || m == nil {
 				add(p+".payload", "must be a JSON object, as a signal's payload is")
+			} else if n := canonicalSize(m); n > maxSignalPayload {
+				// Measured without HTML escaping, as the engine's door does:
+				// the file's own form writes < and > as six bytes each.
+				add(p+".payload", "is %d bytes, over the %d a signal may carry", n, maxSignalPayload)
 			}
 		}
 		if _, err := sg.Arrival(); err != nil {
 			add(p+".at", "%v", err)
 		}
 	}
+}
+
+func canonicalSize(v any) int {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return 0
+	}
+	return b.Len() - 1
 }
 
 // Arrival is how long after the run's start the signal arrives; absent is 0,
@@ -183,7 +195,7 @@ func (g SignalAnswer) Arrival() (time.Duration, error) {
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	unit := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}[m[2]]
 	if err != nil || n > int64(maxSignalAt/unit) {
-		return 0, fmt.Errorf("%q is more than the 365 days a signal() may wait", g.At)
+		return 0, fmt.Errorf("%q is more than 365 days after the run starts, further than any signal() timeout reaches", g.At)
 	}
 	return time.Duration(n) * unit, nil
 }
