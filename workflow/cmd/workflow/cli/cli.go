@@ -72,6 +72,10 @@ commands:
                                    a workflow's cron triggers: next slot and the last runs
   triggers next --tenant ID --definition X [-n 5] | --file FILE [-n 5]
                                    the next times each cron trigger fires (offline with --file)
+  inbound secret rotate --tenant ID
+                                   make the secret that signs incoming webhooks (printed once);
+                                   the previous one keeps working for 24 hours
+  inbound secret list --tenant ID  the secrets that still verify: id, created, expires
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -107,6 +111,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runDiagram(ctx, args[1:], stdout, stderr, opts)
 	case "triggers":
 		err = runTriggers(ctx, args[1:], stdout, stderr)
+	case "inbound":
+		err = runInbound(ctx, args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "simulate":

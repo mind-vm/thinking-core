@@ -88,7 +88,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))
-	return s.auth(mux)
+	mux.HandleFunc("POST /v1/inbound/secrets", s.admin(s.rotateInboundSecret))
+	mux.HandleFunc("GET /v1/inbound/secrets", s.admin(s.listInboundSecrets))
+	return s.hooksOrAuth(s.auth(mux))
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
