@@ -166,7 +166,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		if n := def.Limits.MaxChildren; n > 0 && n < maxChildren {
 			maxChildren = n
 		}
-		caps["workflow"] = workflowCapability(env.stage, wfEnv{agents: def.Agents, maxChildren: maxChildren, children: env.children, open: env.childOpen, sources: specs.taintSources, signals: def.Signals, key: ag.CorrelationKey, keyHolder: env.keyHolder})
+		caps["workflow"] = workflowCapability(env.stage, wfEnv{agents: def.Agents, maxChildren: maxChildren, children: env.children, open: env.childOpen, sources: specs.taintSources, signals: def.Signals, key: ag.CorrelationKey, keyHolder: env.keyHolder, runVersion: int64(ag.RunVersion)})
 	}
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,

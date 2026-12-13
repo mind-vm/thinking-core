@@ -122,7 +122,12 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	// of the phase is written: effect_queued and agent_started come before the
 	// steps, and an event is stamped with the row's run (addEvent).
 	if rid := specRun(s); rid != "" && rid != s.Agent.RunID {
-		if _, err := tx.Exec(ctx, `UPDATE agents SET run_id = $2 WHERE id = $1`, s.Agent.ID, rid); err != nil {
+		// run_version is pinned here, when a run starts, and by startTx for the
+		// first one; no other commit writes it. It takes the number the script
+		// of this phase saw (the phase rebuilt its loop with it), not
+		// definition_version as read now: a migration that moved the instance
+		// in between must not pin a number the script never read.
+		if _, err := tx.Exec(ctx, `UPDATE agents SET run_id = $2, run_version = $3 WHERE id = $1`, s.Agent.ID, rid, s.Agent.RunVersion); err != nil {
 			return fmt.Errorf("workflow: set run: %w", err)
 		}
 	}

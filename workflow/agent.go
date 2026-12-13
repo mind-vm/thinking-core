@@ -137,12 +137,16 @@ type Agent struct {
 	TenantID          string
 	DefinitionID      string
 	DefinitionVersion int
-	Status            Status
-	Epoch             int64
-	Version           int64
-	RunID             string
-	WaitingReason     string
-	WakeAt            *time.Time
+	// RunVersion is the definition version the current run started with, the
+	// number version() returns. DefinitionVersion may move on under a running
+	// instance; this does not.
+	RunVersion    int
+	Status        Status
+	Epoch         int64
+	Version       int64
+	RunID         string
+	WaitingReason string
+	WakeAt        *time.Time
 	// Suspension is what the run is stopped at while the agent waits or sleeps.
 	Suspension    *sandbox.Suspension
 	PendingResume json.RawMessage

@@ -283,8 +283,8 @@ func (r *rig) insertChild(parent string, seq int64, index int, status Status, ou
 		r.t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, parent_id, parent_seq, parent_index, output)
-		 VALUES ($1, $2, 'clerk', 1, $3, $4, $5, $6, $7)`,
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, run_version, status, parent_id, parent_seq, parent_index, output)
+		 VALUES ($1, $2, 'clerk', 1, 1, $3, $4, $5, $6, $7)`,
 		id, r.tenant.ID, status, parent, seq, index, nullIfEmpty(output)); err != nil {
 		r.t.Fatal(err)
 	}
@@ -953,8 +953,8 @@ func TestChildren_BulkKillsDoNotDeadlockAcrossFamilies(t *testing.T) {
 			parent, seq, idx = row.parent, int64(1), 0
 		}
 		if _, err := r.pool.Exec(ctx,
-			`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, parent_id, parent_seq, parent_index)
-			 VALUES ($1, $2, $3, 1, 'running', $4, $5, $6)`, row.id, r.tenant.ID, row.def, parent, seq, idx); err != nil {
+			`INSERT INTO agents (id, tenant_id, definition_id, definition_version, run_version, status, parent_id, parent_seq, parent_index)
+			 VALUES ($1, $2, $3, 1, 1, 'running', $4, $5, $6)`, row.id, r.tenant.ID, row.def, parent, seq, idx); err != nil {
 			t.Fatal(err)
 		}
 	}

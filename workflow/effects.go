@@ -97,7 +97,7 @@ var reservedNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range []string{"sleep", "input", "answer", "state", "log", "print", "console", "text", "assert", "parseUrl", "done", "exit",
 		// What a workflow script reads as its own globals (wfpack.go).
-		"wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "ms"} {
+		"wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "ms", "version"} {
 		m[n] = true
 	}
 	for _, c := range agentloop.DefaultCapabilities(nil, "") {

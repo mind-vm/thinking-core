@@ -25,7 +25,7 @@ const asyncPrefix = "(async function(){\n"
 var builtins = map[string]bool{
 	"agent": true, "approve": true, "stage": true, "when": true,
 	"all": true, "race": true, "continueAsNew": true, "ms": true, "signal": true,
-	"correlate": true,
+	"correlate": true, "version": true,
 }
 
 // reserved names belong to agent scripts or to machinery a workflow must not
@@ -403,6 +403,13 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 		// the diagram needs. Only the shape is fixed.
 		if len(x.ArgumentList) != 1 {
 			c.reject(at, "correlate() takes exactly one argument, the key an outside system will address this instance by: correlate(invoice.id).")
+			return true
+		}
+	case "version":
+		// Like correlate(), not a step of the diagram: a read of the number
+		// this run started with, fit for any condition, helper included.
+		if len(x.ArgumentList) != 0 {
+			c.reject(at, "version() takes no arguments: it is the definition version this run started with, as in when(\"new from v3\", version() >= 3).")
 			return true
 		}
 	case "continueAsNew":

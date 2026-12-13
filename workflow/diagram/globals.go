@@ -11,7 +11,7 @@ var nonPackGlobals = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range []string{
 		// The workflow vocabulary and its input.
-		"input", "wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "sleep", "ms", "signal", "correlate",
+		"input", "wf", "workflow", "agent", "approve", "stage", "when", "all", "race", "continueAsNew", "sleep", "ms", "signal", "correlate", "version",
 		// The sandbox's own, not behind the gate.
 		"state", "log", "print", "console", "text", "assert", "answer", "parseUrl", "done", "exit",
 		// goja's error type for Go errors, bound by the runtime. The drift test

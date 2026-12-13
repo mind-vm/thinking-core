@@ -460,7 +460,7 @@ func strong(kind string) bool {
 // the two helpers that exist for the diagram and the runtime.
 func countable(c *ast.CallExpression) bool {
 	n := calleeName(c)
-	return n != "when" && n != "ms" && n != "correlate"
+	return n != "when" && n != "ms" && n != "correlate" && n != "version"
 }
 
 func (b *builder) calleeText(c *ast.CallExpression) string {
