@@ -58,7 +58,10 @@ type Result struct {
 	// them; the calls, effects, approvals and gaps of a simulated child are in
 	// the lists below, tagged with its name.
 	Agents []AgentEntry `json:"agents,omitempty"`
-	Calls  []CallEntry  `json:"calls"`
+	// Signals are the scenario's signals and what became of each, in the
+	// order the scenario listed them. Absent when it sent none.
+	Signals []SignalEntry `json:"signals,omitempty"`
+	Calls   []CallEntry   `json:"calls"`
 	// Branches are the when() calls the workflow's last execution evaluated,
 	// one per place and outcome, in the order first seen: the only record of
 	// which way a branch went, since when() is not a gated call. Positions
@@ -77,8 +80,8 @@ type Result struct {
 	Expect     *ExpectResult              `json:"expect,omitempty"`
 }
 
-// WaitingForInfo says what a waiting run is blocked on: Kind is approval, ask
-// or sleep; Call is the function that asked.
+// WaitingForInfo says what a waiting run is blocked on: Kind is approval, ask,
+// sleep or signal; Call is the function that asked.
 type WaitingForInfo struct {
 	Kind     string   `json:"kind"`
 	Call     string   `json:"call,omitempty"`
@@ -88,6 +91,18 @@ type WaitingForInfo struct {
 	// Agent is the child the run waits in; empty when the workflow itself
 	// waits.
 	Agent string `json:"agent,omitempty"`
+}
+
+// SignalEntry is one signal of the scenario. Times are milliseconds after the
+// run's start. A signal no signal() took is Consumed false and has no call.
+type SignalEntry struct {
+	Name         string `json:"name"`
+	AtMs         int64  `json:"at_ms"`
+	Consumed     bool   `json:"consumed"`
+	ConsumedAtMs *int64 `json:"consumed_at_ms,omitempty"`
+	// Seq and Index identify the call that took it, as a CallEntry's do.
+	Seq   *int `json:"seq,omitempty"`
+	Index *int `json:"index,omitempty"`
 }
 
 // Agent statuses and sources of an AgentEntry.

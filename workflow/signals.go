@@ -180,6 +180,20 @@ func deliveredSize(stored json.RawMessage) int {
 	return len(b)
 }
 
+// checkDeliveredSize is the door's refusal of a stored payload that the gate
+// would refuse once it is delivered. The simulator asks it too, so a scenario
+// cannot send what the engine would turn away.
+func checkDeliveredSize(def Definition, stored json.RawMessage) error {
+	limit := defaultMaxResultBytes
+	if n := def.Limits.MaxResultBytes; n > 0 && n < limit {
+		limit = n
+	}
+	if n := deliveredSize(stored); n > limit {
+		return invalidf("the payload is %d bytes once delivered, over the %d bytes one call of %s@%d may return; send less", n, limit, def.ID, def.Version)
+	}
+	return nil
+}
+
 func payloadKind(b []byte) string {
 	switch b[0] {
 	case '[':
@@ -319,12 +333,8 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 			return ErrSignalBufferFull
 		}
 		stored := e.redactJSON(payload)
-		limit := defaultMaxResultBytes
-		if n := def.Limits.MaxResultBytes; n > 0 && n < limit {
-			limit = n
-		}
-		if n := deliveredSize(stored); n > limit {
-			return invalidf("the payload is %d bytes once delivered, over the %d bytes one call of %s@%d may return; send less", n, limit, def.ID, def.Version)
+		if err := checkDeliveredSize(def, stored); err != nil {
+			return err
 		}
 		var idem *string
 		if spec.IdempotencyKey != "" {

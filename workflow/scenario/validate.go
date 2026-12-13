@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // modelProbeMsg is why `model: real` is refused: a scenario that quietly ran
@@ -127,11 +129,78 @@ func (s *Scenario) Validate() error {
 		}
 	}
 
+	validateSignals(s, wf, add)
+
 	if s.Expect != nil {
 		validateExpect(s.Expect, add)
 	}
 	return errors.Join(errs...)
 }
+
+var signalNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// maxSignalPayload is the engine's cap on one signal's payload; a scenario
+// that sends more would pass here and be refused at the door for real.
+const maxSignalPayload = 64 << 10
+
+// maxSignalAt is as far out as a signal() timeout may reach (365 days): an
+// arrival beyond any timeout the workflow could set only reads as a typo.
+const maxSignalAt = 365 * 24 * time.Hour
+
+func validateSignals(s *Scenario, wf bool, add func(string, string, ...any)) {
+	if len(s.Signals) > 0 && !wf {
+		add("signals", "signals go to a workflow; this scenario runs an agent")
+	}
+	for i, sg := range s.Signals {
+		p := "signals[" + strconv.Itoa(i) + "]"
+		if !signalNameRe.MatchString(sg.Name) {
+			add(p+".name", "%q must be 1 to 64 letters, digits, '_', '.' or '-'", sg.Name)
+		}
+		if len(sg.Payload) > 0 {
+			var m map[string]any
+			if json.Unmarshal(sg.Payload, &m) != nil || m == nil {
+				add(p+".payload", "must be a JSON object, as a signal's payload is")
+			} else if n := canonicalSize(m); n > maxSignalPayload {
+				// Measured without HTML escaping, as the engine's door does:
+				// the file's own form writes < and > as six bytes each.
+				add(p+".payload", "is %d bytes, over the %d a signal may carry", n, maxSignalPayload)
+			}
+		}
+		if _, err := sg.Arrival(); err != nil {
+			add(p+".at", "%v", err)
+		}
+	}
+}
+
+func canonicalSize(v any) int {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(v) != nil {
+		return 0
+	}
+	return b.Len() - 1
+}
+
+// Arrival is how long after the run's start the signal arrives; absent is 0,
+// which is before the first signal() can wait.
+func (g SignalAnswer) Arrival() (time.Duration, error) {
+	if g.At == "" {
+		return 0, nil
+	}
+	m := signalAtRe.FindStringSubmatch(g.At)
+	if m == nil {
+		return 0, fmt.Errorf("%q is not a duration: write a number and a unit, as 300ms, 30s, 5m, 36h or 7d", g.At)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	unit := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}[m[2]]
+	if err != nil || n > int64(maxSignalAt/unit) {
+		return 0, fmt.Errorf("%q is more than 365 days after the run starts, further than any signal() timeout reaches", g.At)
+	}
+	return time.Duration(n) * unit, nil
+}
+
+var signalAtRe = regexp.MustCompile(`^(\d+)(ms|s|m|h|d)$`)
 
 func validateWorkflowParts(s *Scenario, add func(string, string, ...any)) {
 	if len(s.LLM) > 0 {
@@ -225,9 +294,9 @@ func validateExpect(e *Expect, add func(string, string, ...any)) {
 	}
 	if w := e.WaitingFor; w != nil {
 		switch w.Kind {
-		case "approval", "ask", "sleep":
+		case "approval", "ask", "sleep", "signal":
 		default:
-			add("expect.waiting_for.kind", "%q is not approval, ask or sleep", w.Kind)
+			add("expect.waiting_for.kind", "%q is not approval, ask, sleep or signal", w.Kind)
 		}
 		if e.Status != "" && e.Status != StatusWaiting {
 			add("expect.waiting_for", "contradicts status %s", e.Status)

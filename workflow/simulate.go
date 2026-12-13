@@ -17,6 +17,7 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 const (
@@ -78,6 +79,26 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 		if err := checkWorkflowDefinition(in.Definition); err != nil {
 			return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
 		}
+	}
+	if in.Definition.Kind == KindWorkflow {
+		// A draft has not been published, so it has no recorded names: read
+		// them from the code as publishing does, so a signal() the draft makes
+		// is checked against the same list.
+		if in.Definition.Signals == nil {
+			names, err := scriptcheck.Signals(in.Definition.Code)
+			if err != nil {
+				return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
+			}
+			in.Definition.Signals = names
+		}
+		for i, g := range in.Scenario.Signals {
+			if !slices.Contains(in.Definition.Signals, g.Name) {
+				return nil, fmt.Errorf("workflow: scenario: signals[%d].name: %q is not a signal this workflow waits for (it waits for: %s)", i, g.Name, strings.Join(in.Definition.Signals, ", "))
+			}
+		}
+	}
+	if _, err := newSimSignals(withSimDefaults(o), in.Scenario, in.Definition); err != nil {
+		return nil, fmt.Errorf("workflow: scenario: %w", err)
 	}
 	if _, err := parseTenantPolicy(in.Policy); err != nil {
 		return nil, err
@@ -293,6 +314,10 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
 			sessions: sessions, steps: steps, rec: rec,
 		}
+		if run.sigs, err = newSimSignals(o, sc, def); err != nil {
+			fail("%v", err)
+			return
+		}
 		l := buildLoop(o, ag, def, loopEnv{
 			client:   client,
 			sessions: sessions,
@@ -378,9 +403,16 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		answer, waiting = out.answer, out.waiting
 	}()
 
+	if run != nil && len(run.sigs) > 0 && res.Status != scenario.StatusError {
+		// Signals that arrive after the last signal() still reach the door.
+		if err := run.admit(clock.Now().Sub(sc.StartTime()), nil); err != nil {
+			fail("%v", err)
+		}
+	}
 	res.Answer = answer
 	res.WaitingFor = waiting
 	res.Approvals, res.Inputs = approvals, inputs
+	res.Signals = run.signalEntries()
 	isEffect := func(name string) bool { _, ok := o.Effects[name]; return ok }
 	res.Calls, res.Effects, res.Gaps = rec.report(isEffect)
 	modelCalls := model.Calls()

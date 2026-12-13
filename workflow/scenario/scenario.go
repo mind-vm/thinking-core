@@ -91,7 +91,11 @@ type Scenario struct {
 	// Agents answers the children a workflow starts with agent(), by the
 	// agent's name in the workflow's own list.
 	Agents map[string]AgentAnswer `json:"agents,omitempty"`
-	Expect *Expect                `json:"expect,omitempty"`
+	// Signals are the signals the outside world sends the workflow, in the
+	// order they were listed: that order is the tie-break between two that
+	// arrive at the same instant, as the engine's by-id order is.
+	Signals []SignalAnswer `json:"signals,omitempty"`
+	Expect  *Expect        `json:"expect,omitempty"`
 }
 
 // IsWorkflow says whether the scenario runs a workflow: it names one, or its
@@ -194,6 +198,18 @@ type FuncAnswer struct {
 type AgentAnswer struct {
 	Answer
 	LLM []LLMReply `json:"llm,omitempty"`
+}
+
+// SignalAnswer is one signal sent to the workflow. At is how long after the
+// run's start it arrives ("36h", "300ms"); absent says it was there before the
+// run began, as a signal sent right after the instance started is. A signal
+// is taken by the first signal() of its name that has not yet been given one,
+// oldest arrival first.
+type SignalAnswer struct {
+	Name string `json:"name"`
+	// Payload is a JSON object; absent is {}.
+	Payload json.RawMessage `json:"payload,omitempty"`
+	At      string          `json:"at,omitempty"`
 }
 
 // ApprovalAnswer is one answer to an approval request.
