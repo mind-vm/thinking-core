@@ -38,6 +38,15 @@ var wfRules = []struct {
 	badLine  int
 	wantText string
 }{
+	{"library names are the library's",
+		"const wf = 1; log(wf);",
+		"const x = 1;\n__wfBranch(\"a\", true);", 2, "keeps for itself"},
+	{"library names as a property",
+		"const o = { a: 1 }; log(o.a);",
+		"const o = {};\no.__wfBranchBegin();", 2, "keeps for itself"},
+	{"library names as a string",
+		"log(\"wf\");",
+		"const o = {};\nlog(o[\"__wfBranch\"]);", 2, "belong to the workflow library"},
 	{"literal first argument",
 		"agent(\"klassifizieren\", {}); approve(`finance`, {}); stage(\"a\"); if (when(\"x\", 1)) {}",
 		"const n = \"klassifizieren\";\nagent(n, {});", 2, "string written out"},

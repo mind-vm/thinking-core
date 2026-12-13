@@ -194,6 +194,13 @@ func (c *wfChecker) node(n any) bool {
 	case *ast.Identifier:
 		c.ident(x)
 		return true
+	case *ast.StringLiteral:
+		// A name written as a string reaches the same functions through
+		// globalThis[...] or a computed key.
+		if strings.Contains(x.Value.String(), libraryPrefix) {
+			c.reject(x.Idx, "a string that contains %s is not available in a workflow: names starting with it belong to the workflow library.", libraryPrefix)
+		}
+		return true
 	case *ast.AwaitExpression:
 		c.reject(x.Await, "await is not available: every call in a workflow waits by itself. Write `const k = agent(\"name\", input);` without await.")
 		return true
@@ -222,7 +229,12 @@ func (c *wfChecker) node(n any) bool {
 		})
 		return true
 	case *ast.DotExpression:
-		// .agent is a property, not the builtin.
+		// .agent is a property, not the builtin; a property of the library's
+		// own names is the same function reached another way.
+		if strings.HasPrefix(string(x.Identifier.Name), libraryPrefix) {
+			c.reject(x.Identifier.Idx, "%s is a name the workflow library keeps for itself: names starting with %s are not available in a workflow.", x.Identifier.Name, libraryPrefix)
+			return true
+		}
 		c.walk(reflect.ValueOf(x.Left))
 		return true
 	case *ast.PropertyKeyed:
@@ -321,8 +333,18 @@ func (c *wfChecker) branch(test ast.Expression, kind string) {
 	}
 }
 
+// libraryPrefix marks the names the workflow library keeps for itself
+// (__wfBegin, __wfBranch, ...). The branch log that coverage is read from is
+// written by them, so a script that could call one could forge what its run
+// covered.
+const libraryPrefix = "__wf"
+
 func (c *wfChecker) ident(id *ast.Identifier) {
 	name := string(id.Name)
+	if strings.HasPrefix(name, libraryPrefix) {
+		c.reject(id.Idx, "%s is a name the workflow library keeps for itself: names starting with %s are not available in a workflow. Use another name.", name, libraryPrefix)
+		return
+	}
 	if builtins[name] {
 		c.reject(id.Idx, "%s is a workflow builtin and can only be called by name, as `%s(...)`. Do not assign it, pass it as a value, or declare something with the same name; the diagram is read from these calls.", name, name)
 		return
