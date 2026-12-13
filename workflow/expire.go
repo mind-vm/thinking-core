@@ -133,6 +133,10 @@ func (w *sweepWorker) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
 	if m > 0 {
 		w.e.log.Warn("workflow: sweep re-queued effects that had no job", "effects", m)
 	}
+	if err != nil {
+		return err
+	}
+	_, err = w.e.purgeTriggerRuns(ctx)
 	return err
 }
 

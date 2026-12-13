@@ -59,16 +59,17 @@ func loadDefinition(ctx context.Context, q pgstore.Querier, tenantID, id string,
 		d                       Definition
 		limits, pricng, pinning string
 		schema                  *string
+		triggers                string
 	)
 	err := q.QueryRow(ctx,
 		`SELECT id, version, kind, description, code, code_hash, agents::text, model, system_prompt, packs, allow_irreversible,
 		        limits::text, pricing::text, created_at,
-		        watch_count, watch_completed, watch_ended_at, retired_at, output_schema::text, signals
+		        watch_count, watch_completed, watch_ended_at, retired_at, output_schema::text, signals, triggers::text
 		 FROM definitions WHERE tenant_id = $1 AND id = $2 AND ($3 = 0 OR version = $3)
 		 ORDER BY version DESC LIMIT 1`, tenantID, id, version).
 		Scan(&d.ID, &d.Version, &d.Kind, &d.Description, &d.Code, &d.CodeHash, &pinning, &d.Model, &d.SystemPrompt, &d.Packs,
 			&d.AllowIrreversible, &limits, &pricng, &d.CreatedAt,
-			&d.WatchCount, &d.WatchCompleted, &d.WatchEndedAt, &d.RetiredAt, &schema, &d.Signals)
+			&d.WatchCount, &d.WatchCompleted, &d.WatchEndedAt, &d.RetiredAt, &schema, &d.Signals, &triggers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Definition{}, fmt.Errorf("%w: definition %q", ErrNotFound, id)
 	}
@@ -80,6 +81,9 @@ func loadDefinition(ctx context.Context, q pgstore.Querier, tenantID, id string,
 	}
 	if err := json.Unmarshal([]byte(pinning), &d.Agents); err != nil {
 		return Definition{}, fmt.Errorf("workflow: definition %s has unreadable agents: %w", id, err)
+	}
+	if err := json.Unmarshal([]byte(triggers), &d.Triggers); err != nil {
+		return Definition{}, fmt.Errorf("workflow: definition %s has unreadable triggers: %w", id, err)
 	}
 	d.Pricing = json.RawMessage(pricng)
 	if d.Signals == nil {

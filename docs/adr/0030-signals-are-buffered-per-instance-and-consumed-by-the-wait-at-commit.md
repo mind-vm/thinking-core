@@ -103,7 +103,10 @@ checked for a missed slot.
   `refused`; there is no fallback to another version. A new publish re-arms.
 - **Schedule parsing** is `robfig/cron/v3` (five fields and descriptors) with an
   explicit IANA time zone, default UTC; `CRON_TZ=` in the expression is refused
-  and a definition has at most 10 cron triggers.
+  and a definition has at most 10 cron triggers. A schedule with a fixed hour
+  is read on the wall-clock calendar (Vixie cron: once a day through both
+  changeovers, a nonexistent spring time runs shifted forward); one over every
+  hour and `@every` count instants.
 - **Overlap and missed slots are per trigger.** Overlap: `skip` (default,
   recorded as `skipped_overlap`) or `allow`. Missed: `once` (default; one run
   for the most recent missed slot, with the count recorded) or `skip`. The input

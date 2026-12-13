@@ -68,6 +68,10 @@ commands:
           [--coverage FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
+  triggers list --tenant ID --definition X
+                                   a workflow's cron triggers: next slot and the last runs
+  triggers next --tenant ID --definition X [-n 5] | --file FILE [-n 5]
+                                   the next times each cron trigger fires (offline with --file)
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -101,6 +105,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runCheck(args[1:], stdout, stderr)
 	case "diagram":
 		err = runDiagram(ctx, args[1:], stdout, stderr, opts)
+	case "triggers":
+		err = runTriggers(ctx, args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "simulate":
@@ -216,14 +222,15 @@ type definitionFile struct {
 	Code     string `json:"code"`
 	CodeFile string `json:"code_file"`
 	// Agents are `name` or `name@version`.
-	Agents            []string        `json:"agents"`
-	Model             string          `json:"model"`
-	SystemPrompt      string          `json:"system_prompt"`
-	Packs             []string        `json:"packs"`
-	AllowIrreversible []string        `json:"allow_irreversible"`
-	Limits            workflow.Limits `json:"limits"`
-	Pricing           json.RawMessage `json:"pricing"`
-	OutputSchema      json.RawMessage `json:"output_schema"`
+	Agents            []string          `json:"agents"`
+	Model             string            `json:"model"`
+	SystemPrompt      string            `json:"system_prompt"`
+	Packs             []string          `json:"packs"`
+	AllowIrreversible []string          `json:"allow_irreversible"`
+	Limits            workflow.Limits   `json:"limits"`
+	Pricing           json.RawMessage   `json:"pricing"`
+	OutputSchema      json.RawMessage   `json:"output_schema"`
+	Triggers          workflow.Triggers `json:"triggers"`
 	// WatchCount is how many instances of the new version are watched; zero
 	// takes the default.
 	WatchCount int `json:"watch_count"`
@@ -307,7 +314,7 @@ func parseDefinitionFile(raw []byte, path, dir string) (workflow.Definition, err
 	}
 	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Agents: agents,
 		Model: df.Model, SystemPrompt: df.SystemPrompt, Packs: df.Packs, AllowIrreversible: df.AllowIrreversible,
-		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount, OutputSchema: df.OutputSchema}, nil
+		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount, OutputSchema: df.OutputSchema, Triggers: df.Triggers}, nil
 }
 
 // runCheck checks a workflow definition without a database, so a script can
