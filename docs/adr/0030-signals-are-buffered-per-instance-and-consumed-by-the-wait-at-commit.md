@@ -129,6 +129,13 @@ checked for a missed slot.
   `inbound_messages` is keyed by `(tenant_id, message_id)` and keeps the body
   hash and the response for seven days. The same id and hash returns the stored
   response (`duplicate: true`); the same id with another hash is a 409.
+- **Only an answer that took effect is remembered.** A refused call (a 403, a
+  404 because the instance does not exist yet, a 409) is not stored, so the
+  sender's retry with the same `Webhook-Id` can succeed later. The price: a
+  captured signed request that was refused can be replayed inside the
+  five-minute window and take effect then. Storing refusals would close that
+  and also make a sender unable to retry past a transient refusal; we chose the
+  retry.
 - **Identical 401s.** An unknown tenant, a bad signature and a stale timestamp
   return the same status and body, so the endpoint does not say which of them
   was wrong. A verified but disallowed call is 403; an oversized one is 413.

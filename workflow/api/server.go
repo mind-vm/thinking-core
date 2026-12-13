@@ -36,6 +36,9 @@ type Config struct {
 	// Heartbeat is the idle interval of a stream. Default 15s, under the 30 to
 	// 60s at which common proxies drop a silent connection.
 	Heartbeat time.Duration
+	// InboundReadTimeout bounds how long /hooks/{tenant} waits for a signed
+	// call's body. Default 10s; a test shortens it.
+	InboundReadTimeout time.Duration
 }
 
 // Server is the HTTP handler.
@@ -45,16 +48,20 @@ type Server struct {
 	hub       *Hub
 	log       *slog.Logger
 	heartbeat time.Duration
+	hookRead  time.Duration
 }
 
 // New returns the handler for the API.
 func New(cfg Config) http.Handler {
-	s := &Server{eng: cfg.Engine, pool: cfg.Pool, hub: cfg.Hub, log: cfg.Logger, heartbeat: cfg.Heartbeat}
+	s := &Server{eng: cfg.Engine, pool: cfg.Pool, hub: cfg.Hub, log: cfg.Logger, heartbeat: cfg.Heartbeat, hookRead: cfg.InboundReadTimeout}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
 	if s.heartbeat <= 0 {
 		s.heartbeat = 15 * time.Second
+	}
+	if s.hookRead <= 0 {
+		s.hookRead = 10 * time.Second
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

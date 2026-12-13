@@ -406,7 +406,11 @@ Answers: `202` with the instance (the first time) or `200` with the stored
 answer and `"duplicate": true` (a retry of the same id and body; ids are kept 7
 days); `409` for the same id with another body; `403` when the signature is good
 but the definition does not allow it; `413` over the limit; `400` for a malformed
-envelope. Everything that fails to prove itself (unknown or malformed tenant,
+envelope. Only a call that took effect is remembered, so a refused one (a `403`, or a
+`404` for an instance that does not exist yet) can be retried under the same id
+and succeed later; the price is that a captured, signed, refused request can
+also be replayed within its five-minute window and take effect then. Everything
+that fails to prove itself (unknown or malformed tenant,
 wrong signature, stale time, missing headers) is the same `401` with the same
 body. An instance started this way keeps what the sender wrote as foreign input,
 and its first message is the constant `(started by webhook)`; a signal's payload

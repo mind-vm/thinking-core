@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -32,17 +33,37 @@ func (s *Server) hooksOrAuth(authed http.Handler) http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
 			return
 		}
-		s.inbound(w, r, tenant)
+		s.inbound(w, r, strings.ToLower(tenant))
 	})
 }
 
 // inbound hands the call to the engine. It logs nothing of the request: the
 // body is the sender's data and the headers carry the signature.
 func (s *Server) inbound(w http.ResponseWriter, r *http.Request, tenant string) {
+	// The server has no ReadTimeout (streams share it), so this route sets its
+	// own deadline on the connection, first: even the answer below makes Go
+	// drain an unread body, and a sender that stalls would hold that.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.hookRead))
+	// Before the body is read: what the headers alone refuse costs nothing, and
+	// a sender that cannot sign never gets to hold a connection open with a
+	// body it drips. Closing after the answer is what stops the server from
+	// reading that body to be polite.
+	if !s.eng.InboundHeadersOK(tenant, r.Header) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(workflow.InboundUnauthorizedBody))
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, workflow.InboundMaxBody))
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
 		writeError(w, http.StatusRequestEntityTooLarge, "the body is too large")
+		return
+	}
+	var nerr net.Error
+	if errors.As(err, &nerr) && nerr.Timeout() {
+		writeError(w, http.StatusRequestTimeout, "the body was not received in time")
 		return
 	}
 	if err != nil {

@@ -9,13 +9,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mind-vm/thinking-core/workflow"
+	"github.com/mind-vm/thinking-core/workflow/api"
 )
 
 // hookEnv is an API with a clock the test can move, a workflow that accepts
@@ -395,5 +398,105 @@ func TestInbound_RotationWindow(t *testing.T) {
 	}
 	if code, b := h.hook(hookReq{id: "w7", body: body(7), secret: sec.Secret}); code != http.StatusAccepted {
 		t.Errorf("the current one = %d %s", code, b)
+	}
+}
+
+// The same tenant uuid in another case is the same tenant: one signed start is
+// one instance, whichever spelling a retry uses.
+func TestInbound_TenantCaseIsCanonical(t *testing.T) {
+	h := newHookEnv(t)
+	body := `{"action":"start","workflow":"lead","key":"K-1","input":{}}`
+	upper := strings.ToUpper(h.tenA.ID)
+	code, first := h.hook(hookReq{id: "c1", body: body, tenant: upper})
+	if code != http.StatusAccepted {
+		t.Fatalf("upper-case start = %d %s", code, first)
+	}
+	mixed := h.tenA.ID[:10] + strings.ToUpper(h.tenA.ID[10:20]) + h.tenA.ID[20:]
+	for _, ten := range []string{h.tenA.ID, upper, mixed} {
+		code, again := h.hook(hookReq{id: "c1", body: body, tenant: ten})
+		if code != http.StatusOK || !strings.Contains(again, `"duplicate":true`) || instanceOf(t, again) != instanceOf(t, first) {
+			t.Errorf("replay as %s = %d %s", ten, code, again)
+		}
+	}
+	if n := h.count(`SELECT count(*) FROM agents`); n != 1 {
+		t.Errorf("%d instances from one signed start, want 1", n)
+	}
+	inst := instanceOf(t, first)
+	h.waitStatus(h.tokenA, inst, "waiting")
+	code, b := h.hook(hookReq{id: "c2", body: `{"action":"signal","workflow":"lead","key":"K-1","signal":"paid"}`, tenant: upper})
+	if code != http.StatusAccepted {
+		t.Fatalf("upper-case signal = %d %s", code, b)
+	}
+	h.waitStatus(h.tokenA, inst, "completed")
+}
+
+// Eight copies of one keyed start, sent at once, are one instance and the same
+// answer, not one answer and seven "already has key".
+func TestInbound_ConcurrentIdenticalStarts(t *testing.T) {
+	h := newHookEnv(t)
+	body := `{"action":"start","workflow":"lead","key":"P-1","input":{"n":1}}`
+	type res struct {
+		code int
+		body string
+	}
+	out := make(chan res, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			c, b := h.hook(hookReq{id: "par", body: body})
+			out <- res{c, b}
+		}()
+	}
+	ids := map[string]bool{}
+	for i := 0; i < 8; i++ {
+		r := <-out
+		if r.code != http.StatusAccepted && r.code != http.StatusOK {
+			t.Errorf("parallel start = %d %s", r.code, r.body)
+			continue
+		}
+		if strings.Contains(r.body, "workflow:") {
+			t.Errorf("internal prefix leaked: %s", r.body)
+		}
+		ids[instanceOf(t, r.body)] = true
+	}
+	if len(ids) != 1 || h.count(`SELECT count(*) FROM agents`) != 1 {
+		t.Errorf("instances answered: %v, rows %d", ids, h.count(`SELECT count(*) FROM agents`))
+	}
+	// A different message for a key that is held is a conflict, in plain words.
+	code, b := h.hook(hookReq{id: "other", body: body})
+	if code != http.StatusConflict || strings.Contains(b, "workflow:") {
+		t.Errorf("second message for a held key = %d %s", code, b)
+	}
+}
+
+// What the headers refuse is refused before the body is read, and a signed
+// sender that stalls is cut off by the route's own deadline.
+func TestInbound_SlowBody(t *testing.T) {
+	h := newHookEnv(t)
+	srv := httptest.NewServer(api.New(api.Config{Engine: h.eng, Pool: h.pool, InboundReadTimeout: 300 * time.Millisecond}))
+	t.Cleanup(srv.Close)
+	send := func(sig string, id string) string {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "POST /hooks/%s HTTP/1.1\r\nHost: x\r\nWebhook-Id: %s\r\nWebhook-Signature: %s\r\nContent-Length: 1000\r\n\r\n{\"action\"", h.tenA.ID, id, sig)
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		start := time.Now()
+		b, _ := io.ReadAll(conn)
+		if time.Since(start) > 2*time.Second {
+			t.Errorf("the connection was held %s", time.Since(start))
+		}
+		return string(b)
+	}
+	// Unsigned: 401 at once, without waiting for the rest of the body.
+	if got := send("t=1,v1=00", "s1"); !strings.HasPrefix(got, "HTTP/1.1 401") {
+		t.Errorf("bad headers: %.60q", got)
+	}
+	// Well-formed headers, a body that never completes: cut off, not answered 2xx.
+	now := h.now().Unix()
+	got := send(fmt.Sprintf("t=%d,v1=%s", now, strings.Repeat("0", 64)), "s2")
+	if !strings.HasPrefix(got, "HTTP/1.1 408") {
+		t.Errorf("stalled body: %.60q", got)
 	}
 }

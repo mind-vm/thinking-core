@@ -191,6 +191,37 @@ func verifyInbound(secrets []string, id string, t int64, body []byte, sigs [][]b
 	return ok
 }
 
+// InboundUnauthorizedBody is the one body every failure to prove identity gets,
+// for the caller that answers before it has read the request body.
+const InboundUnauthorizedBody = `{"error":"unauthorized"}`
+
+// InboundHeadersOK is the part of the check that needs only the headers, so
+// that a caller can refuse before it reads a body a slow or hostile sender
+// would drip.
+func (e *Engine) InboundHeadersOK(tenantID string, h http.Header) bool {
+	_, _, _, _, ok := e.inboundHeaders(tenantID, h, e.now())
+	return ok
+}
+
+// inboundHeaders is everything about a call that is known without the body or
+// the database. The tenant comes back in its one canonical (lower-case) form:
+// the same uuid in another case would otherwise be another idempotency key and
+// another instance id, so one signed start could run several times.
+func (e *Engine) inboundHeaders(tenantID string, h http.Header, now time.Time) (tenant, id string, t int64, sigs [][]byte, ok bool) {
+	id = h.Get("Webhook-Id")
+	if !uuidRe.MatchString(tenantID) || !inboundIDRe.MatchString(id) {
+		return "", "", 0, nil, false
+	}
+	t, sigs, ok = parseInboundSignature(h.Get("Webhook-Signature"))
+	if !ok {
+		return "", "", 0, nil, false
+	}
+	if d := now.Sub(time.Unix(t, 0)); d < -inboundSkew || d > inboundSkew {
+		return "", "", 0, nil, false
+	}
+	return strings.ToLower(tenantID), id, t, sigs, true
+}
+
 type inboundEnvelope struct {
 	Action   string          `json:"action"`
 	Workflow string          `json:"workflow"`
@@ -224,16 +255,9 @@ func (e *Engine) Inbound(ctx context.Context, tenantID string, h http.Header, bo
 	if len(body) > InboundMaxBody {
 		return inboundError(http.StatusRequestEntityTooLarge, "the body is over the %d bytes a call may carry", InboundMaxBody)
 	}
-	id := h.Get("Webhook-Id")
-	if !uuidRe.MatchString(tenantID) || !inboundIDRe.MatchString(id) {
-		return unauthorized()
-	}
-	t, sigs, ok := parseInboundSignature(h.Get("Webhook-Signature"))
 	now := e.now()
+	tenantID, id, t, sigs, ok := e.inboundHeaders(tenantID, h, now)
 	if !ok {
-		return unauthorized()
-	}
-	if d := now.Sub(time.Unix(t, 0)); d < -inboundSkew || d > inboundSkew {
 		return unauthorized()
 	}
 	rows, err := e.pool.Query(ctx,
@@ -393,15 +417,22 @@ func (e *Engine) inboundSignal(ctx context.Context, tenantID, messageID string, 
 // inboundFailure maps what the engine refused onto what the sender can act on;
 // anything else is ours and is returned as the error.
 func inboundFailure(err error) (int, json.RawMessage, error) {
+	// The sentinels' own text ("workflow: not possible in the current state: ")
+	// is ours; the sender gets the sentence after it.
+	msg := err.Error()
+	for _, s := range []error{ErrState, ErrInvalid, ErrQuota, ErrNotFound} {
+		msg = strings.TrimPrefix(msg, s.Error()+": ")
+	}
+	msg = strings.TrimPrefix(msg, "workflow: ")
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return inboundError(http.StatusNotFound, "no such instance")
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrInvalidDefinition):
-		return inboundError(http.StatusBadRequest, "%v", err)
+		return inboundError(http.StatusBadRequest, "%s", msg)
 	case errors.Is(err, ErrQuota):
-		return inboundError(http.StatusTooManyRequests, "%v", err)
+		return inboundError(http.StatusTooManyRequests, "%s", msg)
 	case errors.Is(err, ErrState):
-		return inboundError(http.StatusConflict, "%v", err)
+		return inboundError(http.StatusConflict, "%s", msg)
 	}
 	return 0, nil, err
 }
