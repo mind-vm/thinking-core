@@ -1,0 +1,16 @@
+# A signal that arrives 36 hours in: the run waits for it on the virtual clock,
+# so the script sees 36 hours go by and the report says so.
+name: wf-signal-after-wait
+definition:
+  id: waiter
+  kind: workflow
+  code: |
+    const t0 = Date.now();
+    const p = signal("go");
+    return { n: p.n, waited: Date.now() - t0 };
+input: null
+signals:
+  - { name: go, payload: { n: 2 }, at: 36h }
+expect:
+  status: completed
+  output: { n: 2, waited: 129600000 }

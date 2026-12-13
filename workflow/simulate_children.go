@@ -42,6 +42,8 @@ type simRun struct {
 	runs   map[string]int
 	models map[string]*scenario.ScriptedLLM
 	called map[string]bool
+	// sigs are the scenario's signals and what became of each.
+	sigs []*simSignal
 }
 
 // simAgent is one agent() a workflow made, and what the report needs of it.
@@ -131,7 +133,16 @@ func (r *simRun) drive(ctx context.Context, d driveSpec) driveOut {
 			return out
 		case StatusWaiting, StatusSleeping:
 			if v.Suspension.Reason == sandbox.SuspendEvent {
-				next, stop := r.resolveWait(ctx, v.Suspension, d.stage)
+				var next *agentloop.Resume
+				var stop *driveOut
+				if mode, _ := waitMode(v.Suspension); mode == waitModeSignal {
+					next, stop = r.resolveSignal(v.Suspension)
+					if stop != nil && stop.waiting != nil && d.agent != "" {
+						stop.waiting.Agent = d.agent
+					}
+				} else {
+					next, stop = r.resolveWait(ctx, v.Suspension, d.stage)
+				}
 				if stop != nil {
 					stop.answer, stop.warnings = out.answer, out.warnings
 					return *stop
@@ -285,15 +296,29 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 	if err != nil {
 		return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the value of a wait cannot be built: %v", err)}
 	}
-	if r.o.Redactor != nil {
-		// As the engine's deliveredResume: the script sees what is stored.
-		if out := r.o.Redactor.ApplyBytes(append([]byte(nil), value...)); json.Valid(out) {
-			value = out
-		} else {
-			value = json.RawMessage(`"[redacted]"`)
-		}
+	return &agentloop.Resume{Call: s.Call, Kind: agentloop.ResumeDelivered, Value: r.redactDelivered(value)}, nil
+}
+
+// redactDelivered is what the script sees of a delivery, as the engine's
+// deliveredResume: what is stored, which is the redacted value.
+func (r *simRun) redactDelivered(value json.RawMessage) json.RawMessage {
+	if r.o.Redactor == nil {
+		return value
 	}
-	return &agentloop.Resume{Call: s.Call, Kind: agentloop.ResumeDelivered, Value: value}, nil
+	if out := r.o.Redactor.ApplyBytes(append([]byte(nil), value...)); json.Valid(out) {
+		return out
+	}
+	return json.RawMessage(`"[redacted]"`)
+}
+
+// waitMode reads the mode of a SuspendEvent's payload; an unreadable one is
+// left to resolveWait, which says so.
+func waitMode(s *sandbox.Suspension) (string, error) {
+	var p struct {
+		Mode string `json:"mode"`
+	}
+	err := json.Unmarshal(s.Payload, &p)
+	return p.Mode, err
 }
 
 // cancelled records a child the script gave up on before it ran. It is neither

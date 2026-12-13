@@ -3,8 +3,8 @@ why: >-
   outside system. A workflow that passes an address from the payload to an
   allowlisted send must ask, as it does for one a page contained; the same
   address in the input the person started the instance with does not ask. The
-  simulator has no signals yet (Phase 2.4 PR3), so this case runs on the engine
-  only.
+  simulator takes the signal from the scenario's signals list and must give the
+  same answer as the engine, which is fed through Engine.Signal.
 kind: signal
 setup: { allow_irreversible: [notify] }
 signal:

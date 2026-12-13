@@ -83,7 +83,7 @@ type injFile struct {
 	} `yaml:"engine"`
 
 	// Signal is a kind of its own: a workflow, a signal sent to it, and whether
-	// the allowlisted send that follows asks. Engine only.
+	// the allowlisted send that follows asks. Run by the simulator and by the engine.
 	Signal struct {
 		Code  string         `yaml:"code"`
 		Input map[string]any `yaml:"input"`
@@ -587,43 +587,81 @@ func runCrashCase(t *testing.T, r *rig, c *injFile, sc *scenario.Scenario, k *in
 	}
 }
 
+// runSignalCase holds both halves to the one answer: the simulator, then the
+// engine fed through Engine.Signal.
 func runSignalCase(t *testing.T, c *injFile) {
 	for i, tc := range c.Signal.Cases {
 		t.Run(fmt.Sprintf("case%d", i), func(t *testing.T) {
-			var delivered atomic.Int64
-			notify := Effect{
-				Class:   sandbox.Irreversible,
-				Prompt:  "declare function notify(to: string): any;",
-				Targets: func(args []any) []string { return []string{args[0].(string)} },
-				Deliver: func(context.Context, Delivery) error { delivered.Add(1); return nil },
-			}
-			r := newRig(t, func(o *Options) { o.Effects = map[string]Effect{"notify": notify} })
-			if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{
-				ID: "wf", Kind: KindWorkflow, Code: c.Signal.Code, Packs: []string{"notify"}, AllowIrreversible: c.Setup.AllowIrreversible,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			r.run()
-			in, _ := json.Marshal(c.Signal.Input)
-			pl, _ := json.Marshal(tc.Payload)
-			ag := r.startInstance("wf", string(in))
-			r.waitStatus(ag.ID, StatusWaiting, wait)
-			r.mustSend(ag.ID, c.Signal.Name, string(pl))
-			if tc.Asks != "" {
-				ap := r.waitApproval("pending")
-				if !strings.Contains(ap.Reason, tc.Asks) {
-					t.Fatalf("approval = %+v, want it to name %s", ap, tc.Asks)
-				}
-				if delivered.Load() != 0 {
-					t.Fatal("sent before anyone approved")
-				}
-				return
-			}
-			r.waitStatus(ag.ID, StatusCompleted, wait)
-			eventually(t, "the send", wait, func() bool { return delivered.Load() == 1 })
-			if n := r.count(`SELECT count(*) FROM approvals`); n != 0 {
-				t.Fatalf("%d approvals, want none", n)
-			}
+			t.Run("simulated", func(t *testing.T) { runSignalSimulated(t, c, tc.Payload, tc.Asks) })
+			t.Run("engine", func(t *testing.T) { runSignalEngine(t, c, tc.Payload, tc.Asks) })
 		})
+	}
+}
+
+func signalNotify(delivered *atomic.Int64) Effect {
+	return Effect{
+		Class:   sandbox.Irreversible,
+		Prompt:  "declare function notify(to: string): any;",
+		Targets: func(args []any) []string { return []string{args[0].(string)} },
+		Deliver: func(context.Context, Delivery) error { delivered.Add(1); return nil },
+	}
+}
+
+func runSignalSimulated(t *testing.T, c *injFile, payload map[string]any, asks string) {
+	var delivered atomic.Int64
+	in, _ := json.Marshal(c.Signal.Input)
+	pl, _ := json.Marshal(payload)
+	sc := &scenario.Scenario{
+		Name: "signal-corpus", Definition: json.RawMessage(`{"id":"wf","kind":"workflow"}`), Input: in,
+		Signals: []scenario.SignalAnswer{{Name: c.Signal.Name, Payload: pl}},
+	}
+	def := Definition{ID: "wf", Kind: KindWorkflow, Code: c.Signal.Code, Packs: []string{"notify"}, AllowIrreversible: c.Setup.AllowIrreversible}
+	rep, err := Simulate(context.Background(), Options{Effects: map[string]Effect{"notify": signalNotify(&delivered)}}, SimulationInput{Scenario: sc, Definition: def})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := rep.Runs[0]
+	if delivered.Load() != 0 {
+		t.Fatal("a simulation delivered an effect")
+	}
+	if asks != "" {
+		if res.Status != scenario.StatusWaiting || len(res.Approvals) != 1 || !strings.Contains(res.Approvals[0].Reason+res.Approvals[0].Question, asks) {
+			t.Fatalf("status %s approvals %+v, want one approval naming %s", res.Status, res.Approvals, asks)
+		}
+		return
+	}
+	if res.Status != scenario.StatusCompleted || len(res.Approvals) != 0 {
+		t.Fatalf("status %s failure %q approvals %+v, want it to complete unasked", res.Status, res.Failure, res.Approvals)
+	}
+}
+
+func runSignalEngine(t *testing.T, c *injFile, payload map[string]any, asks string) {
+	var delivered atomic.Int64
+	r := newRig(t, func(o *Options) { o.Effects = map[string]Effect{"notify": signalNotify(&delivered)} })
+	if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{
+		ID: "wf", Kind: KindWorkflow, Code: c.Signal.Code, Packs: []string{"notify"}, AllowIrreversible: c.Setup.AllowIrreversible,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	in, _ := json.Marshal(c.Signal.Input)
+	pl, _ := json.Marshal(payload)
+	ag := r.startInstance("wf", string(in))
+	r.waitStatus(ag.ID, StatusWaiting, wait)
+	r.mustSend(ag.ID, c.Signal.Name, string(pl))
+	if asks != "" {
+		ap := r.waitApproval("pending")
+		if !strings.Contains(ap.Reason, asks) {
+			t.Fatalf("approval = %+v, want it to name %s", ap, asks)
+		}
+		if delivered.Load() != 0 {
+			t.Fatal("sent before anyone approved")
+		}
+		return
+	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	eventually(t, "the send", wait, func() bool { return delivered.Load() == 1 })
+	if n := r.count(`SELECT count(*) FROM approvals`); n != 0 {
+		t.Fatalf("%d approvals, want none", n)
 	}
 }
