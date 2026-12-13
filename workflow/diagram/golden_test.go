@@ -54,8 +54,7 @@ func TestLeadExampleShape(t *testing.T) {
 		"versand/stage:versand",
 		"versand/effect:notify",
 		"zahlung/stage:zahlung",
-		"zahlung/wait:1",
-		"zahlung/code:zahlungsstatus",
+		"zahlung/wait:signal zahlungseingang",
 		"zahlung/branch:bezahlt",
 		"zahlung/end:1",
 		"zahlung/effect:notify",
@@ -78,7 +77,7 @@ func TestLeadExampleShape(t *testing.T) {
 	if d := node(t, g, "rechnung/fork:1").Data; d["mode"] != "all" || d["timeout"] != `ms("10m")` {
 		t.Errorf("fork data %v", d)
 	}
-	if d := node(t, g, "zahlung/wait:1").Data; d["duration"] != `input.mahnfrist ?? ms("30d")` {
+	if d := node(t, g, "zahlung/wait:signal zahlungseingang").Data; d["signal"] != "zahlungseingang" || d["timeout"] != `input.mahnfrist ?? ms("30d")` {
 		t.Errorf("wait data %v", d)
 	}
 	if d := node(t, g, "/agent:klassifizieren").Data; !strings.HasPrefix(d["description"].(string), "Liest einen Auftragstext") {

@@ -1,5 +1,6 @@
 # Ein Auftrag unter dem Limit braucht keine Freigabe: Rechnung, Mail, und
-# nach der Mahnfrist ist sie bezahlt, also keine Erinnerung.
+# die Zahlung geht nach zehn Tagen ein, also vor der Mahnfrist: keine
+# Erinnerung.
 name: unter_limit
 workflow: rechnungsfreigabe
 input:
@@ -7,8 +8,8 @@ input:
 agents:
   klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 4200, email: "buchhaltung@mueller.example" } }
   anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung R-0001." } }
-functions:
-  zahlungsstatus: { returns: { bezahlt: true } }
+signals:
+  - { name: zahlungseingang, at: 10d, payload: { rechnung: R-0001 } }
 expect:
   status: completed
   stages: [prüfung, rechnung, versand, zahlung]

@@ -25,18 +25,16 @@ flowchart TD
     n12>"notify"]
     %% zahlung/stage:zahlung
     n13[["zahlung"]]
-    %% zahlung/wait:1
-    n14(["Warten"])
-    %% zahlung/code:zahlungsstatus
-    n15["zahlungsstatus"]
+    %% zahlung/wait:signal zahlungseingang
+    n14(["wartet auf Signal „zahlungseingang“"])
     %% zahlung/branch:bezahlt
-    n16{"bezahlt"}
+    n15{"bezahlt"}
     %% zahlung/end:1
-    n17(("Ende"))
+    n16(("Ende"))
     %% zahlung/effect:notify
-    n18>"notify"]
+    n17>"notify"]
     %% zahlung/end:2
-    n19(("Ende"))
+    n18(("Ende"))
     n1 --> n2
     n2 --> n3
     n3 -->|"über Limit"| n4
@@ -52,7 +50,6 @@ flowchart TD
     n12 --> n13
     n13 --> n14
     n14 --> n15
-    n15 --> n16
-    n16 -->|"bezahlt"| n17
-    n16 -->|"sonst"| n18
-    n18 --> n19
+    n15 -->|"bezahlt"| n16
+    n15 -->|"sonst"| n17
+    n17 --> n18

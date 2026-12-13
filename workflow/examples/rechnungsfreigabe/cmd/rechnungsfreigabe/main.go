@@ -1,6 +1,5 @@
-// Command rechnungsfreigabe is the workflow command with the example's three
-// functions registered (createInvoice, zahlungsstatus, notify), backed by
-// nothing but a printout. The stock binary has no host functions on purpose,
+// Command rechnungsfreigabe is the workflow command with the example's two
+// functions registered (createInvoice, notify), backed by nothing but a printout. The stock binary has no host functions on purpose,
 // so a definition that names them cannot be simulated or run with it:
 //
 //	go run ./examples/rechnungsfreigabe/cmd/rechnungsfreigabe simulate \

@@ -2,7 +2,7 @@
   "meta": {
     "workflow": "rechnungsfreigabe",
     "version": 1,
-    "code_hash": "71f07448e26d9890a1c40cc8d62f000583b6ac6ffd413bd01a1ca0dc4008f734",
+    "code_hash": "7c374f7bc0ec9eab44c8ec6c9fa0a0e22c9174383fbe8603cab536c01be244f8",
     "diagram_version": 1
   },
   "diagram": {
@@ -20,9 +20,9 @@
           "description": "Liest einen Auftragstext und liefert Kunde, Rechnungsbetrag und Mailadresse.",
           "label": "klassifizieren",
           "src": {
-            "line": 11,
+            "line": 13,
             "col": 11,
-            "end_line": 11,
+            "end_line": 13,
             "end_col": 62
           },
           "stage": ""
@@ -42,9 +42,9 @@
         "data": {
           "label": "prüfung",
           "src": {
-            "line": 12,
+            "line": 14,
             "col": 1,
-            "end_line": 12,
+            "end_line": 14,
             "end_col": 18
           },
           "stage": "prüfung"
@@ -65,9 +65,9 @@
           "kind": "if",
           "label": "über Limit",
           "src": {
-            "line": 15,
+            "line": 17,
             "col": 1,
-            "end_line": 15,
+            "end_line": 17,
             "end_col": 42
           },
           "stage": "prüfung"
@@ -88,9 +88,9 @@
           "label": "Freigabe durch finance",
           "role": "finance",
           "src": {
-            "line": 16,
+            "line": 18,
             "col": 14,
-            "end_line": 16,
+            "end_line": 18,
             "end_col": 89
           },
           "stage": "prüfung",
@@ -113,9 +113,9 @@
           "label": "Ende",
           "result": "{ status: \"abgelehnt\" }",
           "src": {
-            "line": 19,
+            "line": 21,
             "col": 39,
-            "end_line": 19,
+            "end_line": 21,
             "end_col": 69
           },
           "stage": "prüfung"
@@ -135,9 +135,9 @@
         "data": {
           "label": "rechnung",
           "src": {
-            "line": 22,
+            "line": 24,
             "col": 1,
-            "end_line": 22,
+            "end_line": 24,
             "end_col": 18
           },
           "stage": "rechnung"
@@ -158,9 +158,9 @@
           "function": "createInvoice",
           "label": "createInvoice",
           "src": {
-            "line": 23,
+            "line": 25,
             "col": 18,
-            "end_line": 23,
+            "end_line": 25,
             "end_col": 34
           },
           "stage": "rechnung"
@@ -181,9 +181,9 @@
           "label": "Parallel (alle)",
           "mode": "all",
           "src": {
-            "line": 29,
+            "line": 37,
             "col": 20,
-            "end_line": 29,
+            "end_line": 37,
             "end_col": 120
           },
           "stage": "rechnung",
@@ -206,9 +206,9 @@
           "description": "Schreibt das Anschreiben zur Rechnung.",
           "label": "anschreiben",
           "src": {
-            "line": 29,
+            "line": 37,
             "col": 31,
-            "end_line": 29,
+            "end_line": 37,
             "end_col": 94
           },
           "stage": "rechnung"
@@ -229,9 +229,9 @@
           "label": "Zusammenführung",
           "mode": "all",
           "src": {
-            "line": 29,
+            "line": 37,
             "col": 20,
-            "end_line": 29,
+            "end_line": 37,
             "end_col": 120
           },
           "stage": "rechnung"
@@ -251,9 +251,9 @@
         "data": {
           "label": "versand",
           "src": {
-            "line": 35,
+            "line": 43,
             "col": 1,
-            "end_line": 35,
+            "end_line": 43,
             "end_col": 17
           },
           "stage": "versand"
@@ -274,9 +274,9 @@
           "function": "notify",
           "label": "notify",
           "src": {
-            "line": 36,
+            "line": 44,
             "col": 1,
-            "end_line": 36,
+            "end_line": 44,
             "end_col": 49
           },
           "stage": "versand"
@@ -296,9 +296,9 @@
         "data": {
           "label": "zahlung",
           "src": {
-            "line": 39,
+            "line": 49,
             "col": 1,
-            "end_line": 39,
+            "end_line": 49,
             "end_col": 17
           },
           "stage": "zahlung"
@@ -309,48 +309,26 @@
         }
       },
       {
-        "id": "zahlung/wait:1",
+        "id": "zahlung/wait:signal zahlungseingang",
         "type": "wait",
         "position": {
           "x": 0,
           "y": 0
         },
         "data": {
-          "duration": "input.mahnfrist ?? ms(\"30d\")",
-          "label": "Warten",
+          "label": "wartet auf Signal „zahlungseingang“",
+          "signal": "zahlungseingang",
           "src": {
-            "line": 40,
-            "col": 1,
-            "end_line": 40,
-            "end_col": 36
+            "line": 50,
+            "col": 17,
+            "end_line": 50,
+            "end_col": 85
           },
-          "stage": "zahlung"
+          "stage": "zahlung",
+          "timeout": "input.mahnfrist ?? ms(\"30d\")"
         },
         "layout": {
           "rank": 12,
-          "order": 0
-        }
-      },
-      {
-        "id": "zahlung/code:zahlungsstatus",
-        "type": "code",
-        "position": {
-          "x": 0,
-          "y": 0
-        },
-        "data": {
-          "function": "zahlungsstatus",
-          "label": "zahlungsstatus",
-          "src": {
-            "line": 41,
-            "col": 17,
-            "end_line": 41,
-            "end_col": 44
-          },
-          "stage": "zahlung"
-        },
-        "layout": {
-          "rank": 13,
           "order": 0
         }
       },
@@ -365,15 +343,15 @@
           "kind": "if",
           "label": "bezahlt",
           "src": {
-            "line": 42,
+            "line": 51,
             "col": 1,
-            "end_line": 42,
-            "end_col": 37
+            "end_line": 51,
+            "end_col": 29
           },
           "stage": "zahlung"
         },
         "layout": {
-          "rank": 14,
+          "rank": 13,
           "order": 0
         }
       },
@@ -388,15 +366,15 @@
           "label": "Ende",
           "result": "{ status: \"bezahlt\", rechnung: rechnung.id }",
           "src": {
-            "line": 43,
+            "line": 52,
             "col": 3,
-            "end_line": 43,
+            "end_line": 52,
             "end_col": 54
           },
           "stage": "zahlung"
         },
         "layout": {
-          "rank": 15,
+          "rank": 14,
           "order": 0
         }
       },
@@ -411,15 +389,15 @@
           "function": "notify",
           "label": "notify",
           "src": {
-            "line": 46,
+            "line": 55,
             "col": 1,
-            "end_line": 46,
+            "end_line": 55,
             "end_col": 105
           },
           "stage": "zahlung"
         },
         "layout": {
-          "rank": 15,
+          "rank": 14,
           "order": 0
         }
       },
@@ -434,15 +412,15 @@
           "label": "Ende",
           "result": "{ status: \"erinnert\", rechnung: rechnung.id }",
           "src": {
-            "line": 47,
+            "line": 56,
             "col": 1,
-            "end_line": 47,
+            "end_line": 56,
             "end_col": 53
           },
           "stage": "zahlung"
         },
         "layout": {
-          "rank": 16,
+          "rank": 15,
           "order": 0
         }
       }
@@ -542,22 +520,15 @@
         "targetHandle": "in"
       },
       {
-        "id": "zahlung/stage:zahlung#out-\u003ezahlung/wait:1",
+        "id": "zahlung/stage:zahlung#out-\u003ezahlung/wait:signal zahlungseingang",
         "source": "zahlung/stage:zahlung",
         "sourceHandle": "out",
-        "target": "zahlung/wait:1",
+        "target": "zahlung/wait:signal zahlungseingang",
         "targetHandle": "in"
       },
       {
-        "id": "zahlung/wait:1#out-\u003ezahlung/code:zahlungsstatus",
-        "source": "zahlung/wait:1",
-        "sourceHandle": "out",
-        "target": "zahlung/code:zahlungsstatus",
-        "targetHandle": "in"
-      },
-      {
-        "id": "zahlung/code:zahlungsstatus#out-\u003ezahlung/branch:bezahlt",
-        "source": "zahlung/code:zahlungsstatus",
+        "id": "zahlung/wait:signal zahlungseingang#out-\u003ezahlung/branch:bezahlt",
+        "source": "zahlung/wait:signal zahlungseingang",
         "sourceHandle": "out",
         "target": "zahlung/branch:bezahlt",
         "targetHandle": "in"

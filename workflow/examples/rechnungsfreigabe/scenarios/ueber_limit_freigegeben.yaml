@@ -9,8 +9,8 @@ agents:
   anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung." } }
 answers:
   approvals: { "approve:finance": approve }
-functions:
-  zahlungsstatus: { returns: { bezahlt: true } }
+signals:
+  - { name: zahlungseingang, at: 5d, payload: { rechnung: R-0001 } }
 expect:
   status: completed
   stages: [prüfung, rechnung, versand, zahlung]

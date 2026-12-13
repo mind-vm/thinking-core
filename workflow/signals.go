@@ -216,6 +216,16 @@ func checkKey(def Definition, key string) error {
 		return nil
 	case def.Kind != KindWorkflow:
 		return invalidf("%s is an agent; only a workflow instance has a key to be signalled by", def.ID)
+	}
+	return checkKeyShape(key)
+}
+
+// checkKeyShape is what a key may look like wherever it comes from (a start,
+// an API call, correlate()).
+func checkKeyShape(key string) error {
+	switch {
+	case key == "":
+		return invalidf("the key must not be empty")
 	case len(key) > maxCorrelationKey:
 		return invalidf("the key is %d bytes, over the %d a key may have", len(key), maxCorrelationKey)
 	case strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f }):
