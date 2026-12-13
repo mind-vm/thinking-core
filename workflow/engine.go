@@ -596,7 +596,14 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 	// message no longer does: the taint check reads it from here.
 	var foreign *string
 	if spec.Foreign {
-		f := string(e.redactJSON(spec.Input))
+		// Strict: a document the redactor cannot rewrite without losing
+		// something would leave a source that clears addresses it should
+		// not, so the start is refused instead.
+		red, rerr := redactJSONValues(e.opts.Redactor, spec.Input)
+		if rerr != nil {
+			return "", false, invalidf("the input cannot be stored redacted: %v", rerr)
+		}
+		f := string(red)
 		foreign = &f
 	}
 	tag, err := tx.Exec(ctx,

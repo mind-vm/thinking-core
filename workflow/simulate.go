@@ -333,7 +333,12 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			}
 			req.Message = msg
 			req.InitialState = json.RawMessage(state.(string))
-			rec.foreign = []string{string(redactJSONWith(o.Redactor, sc.Input))}
+			red, rerr := redactJSONValues(o.Redactor, sc.Input)
+			if rerr != nil {
+				fail("the input cannot be stored redacted: %v", rerr)
+				return
+			}
+			rec.foreign = []string{string(red)}
 			if def.Kind == KindWorkflow {
 				req.Script = wrapWorkflow(def.Code)
 				rec.authorCode = def.Code

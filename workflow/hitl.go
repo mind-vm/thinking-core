@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,65 @@ func (e *Engine) redactJSON(raw json.RawMessage) json.RawMessage {
 // must store what the engine would, or the taint check would read different
 // text in the two.
 func redactJSONWith(r *redact.Redactor, raw json.RawMessage) json.RawMessage {
+	if out, err := redactJSONValues(r, raw); err == nil {
+		return out
+	}
+	return redactJSONWhole(r, raw)
+}
+
+// redactJSONValues redacts each string, key and number of a document on its
+// own and writes it back, so a secret that is not inside a string (a number)
+// cannot break the document and cost the reader the rest of it. A number the
+// redactor changes becomes the redacted string.
+func redactJSONValues(r *redact.Redactor, raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	// Two keys the redactor makes equal would drop one entry silently, which
+	// loses a source; the caller gets an error instead.
+	merged := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch x := v.(type) {
+		case string:
+			return r.Apply(x)
+		case json.Number:
+			if s := r.Apply(x.String()); s != x.String() {
+				return s
+			}
+			return x
+		case []any:
+			for i := range x {
+				x[i] = walk(x[i])
+			}
+			return x
+		case map[string]any:
+			out := make(map[string]any, len(x))
+			for k, e := range x {
+				rk := r.Apply(k)
+				if _, dup := out[rk]; dup {
+					merged = true
+				}
+				out[rk] = walk(e)
+			}
+			return out
+		}
+		return v
+	}
+	out, err := json.Marshal(walk(v))
+	if err != nil {
+		return nil, err
+	}
+	if merged {
+		return nil, errors.New("redaction merged object keys")
+	}
+	return out, nil
+}
+
+func redactJSONWhole(r *redact.Redactor, raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return json.RawMessage(`null`)
 	}

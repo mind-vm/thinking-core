@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
@@ -69,7 +70,7 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 	if phase != nil {
 		written = phase.Written
 	}
-	return agentPolicy(e.tenantRules(ag), ag, def, specs, e.store, written)
+	return agentPolicy(e.tenantRules(ag), ag, def, specs, e.store, written, e.opts.Redactor)
 }
 
 // taintHistory is the stored text the taint check reads; pgstore.Store is the
@@ -105,7 +106,7 @@ func (e *Engine) tenantRules(ag Agent) func(context.Context) (tenantPolicy, erro
 // agentPolicy is policyFor over parts: rules says what the tenant allows,
 // history and written say what the agent has read and what a person wrote.
 // written is nil when nothing is buffered.
-func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, def Definition, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Policy {
+func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, def Definition, specs *specIndex, h taintHistory, written func() []agentloop.RunStep, red *redact.Redactor) sandbox.Policy {
 	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
 		switch c.Class {
 		case sandbox.Read, sandbox.Compute, sandbox.Write:
@@ -123,7 +124,7 @@ func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, de
 				if len(c.Targets) == 0 {
 					return sandbox.Allow()
 				}
-				return taintVerdict(ctx, ag, def, c, specs, h, written)
+				return taintVerdict(ctx, ag, def, c, specs, h, written, red)
 			}
 			return sandbox.Approve(c.Name + " cannot be undone, so a person has to approve it first.")
 		}
@@ -165,7 +166,7 @@ const taintSourceLimit = 200
 // The scope is the agent's whole history, not the current script, because
 // state carries injected text into later runs. A query error asks: an
 // unreadable history is no evidence of a clean one.
-func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Decision {
+func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, h taintHistory, written func() []agentloop.RunStep, red *redact.Redactor) sandbox.Decision {
 	if specs == nil {
 		return sandbox.Allow()
 	}
@@ -248,15 +249,35 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		}
 	}
 	trusted = append(trusted, def.SystemPrompt)
+	// A stored source is redacted and the script's value is not, so a target
+	// is matched as the script holds it and as the redactor would have stored
+	// it: otherwise a secret inside an address hides that address.
+	targets := withRedacted(c.Targets, red)
 	for _, f := range foreign {
-		if target, ok := tainted(c.Targets, collectStrings(json.RawMessage(f)), trusted); ok {
+		if !json.Valid([]byte(f)) {
+			// A source that cannot be read cannot clear any target.
+			return fail
+		}
+		if target, ok := tainted(targets, collectStrings(json.RawMessage(f)), trusted); ok {
 			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in the input a webhook started this with, which a third party wrote, so a person has to approve it first.", c.Name, target))
 		}
 	}
 	for _, r := range results {
-		if target, ok := tainted(c.Targets, collectStrings(r.Result), trusted); ok {
+		if target, ok := tainted(targets, collectStrings(r.Result), trusted); ok {
 			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in content read by %s, which a third party wrote, so a person has to approve it first.", c.Name, target, r.Name))
 		}
 	}
 	return sandbox.Allow()
+}
+
+// withRedacted is targets plus what the redactor makes of each, when it
+// changes anything.
+func withRedacted(targets []string, red *redact.Redactor) []string {
+	out := append([]string(nil), targets...)
+	for _, t := range targets {
+		if r := red.Apply(t); r != t {
+			out = append(out, r)
+		}
+	}
+	return out
 }

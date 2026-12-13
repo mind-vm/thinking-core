@@ -42,7 +42,7 @@ func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
 		return sandbox.Call{Name: "sendMail", Class: sandbox.Irreversible, Targets: []string{to}}
 	}
 	decide := func(h taintHistory, written func() []agentloop.RunStep, to string) sandbox.Verdict {
-		return agentPolicy(noRules, Agent{ID: "a"}, def, specs, h, written).Decide(ctx, send(to)).Verdict
+		return agentPolicy(noRules, Agent{ID: "a"}, def, specs, h, written, nil).Decide(ctx, send(to)).Verdict
 	}
 
 	if v := decide(memHistory{}, nil, "attacker@evil.test"); v != sandbox.VerdictAllow {

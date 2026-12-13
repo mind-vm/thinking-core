@@ -37,7 +37,8 @@ func TestCollectStrings(t *testing.T) {
 	for _, s := range got {
 		set[s] = true
 	}
-	if len(got) != 3 || !set["one"] || !set["two"] || !set["three"] {
+	// Keys count: a script can read Object.keys as easily as a value.
+	if len(got) != 8 || !set["one"] || !set["two"] || !set["three"] || !set["a"] || !set["b"] || !set["c"] || !set["n"] || !set["z"] {
 		t.Fatalf("collectStrings = %q", got)
 	}
 	if got := collectStrings([]byte(`"just text"`)); len(got) != 1 || got[0] != "just text" {

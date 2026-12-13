@@ -49,6 +49,8 @@ func (s *Scenario) Validate() error {
 		add("input", "is required")
 	case wf && !json.Valid(s.Input):
 		add("input", "is not valid JSON")
+	case !wf && s.Origin == OriginWebhook && json.Valid(s.Input):
+		// A webhook body is whatever the sender posted.
 	case !wf && s.InputText() == "":
 		add("input", "an agent's input is a non-empty string")
 	}

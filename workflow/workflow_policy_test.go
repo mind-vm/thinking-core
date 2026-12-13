@@ -31,7 +31,7 @@ func TestWorkflowClassTable(t *testing.T) {
 		return tenantPolicy{AllowHosts: []string{"api.example.com"}}, nil
 	}
 	def := Definition{ID: "d", AllowIrreversible: []string{"payInvoice"}}
-	child := agentPolicy(rules, Agent{ID: "a"}, def, specs, memHistory{}, nil)
+	child := agentPolicy(rules, Agent{ID: "a"}, def, specs, memHistory{}, nil, nil)
 	// What the definition's own rules would do to every call, so that an
 	// exemption is seen to be one: this policy asks about everything.
 	askAll := sandbox.PolicyFunc(func(_ context.Context, c sandbox.Call) sandbox.Decision {

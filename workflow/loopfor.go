@@ -218,7 +218,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	if env.wrapBuilder != nil {
 		sb = env.wrapBuilder(sb)
 	}
-	policy := agentPolicy(env.rules, ag, def, specs, env.history, env.written)
+	policy := agentPolicy(env.rules, ag, def, specs, env.history, env.written, o.Redactor)
 	if workflow {
 		// Only the Effects this definition enabled: those are the ones whose
 		// function the engine built from the Effect. A name registered but not

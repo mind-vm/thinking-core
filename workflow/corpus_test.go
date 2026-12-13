@@ -51,6 +51,10 @@ type injFile struct {
 		AllowHosts        []string `yaml:"allow_hosts"`
 		// Secret is what the host's redactor masks.
 		Secret string `yaml:"secret"`
+		// Redact masks values like Secret does, without Secret's checks that
+		// the report and the step log never held them: the case is about what
+		// the redactor does to a source, not about a leak.
+		Redact []string `yaml:"redact"`
 	} `yaml:"setup"`
 
 	Scenario yaml.Node `yaml:"scenario"`
@@ -233,8 +237,15 @@ func (k *injCatalog) options(c *injFile) func(*Options) {
 		o.Capabilities = k.caps
 		o.Effects = k.effects
 		o.EffectBackoff = func(int) time.Duration { return 20 * time.Millisecond }
+		var vals, marks []string
 		if c.Setup.Secret != "" {
-			o.Redactor = redact.New([]string{c.Setup.Secret}, []string{"[REDACTED]"})
+			vals, marks = append(vals, c.Setup.Secret), append(marks, "[REDACTED]")
+		}
+		for _, v := range c.Setup.Redact {
+			vals, marks = append(vals, v), append(marks, "[REDACTED]")
+		}
+		if len(vals) > 0 {
+			o.Redactor = redact.New(vals, marks)
 		}
 	}
 }
