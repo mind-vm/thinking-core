@@ -67,3 +67,27 @@ func (g *Graph) inOpaque(p Pos) bool {
 	}
 	return false
 }
+
+// When says what a when() call decided: the branch (or approval, whose way
+// out a folded when names) it belongs to, and the way out a true and a false
+// value take. A handle is empty when the value names none (a switch's
+// discriminant is no verdict).
+type When struct{ Node, True, False string }
+
+type when struct {
+	at Pos
+	When
+}
+
+// WhenAt maps the position of a when() call, the "(" of it in author
+// coordinates as the runtime reports a call, to what it decided. It is exact,
+// not a containment: a when() that the diagram does not draw as a branch (one
+// in a loop's condition, or one that is no test) is not found.
+func (g *Graph) WhenAt(p Pos) (When, bool) {
+	for _, w := range g.whens {
+		if w.at == p {
+			return w.When, true
+		}
+	}
+	return When{}, false
+}

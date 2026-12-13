@@ -185,6 +185,17 @@ func litString(e ast.Expression) (string, bool) {
 	return "", false
 }
 
+// whenCall is the call when the expression is `when(label, cond)`, whatever
+// its label: a branch is observed at that call even when the label is not a
+// literal and the diagram names the branch by its condition's text.
+func whenCall(e ast.Expression) *ast.CallExpression {
+	c, isCall := e.(*ast.CallExpression)
+	if !isCall || calleeName(c) != "when" || len(c.ArgumentList) != 2 {
+		return nil
+	}
+	return c
+}
+
 // whenParts splits `when("label", cond)`. A test that is not one (loops, which
 // the check does not require it for) has no label, and the caller shows the
 // condition as written: nothing is invented.
@@ -297,6 +308,13 @@ func (b *builder) newNode(kind, name, label string, from, to file.Idx, data map[
 	return n
 }
 
+// whenAt records where a when() call is, so that a run which logged the call
+// can be told which branch it decided and which way. The handles are the arms
+// a true and a false value take; empty when the value names no arm.
+func (b *builder) whenAt(c *ast.CallExpression, n *Node, onTrue, onFalse string) {
+	b.g.whens = append(b.g.whens, when{at: b.pos(c.LeftParenthesis), When: When{Node: n.ID, True: onTrue, False: onFalse}})
+}
+
 func (b *builder) anchorAt(c *ast.CallExpression, n *Node) {
 	b.g.anchors = append(b.g.anchors, anchor{at: b.pos(c.LeftParenthesis), id: n.ID})
 }
@@ -327,14 +345,14 @@ func (b *builder) flush() {
 // a loop whose body draws nothing is code, not a loop, and that is known
 // only after the body was walked.
 type snapshot struct {
-	nodes, edges, anchors, codes, warns int
-	cur                                 []end
-	ids, ords                           map[string]int
-	run                                 *runAcc
-	order, scopes, sig                  int
-	scopeLens                           [][2]int
-	tries                               int
-	tryLens                             [][2]int
+	nodes, edges, anchors, codes, warns, whens int
+	cur                                        []end
+	ids, ords                                  map[string]int
+	run                                        *runAcc
+	order, scopes, sig                         int
+	scopeLens                                  [][2]int
+	tries                                      int
+	tryLens                                    [][2]int
 }
 
 func copyCounts(m map[string]int) map[string]int {
@@ -352,7 +370,7 @@ func (b *builder) snap() snapshot {
 		r.calls = append([]string(nil), r.calls...)
 		run = &r
 	}
-	s := snapshot{nodes: len(b.g.Nodes), edges: len(b.g.Edges), anchors: len(b.g.anchors), codes: len(b.g.codes), warns: len(b.g.Warnings),
+	s := snapshot{nodes: len(b.g.Nodes), edges: len(b.g.Edges), anchors: len(b.g.anchors), whens: len(b.g.whens), codes: len(b.g.codes), warns: len(b.g.Warnings),
 		cur: append([]end(nil), b.cur...), ids: copyCounts(b.ids), ords: copyCounts(b.ords), run: run,
 		order: b.order, scopes: len(b.scopes), sig: b.sig, tries: len(b.tries)}
 	// What a probe adds to the break, continue, throw and pending lists of
@@ -374,6 +392,7 @@ func (b *builder) restore(s snapshot) {
 	}
 	b.g.Nodes, b.g.Edges = b.g.Nodes[:s.nodes], b.g.Edges[:s.edges]
 	b.g.anchors, b.g.codes, b.g.Warnings = b.g.anchors[:s.anchors], b.g.codes[:s.codes], b.g.Warnings[:s.warns]
+	b.g.whens = b.g.whens[:s.whens]
 	b.cur, b.ids, b.ords, b.run, b.order, b.sig = s.cur, s.ids, s.ords, s.run, s.order, s.sig
 	b.scopes, b.tries = b.scopes[:s.scopes], b.tries[:s.tries]
 	for i, l := range s.scopeLens {
@@ -818,6 +837,9 @@ func (b *builder) ifStmt(s *ast.IfStatement) {
 	n := b.newNode(kindBranch, label, label, b.ifStart(s), s.Test.Idx1(), map[string]any{"kind": "if"})
 	b.codeSpan(s.Test.Idx0(), s.Test.Idx1(), n)
 	b.g.Branches[n.ID] = []Arm{{Handle: "when:" + label, Label: label}, {Handle: "else"}}
+	if c := whenCall(s.Test); c != nil {
+		b.whenAt(c, n, "when:"+label, "else")
+	}
 
 	b.cur = []end{{node: n, handle: "when:" + label}}
 	b.withOrder(0, func() { b.block(s.Consequent) })
@@ -871,6 +893,9 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 	}
 	n.Data["when"] = label
 	b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
+	// when(label, ok) is true on the approved way out, when(label, !ok) on
+	// the rejected one.
+	b.whenAt(whenCall(ifs.Test), n, handle, other)
 	b.cur = []end{{node: n, handle: handle, label: label}}
 	b.withOrder(first, func() { b.block(ifs.Consequent) })
 	outs := b.cur
@@ -917,6 +942,11 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 	}
 	n := b.newNode(kindBranch, label, label, s.Idx0(), s.Discriminant.Idx1(), map[string]any{"kind": "switch"})
 	b.codeSpan(s.Discriminant.Idx0(), s.Discriminant.Idx1(), n)
+	if c := whenCall(s.Discriminant); c != nil {
+		// The value is the discriminant, not a verdict: it says the switch
+		// was reached, and no arm.
+		b.whenAt(c, n, "", "")
+	}
 	// A call in a case test runs when the switch is entered, so it belongs to
 	// the branch box.
 	for _, cs := range s.Body {

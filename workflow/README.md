@@ -281,7 +281,19 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/simulations` | `{scenario: {...}` or `scenario_yaml: "..."`, `definition?` (a draft that replaces the scenario's agent), `runs?` (at most 20)`}`; `202`. `400` names the field, `429` over `MaxActiveSimulations` |
 | `GET /v1/simulations/{id}?wait=30s` | status, and the report once `done`; waits up to `wait` (at most 60s) and answers the current state when it runs out |
 | `GET /v1/simulations` | the tenant's simulations, newest first, without reports |
+| `GET /v1/simulations/{id}/coverage` | what the simulation's runs covered of its workflow's diagram, as Flowit status JSON: a node some run reached is `done` with the number of runs as badge (`3×`) and the scenario names as message, a node none reached is `skipped` (never `idle`, which clears a status); edges traversed are `done`. Over the definition snapshot the simulation ran against. `404` unknown or another tenant's, `400` for an agent, `409` until it is `done` (queued, running or failed), `403` without the `simulator` role |
 | `GET /healthz` | no token |
+
+**Coverage.** `workflow simulate --scenario DIR --coverage out.json` writes what the runs of all
+scenarios covered of the workflow's diagram, in the same shape as `GET /v1/simulations/{id}/coverage`
+(all scenarios must run one workflow). A node is `done` when a run provably went through it (badge
+`k×` for k runs, message the scenarios), `skipped` when no run can have, and `idle` when the runs do
+not say. Which way a branch went is read from the report's `branches`: `when()` is not a gated call,
+so the simulator logs each `when()` the last execution of the script evaluated (position, label,
+outcome), and coverage follows only those arms. A test without `when()`, or a report made before the
+log, leaves both arms open and what only they lead to `idle`, never `skipped`. A run that did not
+complete proves nothing past its last call, and a call that still waits counts as reached. Only the
+workflow's own calls count, and it counts runs, not calls.
 
 **Simulations.** A simulation runs a scenario against a definition with nothing
 real behind it ([ADR-0025](../docs/adr/0025-simulation-is-a-gate-seam-that-fails-closed.md)),

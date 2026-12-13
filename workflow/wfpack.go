@@ -438,7 +438,25 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			// Named, so its functions' frames are not the author's: the core
 			// reports call sites only from unnamed programs, and a call made
 			// inside when() or all() would otherwise point into this library.
-			if _, err := s.Runtime().RunScript("workflow:lib", workflowLibJS); err != nil {
+			rt := s.Runtime()
+			// An exception to "every function a script can call is bound with
+			// Sandbox.Func" (AGENTS.md), on purpose. Gated, when() would take
+			// a call index, and the calls after it would be keyed differently
+			// from every run recorded before: the call cache and the
+			// replay of a suspended script are both keyed by (Seq, Index).
+			// The log also needs the script's own frame, which only the
+			// runtime can read. It is safe because these two functions reach
+			// nothing: no file, network, clock or process, and no host
+			// state. They write only this run's own branch list (cleared at
+			// the start of each execution, capped), which is read back for
+			// the simulation report and never reaches a prompt or a model.
+			// CheckWorkflow refuses any author code that names a "__wf"
+			// identifier, so a script cannot write the log itself.
+			_ = rt.Set("__wfBranchBegin", func() { st.resetBranches() })
+			_ = rt.Set("__wfBranch", func(label string, value bool) {
+				st.noteBranch(rt.CaptureCallStack(branchFrames, nil), label, value)
+			})
+			if _, err := rt.RunScript("workflow:lib", workflowLibJS); err != nil {
 				// A library that does not load is a bug of ours, found by the
 				// first test that builds a workflow sandbox.
 				panic("workflow: library does not load: " + err.Error())
@@ -663,6 +681,7 @@ const workflowLibJS = `
   var units = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
 
   g.__wfBegin = function (input) {
+    __wfBranchBegin();
     current = null;
     collecting = null;
     return input === undefined ? null : input;
@@ -681,6 +700,7 @@ const workflowLibJS = `
     if (typeof label !== 'string' || label === '') {
       throw new Error('when: the first argument is a label for the branch, a non-empty string');
     }
+    __wfBranch(label, !!condition);
     return condition;
   };
   g.ms = function (duration) {

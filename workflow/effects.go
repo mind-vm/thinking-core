@@ -151,6 +151,9 @@ type effectStage struct {
 	stages []stagedStage
 	cont   *stagedContinue
 	spawns []stagedSpawn
+	// branches is what the script's when() calls decided in its current
+	// execution (see branchLog).
+	branches []branchHit
 }
 
 func (s *effectStage) add(it stagedEffect) {

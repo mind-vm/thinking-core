@@ -18,3 +18,18 @@ func (s *Server) getFlowState(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, st)
 }
+
+// getSimulationCoverage serves what a finished simulation covered of its
+// workflow's diagram. It needs what reading the simulation needs.
+func (s *Server) getSimulationCoverage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	st, err := s.eng.SimulationCoverage(r.Context(), tenantOf(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}

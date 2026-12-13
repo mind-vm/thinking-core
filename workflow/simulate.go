@@ -266,6 +266,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 
 	var world map[string]json.RawMessage
 	var run *simRun
+	var wfStage *effectStage
 	func() {
 		pol, err := parseTenantPolicy(in.Policy)
 		if err != nil {
@@ -287,6 +288,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			client = h.wrapClient(client)
 		}
 		stage := &effectStage{}
+		wfStage = stage
 		run = &simRun{
 			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
 			sessions: sessions, steps: steps, rec: rec,
@@ -365,6 +367,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	}
 	if def.Kind == KindWorkflow {
 		res.Stages = rec.stages()
+		res.Branches = wfStage.branchEntries(def.Code)
 		if res.Status == scenario.StatusCompleted && json.Valid([]byte(answer)) {
 			// The program's return value, as the engine stores it in
 			// agents.output; the same text is also the answer.

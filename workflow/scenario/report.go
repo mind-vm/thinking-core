@@ -57,8 +57,14 @@ type Result struct {
 	// Agents are the children the workflow started, in the order it started
 	// them; the calls, effects, approvals and gaps of a simulated child are in
 	// the lists below, tagged with its name.
-	Agents     []AgentEntry               `json:"agents,omitempty"`
-	Calls      []CallEntry                `json:"calls"`
+	Agents []AgentEntry `json:"agents,omitempty"`
+	Calls  []CallEntry  `json:"calls"`
+	// Branches are the when() calls the workflow's last execution evaluated,
+	// one per place and outcome, in the order first seen: the only record of
+	// which way a branch went, since when() is not a gated call. Positions
+	// are the "(" of the call in the author's code, like a call's. Absent for
+	// an agent and for a report made before the log existed.
+	Branches   []BranchEntry              `json:"branches,omitempty"`
 	Approvals  []ApprovalEntry            `json:"approvals"`
 	Inputs     []InputEntry               `json:"inputs"`
 	Effects    []EffectEntry              `json:"effects"`
@@ -128,6 +134,15 @@ type CallEntry struct {
 	Sites [][2]int `json:"sites,omitempty"`
 	// Agent is the child that made the call; empty for the run's own.
 	Agent string `json:"agent,omitempty"`
+}
+
+// BranchEntry is one outcome a when() reached: where, under what label, and
+// whether its condition was truthy.
+type BranchEntry struct {
+	Line  int    `json:"line"`
+	Col   int    `json:"col"`
+	Label string `json:"label"`
+	Value bool   `json:"value"`
 }
 
 // ApprovalEntry is one approval that was asked, with the answer the scenario

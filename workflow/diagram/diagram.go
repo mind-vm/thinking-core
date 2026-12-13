@@ -127,6 +127,7 @@ type Graph struct {
 	Warnings []string
 
 	anchors []anchor
+	whens   []when
 	opaque  []span
 	codes   []codeSpan
 }

@@ -1,0 +1,121 @@
+{
+  "code_hash": "71f07448e26d9890a1c40cc8d62f000583b6ac6ffd413bd01a1ca0dc4008f734",
+  "nodes": {
+    "/agent:klassifizieren": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, freigabe_laeuft_ab, …",
+      "badge": "8×"
+    },
+    "prüfung/approval:finance": {
+      "status": "done",
+      "message": "freigabe_laeuft_ab, ueber_limit_abgelehnt, ueber_limit_freigegeben",
+      "badge": "3×"
+    },
+    "prüfung/branch:über Limit": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, freigabe_laeuft_ab, …",
+      "badge": "8×"
+    },
+    "prüfung/end:1": {
+      "status": "done",
+      "message": "freigabe_laeuft_ab, ueber_limit_abgelehnt",
+      "badge": "2×"
+    },
+    "prüfung/stage:prüfung": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, freigabe_laeuft_ab, …",
+      "badge": "8×"
+    },
+    "rechnung/agent:anschreiben": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "rechnung/code:createInvoice": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "rechnung/fork:1": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "rechnung/join:1": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "rechnung/stage:rechnung": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "versand/effect:notify": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "versand/stage:versand": {
+      "status": "done",
+      "message": "anschreiben_scheitert, email_nur_aus_agent, genau_10000, …",
+      "badge": "6×"
+    },
+    "zahlung/branch:bezahlt": {
+      "status": "done",
+      "message": "anschreiben_scheitert, genau_10000, nicht_bezahlt_erinnerung, …",
+      "badge": "5×"
+    },
+    "zahlung/code:zahlungsstatus": {
+      "status": "done",
+      "message": "anschreiben_scheitert, genau_10000, nicht_bezahlt_erinnerung, …",
+      "badge": "5×"
+    },
+    "zahlung/effect:notify": {
+      "status": "done",
+      "message": "nicht_bezahlt_erinnerung",
+      "badge": "1×"
+    },
+    "zahlung/end:1": {
+      "status": "done",
+      "message": "anschreiben_scheitert, genau_10000, ueber_limit_freigegeben, …",
+      "badge": "4×"
+    },
+    "zahlung/end:2": {
+      "status": "done",
+      "message": "nicht_bezahlt_erinnerung",
+      "badge": "1×"
+    },
+    "zahlung/stage:zahlung": {
+      "status": "done",
+      "message": "anschreiben_scheitert, genau_10000, nicht_bezahlt_erinnerung, …",
+      "badge": "5×"
+    },
+    "zahlung/wait:1": {
+      "status": "done",
+      "message": "anschreiben_scheitert, genau_10000, nicht_bezahlt_erinnerung, …",
+      "badge": "5×"
+    }
+  },
+  "edges": {
+    "/agent:klassifizieren#out-\u003eprüfung/stage:prüfung": "done",
+    "prüfung/approval:finance#approved-\u003erechnung/stage:rechnung": "done",
+    "prüfung/approval:finance#rejected-\u003eprüfung/end:1": "done",
+    "prüfung/branch:über Limit#else-\u003erechnung/stage:rechnung": "done",
+    "prüfung/branch:über Limit#when:über Limit-\u003eprüfung/approval:finance": "done",
+    "prüfung/stage:prüfung#out-\u003eprüfung/branch:über Limit": "done",
+    "rechnung/agent:anschreiben#out-\u003erechnung/join:1": "done",
+    "rechnung/code:createInvoice#out-\u003erechnung/fork:1": "done",
+    "rechnung/fork:1#out-\u003erechnung/agent:anschreiben": "done",
+    "rechnung/join:1#out-\u003eversand/stage:versand": "done",
+    "rechnung/stage:rechnung#out-\u003erechnung/code:createInvoice": "done",
+    "versand/effect:notify#out-\u003ezahlung/stage:zahlung": "done",
+    "versand/stage:versand#out-\u003eversand/effect:notify": "done",
+    "zahlung/branch:bezahlt#else-\u003ezahlung/effect:notify": "done",
+    "zahlung/branch:bezahlt#when:bezahlt-\u003ezahlung/end:1": "done",
+    "zahlung/code:zahlungsstatus#out-\u003ezahlung/branch:bezahlt": "done",
+    "zahlung/effect:notify#out-\u003ezahlung/end:2": "done",
+    "zahlung/stage:zahlung#out-\u003ezahlung/wait:1": "done",
+    "zahlung/wait:1#out-\u003ezahlung/code:zahlungsstatus": "done"
+  }
+}
