@@ -28,7 +28,9 @@ const (
 	ReasonApproval = "approval"
 	ReasonInput    = "input"
 	// ReasonAgents is a workflow instance waiting for the agents it started.
-	ReasonAgents        = "agents"
+	ReasonAgents = "agents"
+	// ReasonSignal is a workflow instance waiting for signal(name).
+	ReasonSignal        = "signal"
 	ReasonMaxIterations = "max_iterations"
 	ReasonBudget        = "budget"
 	// ReasonPricing is a pause because the definition's pricing cannot be read.
@@ -104,6 +106,9 @@ type Definition struct {
 	// schema.go); empty is none, and then nothing about the agent changes.
 	// Only an agent has one: a workflow's output is whatever its code returns.
 	OutputSchema json.RawMessage
+	// Signals are the names a workflow's code waits for, read from the code at
+	// publish. A signal sent under another name is refused.
+	Signals []string
 	// Pricing is read by the budget meter: {"input_micros_per_mtok": n,
 	// "output_micros_per_mtok": n}. Empty means a free definition (a local
 	// model), whose calls cost nothing; a malformed value is refused by
@@ -144,6 +149,10 @@ type Agent struct {
 	Kind   string
 	Stage  string
 	Output *string
+	// CorrelationKey is the business key the instance can be addressed by
+	// ("INV-1"), empty when it has none. Unique among the live instances of
+	// its definition.
+	CorrelationKey string
 	// Watched marks an instance started while its version's watch was open.
 	// It is fixed at start: closing the watch later does not unwatch it.
 	Watched bool
@@ -181,4 +190,8 @@ type StartSpec struct {
 	// script only as state.input, where the taint check can tell it from
 	// anything a person said. Input is required and Message is refused.
 	Foreign bool
+	// Key is the business key of the instance (a workflow's), by which a signal
+	// can find it. Empty has none. A live instance of the same definition that
+	// has the key already makes the start an ErrState.
+	Key string
 }

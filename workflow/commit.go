@@ -190,13 +190,28 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	// would find the agent still running, wake nobody, and leave it waiting
 	// for good.
 	var toKill []string
+	var signalTaken *Signal
 	if v.Status == StatusWaiting && v.Suspension != nil && v.Suspension.Reason == sandbox.SuspendEvent && !s.KeepWaiting {
 		var p waitPayload
 		if err := json.Unmarshal(v.Suspension.Payload, &p); err != nil {
 			return fmt.Errorf("workflow: agent %s suspended at a wait that cannot be read: %w", s.Agent.ID, err)
 		}
-		wv, err := e.evaluateWait(ctx, tx, s.Agent.TenantID, s.Agent.ID, p, false)
-		if err != nil {
+		var wv waitVerdict
+		var sig *Signal
+		if p.Mode == waitModeSignal {
+			// Not a wait for agents: evaluateWait must never see it. Whether a
+			// signal is already there is decided here, under the lock a sender
+			// takes too, so that a send that arrived while the phase ran is
+			// found by this commit and one that arrives later finds the
+			// instance waiting.
+			if sig, err = e.consumeSignal(ctx, tx, s.Agent, v.Suspension.Call, p.Signal); err != nil {
+				return err
+			}
+			if sig != nil {
+				wv = waitVerdict{Done: true, Value: signalValue(sig.Payload, false)}
+				signalTaken = sig
+			}
+		} else if wv, err = e.evaluateWait(ctx, tx, s.Agent.TenantID, s.Agent.ID, p, false); err != nil {
 			return err
 		}
 		if wv.Done {
@@ -258,6 +273,11 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 	// After the row above says running: see killSiblings.
 	if err := e.killSiblings(ctx, tx, toKill); err != nil {
 		return err
+	}
+	if signalTaken != nil {
+		if err := e.signalDeliveredEvent(ctx, tx, s.Agent, signalTaken); err != nil {
+			return err
+		}
 	}
 	// Consumed only with the user step it started: a dropped phase (a budget
 	// pause) wrote none, and the message must still be there for the next run.

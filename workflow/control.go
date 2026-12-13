@@ -299,7 +299,7 @@ func waitReason(to Status, ag Agent) string {
 	case sandbox.SuspendInput:
 		return ReasonInput
 	case sandbox.SuspendEvent:
-		return ReasonAgents
+		return eventReason(ag.Suspension)
 	}
 	return ReasonApproval
 }

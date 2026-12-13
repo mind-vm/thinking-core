@@ -158,9 +158,36 @@ var wfRules = []struct {
 	{"no call",
 		"createInvoice({});",
 		"call(\"createInvoice\", {});", 1, "there is no call()"},
-	{"no signal",
-		"sleep(ms(\"30d\"));",
-		"signal(\"zahlungseingang\");", 1, "signal() is not available"},
+	{"signal takes a literal name",
+		"signal(\"zahlungseingang\");",
+		"const n = \"z\";\nsignal(n);", 2, "must be a string written out"},
+	{"signal name has a shape",
+		"signal(\"a.b-c_1\");",
+		"signal(\"a b\");", 1, "signal name"},
+	{"signal name is not too long",
+		"signal(\"" + strings.Repeat("a", 64) + "\");",
+		"signal(\"" + strings.Repeat("a", 65) + "\");", 1, "signal name"},
+	{"signal takes a timeout object",
+		"signal(\"a\", { timeout: ms(\"1d\") });\nsignal(\"b\", { timeout: input.t ?? ms(\"30d\") });\nsignal(\"c\");",
+		"signal(\"a\", 5);", 1, "options object"},
+	{"signal takes only the timeout option",
+		"signal(\"a\", { timeout: 5 });",
+		"signal(\"a\", { ttl: 5 });", 1, "options object"},
+	{"signal takes no more than two arguments",
+		"signal(\"a\", {});",
+		"signal(\"a\", {}, 1);", 1, "one or two arguments"},
+	{"signal is a step, not a helper",
+		"signal(\"a\");",
+		"const f = () => signal(\"a\");\nf();", 1, "inside a function"},
+	{"signal is not an all/race branch",
+		"all([() => agent(\"klassifizieren\", 1)]);",
+		"all([() => signal(\"a\")]);", 1, "cannot be a branch"},
+	{"signal is not a branch through ||",
+		"const r = signal(\"a\") || input.x;",
+		"const r = input.x || signal(\"a\");", 1, "right side of ||"},
+	{"signal is a builtin, not a value",
+		"const o = { signal: 1 }; log(o.signal);",
+		"const f = signal;", 1, "workflow builtin"},
 	{"no globalThis alias",
 		"const g = { agent: 1 }; log(g.agent);",
 		"const f = globalThis[\"agent\"];\nf(\"klassifizieren\", 1);", 1, "called only by name"},
@@ -256,5 +283,22 @@ func TestCheckWorkflowNilAgentsRefusesEveryAgent(t *testing.T) {
 	err := CheckWorkflow("agent(\"klassifizieren\", {});", nil)
 	if err == nil || !strings.Contains(err.Error(), "(none)") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSignalsListsTheNamesTheCodeWaitsFor(t *testing.T) {
+	got, err := Signals("const a = signal(\"zahlung\");\nif (when(\"x\", a.ok)) { signal(\"storno\", {timeout: 5}); }\nsignal(\"zahlung\");\nconst o = { signal: 1 };")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "storno,zahlung" {
+		t.Fatalf("signals = %v", got)
+	}
+	none, err := Signals("return 1;")
+	if err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("no signals = %#v, %v, want an empty list that is not nil", none, err)
+	}
+	if _, err := Signals("const = ;"); err == nil {
+		t.Fatal("a script that does not parse has no list of signals")
 	}
 }
