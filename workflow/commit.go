@@ -307,6 +307,11 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		if err := e.writeCalls(ctx, tx, s, runID); err != nil {
 			return err
 		}
+		// The branches ride with the calls and for the same reason: they are
+		// what the script saw on the way to them.
+		if err := e.writeBranches(ctx, tx, s, runID); err != nil {
+			return err
+		}
 	}
 	if s.Flush {
 		for _, st := range stages {
@@ -484,6 +489,58 @@ func (e *Engine) writeCalls(ctx context.Context, tx pgx.Tx, s commitSpec, runID 
 			ev["error"] = e.opts.Redactor.Apply(c.Error)
 		}
 		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "call", ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeBranches puts the way each when() of the phase went on the feed, once
+// per place and outcome (branch_accounts, as call_accounts does for calls). Only
+// a workflow instance has a call feed, and so a branch log worth keeping: the
+// log is the script's, and an agent's script is not on any diagram.
+func (e *Engine) writeBranches(ctx context.Context, tx pgx.Tx, s commitSpec, runID string) error {
+	if s.Calls == nil {
+		return nil
+	}
+	hits := s.Effects.branchEntries(s.Code)
+	if len(hits) == 0 {
+		return nil
+	}
+	lines, cols, vals, labels := make([]int32, len(hits)), make([]int32, len(hits)), make([]bool, len(hits)), make([]string, len(hits))
+	for i, h := range hits {
+		lines[i], cols[i], vals[i], labels[i] = int32(h.Line), int32(h.Col), h.Value, h.Label
+	}
+	rows, err := tx.Query(ctx,
+		`INSERT INTO branch_accounts (agent_id, run_id, line, col, value, label)
+		 SELECT $1, $2, * FROM unnest($3::int[], $4::int[], $5::boolean[], $6::text[])
+		 ON CONFLICT DO NOTHING
+		 RETURNING line, col, value, label`, s.Agent.ID, runID, lines, cols, vals, labels)
+	if err != nil {
+		return fmt.Errorf("workflow: record branches: %w", err)
+	}
+	type news struct {
+		line, col int
+		value     bool
+		label     string
+	}
+	var fresh []news
+	for rows.Next() {
+		var n news
+		if err := rows.Scan(&n.line, &n.col, &n.value, &n.label); err != nil {
+			rows.Close()
+			return err
+		}
+		fresh = append(fresh, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range fresh {
+		if err := addEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, nil, "branch", map[string]any{
+			"run_id": runID, "line": n.line, "col": n.col, "label": n.label, "value": n.value,
+		}); err != nil {
 			return err
 		}
 	}

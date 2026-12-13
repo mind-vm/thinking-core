@@ -17,7 +17,7 @@ import (
 var flowEventTypes = []string{
 	"call", "approval", "approval_decided",
 	"effect_queued", "effect_delivered", "effect_failed",
-	"agent_started", "agent_finished", "wait_timeout",
+	"agent_started", "agent_finished", "wait_timeout", "branch",
 }
 
 // FlowState is the state of a workflow instance on its own diagram: the
@@ -121,6 +121,8 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID, runID string
 			Cause      string   `json:"cause"`
 			Mode       string   `json:"mode"`
 			Signal     string   `json:"signal"`
+			Label      string   `json:"label"`
+			Value      bool     `json:"value"`
 		}
 		// Content of a step is not needed and may be large; a payload that
 		// does not decode is left out rather than failing the picture.
@@ -134,6 +136,7 @@ func (e *Engine) flowEvents(ctx context.Context, tenantID, agentID, runID string
 		ev.Type, ev.RunID, ev.Name, ev.Verdict, ev.Error = typ, p.RunID, p.Name, p.Verdict, p.Error
 		ev.Sites, ev.Role, ev.ApprovalID, ev.Status, ev.Stage, ev.Cause = p.Sites, p.Role, p.ApprovalID, p.Status, p.Stage, p.Cause
 		ev.Mode, ev.Signal = p.Mode, p.Signal
+		ev.Label, ev.Value = p.Label, p.Value
 		if len(ev.Sites) == 0 && p.Line > 0 {
 			ev.Sites = [][2]int{{p.Line, p.Col}}
 		}
