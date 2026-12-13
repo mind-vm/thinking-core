@@ -3,6 +3,7 @@ package scriptcheck
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -23,7 +24,7 @@ const asyncPrefix = "(async function(){\n"
 // and the customer would have approved a picture of something else.
 var builtins = map[string]bool{
 	"agent": true, "approve": true, "stage": true, "when": true,
-	"all": true, "race": true, "continueAsNew": true, "ms": true,
+	"all": true, "race": true, "continueAsNew": true, "ms": true, "signal": true,
 }
 
 // reserved names belong to agent scripts or to machinery a workflow must not
@@ -36,7 +37,6 @@ var reserved = map[string]string{
 	"exit":       "a workflow ends with `return value`, not exit()",
 	"state":      "a workflow is rerun from the top and replays its calls from the cache, so keep values in variables; it has no `state`",
 	"call":       "call a gated function directly, as `createInvoice(k)`; there is no call()",
-	"signal":     "signal() is not available yet: wait with `sleep(ms(\"30d\"))` and then read the status with a function call",
 }
 
 // CheckWorkflow returns an error naming the first rule a workflow script
@@ -361,7 +361,7 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 	}
 	at := x.Idx0()
 	switch name {
-	case "agent", "approve", "stage", "when":
+	case "agent", "approve", "stage", "when", "signal":
 		if len(x.ArgumentList) == 0 || !literalString(x.ArgumentList[0]) {
 			c.reject(at, "the first argument of %s() must be a string written out, as `%s(\"name\"...)`, not a variable or an expression. The diagram is built from the script text, so it needs the name there.", name, name)
 			return true
@@ -377,6 +377,11 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 		c.suspending(x, name)
 	case "approve":
 		c.suspending(x, name)
+	case "signal":
+		c.signal(x)
+		if c.err != nil {
+			return true
+		}
 	case "when":
 		if len(x.ArgumentList) != 2 {
 			c.reject(at, "when() takes a label and a condition: when(\"label\", condition).")
@@ -461,6 +466,10 @@ func (c *wfChecker) parallel(x *ast.CallExpression, name string) {
 			c.reject(idx, "every element of %s([...]) must be an arrow function with no parameters and a single call as its body, as `() => agent(\"name\", input)`. Put anything else before the %s() call.", name, name)
 			return
 		}
+		if calleeName(call) == "signal" {
+			c.reject(call.Idx0(), "signal() cannot be a branch of %s(): a branch is one agent, and the wait for a signal belongs to the instance, not to a group. Call signal() before or after the %s().", name, name)
+			return
+		}
 		if n := calleeName(call); n == "all" || n == "race" {
 			c.reject(call.Idx0(), "%s() cannot be nested inside another all/race. Run the inner steps one after the other.", n)
 			return
@@ -493,4 +502,93 @@ func declared(agents map[string]bool) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, ", ")
+}
+
+// signalName is what a signal may be called. It is the name an outside system
+// sends, so it is kept to characters that are safe in a URL and in a log line.
+var signalName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// signal checks signal(name, {timeout}): the name written out (the publish
+// reads it from the text, and a name that is only known at run time could not
+// be declared), the options as an object with nothing but timeout, and a call
+// that is a step of the script.
+func (c *wfChecker) signal(x *ast.CallExpression) {
+	at := x.Idx0()
+	if n := stringValue(x.ArgumentList[0]); !signalName.MatchString(n) {
+		c.reject(at, "the signal name %q must be 1 to 64 letters, digits, '_', '.' or '-', as `signal(\"zahlungseingang\")`. It is what the sender calls it.", n)
+		return
+	}
+	if len(x.ArgumentList) > 2 {
+		c.reject(at, "signal() takes one or two arguments: signal(\"name\") or signal(\"name\", {timeout: ms(\"30d\")}).")
+		return
+	}
+	if len(x.ArgumentList) == 2 {
+		obj, ok := x.ArgumentList[1].(*ast.ObjectLiteral)
+		if ok {
+			for _, p := range obj.Value {
+				switch k := p.(type) {
+				case *ast.PropertyKeyed:
+					key, lit := literalKey(k.Key)
+					if id, isID := k.Key.(*ast.Identifier); isID && !k.Computed {
+						key, lit = string(id.Name), true
+					}
+					ok = ok && lit && !k.Computed && key == "timeout"
+				case *ast.PropertyShort:
+					ok = ok && string(k.Name.Name) == "timeout"
+				default:
+					ok = false
+				}
+			}
+		}
+		if !ok {
+			c.reject(x.ArgumentList[1].Idx0(), "the second argument of signal() is an options object written out, with timeout as its only key: signal(\"name\", {timeout: ms(\"30d\")}).")
+			return
+		}
+	}
+	c.suspending(x, "signal")
+}
+
+// Signals returns the names the script waits for, sorted, each once. It is what
+// a publish stores next to the version, so that a sender can be told at the
+// door that a name is not one the workflow ever waits for. The list is never
+// nil. A script that does not parse has no list: CheckWorkflow says why.
+func Signals(code string) ([]string, error) {
+	_, body, err := ParseWorkflow(code)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if !v.IsValid() {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Ptr:
+			if v.IsNil() {
+				return
+			}
+			if call, ok := v.Interface().(*ast.CallExpression); ok && calleeName(call) == "signal" && len(call.ArgumentList) > 0 {
+				seen[stringValue(call.ArgumentList[0])] = true
+			}
+			walk(v.Elem())
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() && v.Type().Field(i).Name != "DeclarationList" {
+					walk(v.Field(i))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(body))
+	out := make([]string, 0, len(seen))
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out, nil
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // Options configure an Engine. Zero values take the defaults noted.
@@ -477,6 +478,15 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	if err != nil {
 		return Definition{}, err
 	}
+	// Read from the text and stored with the version: the code is what the
+	// workflow waits for, and a sender is told at the door when its name is not
+	// among them.
+	d.Signals = []string{}
+	if d.Kind == KindWorkflow {
+		if d.Signals, err = scriptcheck.Signals(d.Code); err != nil {
+			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+		}
+	}
 	// Two publishes of one definition would both read the same max and
 	// collide on the key; one of them waiting is cheaper than one failing.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+"/"+d.ID); err != nil {
@@ -484,12 +494,12 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
-		                          kind, description, code, code_hash, agents, watch_count, output_schema)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json
+		                          kind, description, code, code_hash, agents, watch_count, output_schema, signals)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json, $16
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
 		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
-		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema)).
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema), d.Signals).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)
@@ -573,6 +583,9 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 	if err != nil {
 		return "", false, err
 	}
+	if err := checkKey(def, spec.Key); err != nil {
+		return "", false, err
+	}
 	if parent != nil {
 		id = parent.ID
 	} else if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
@@ -607,14 +620,25 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 		foreign = &f
 	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json)
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input, correlation_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, nullif($13, ''))
 		 ON CONFLICT DO NOTHING`,
-		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign)
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign, spec.Key)
 	if err != nil {
 		return "", false, fmt.Errorf("workflow: insert agent: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
+		if parent == nil && spec.Key != "" {
+			// A fresh id cannot collide, and the ON CONFLICT above covers every
+			// unique index: the one that refused this row is the key's.
+			var holder string
+			if err := tx.QueryRow(ctx,
+				`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND correlation_key = $3
+				   AND status NOT IN ('completed', 'failed', 'killed')`, tenantID, def.ID, spec.Key).Scan(&holder); err != nil {
+				return "", false, fmt.Errorf("workflow: find the holder of key %q: %w", spec.Key, err)
+			}
+			return "", false, fmt.Errorf("%w: instance %s already has key %q", ErrState, holder, spec.Key)
+		}
 		return id, false, nil
 	}
 	if _, err := tx.Exec(ctx,

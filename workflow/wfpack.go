@@ -40,13 +40,14 @@ func wrapWorkflow(code string) string { return wfPrefix + code + wfSuffix }
 // wfBuiltins are the gated functions a workflow gets. workflowPolicy lets
 // exactly these through unasked; matching on a "wf." prefix instead would let
 // any host pack that picks such a name inherit the exemption.
-var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true}
+var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true, "wf.signal": true}
 
 // wfStaged are the builtins whose cache record waits for the phase's commit,
-// because what they staged does too. wf.wait is not one of them, on purpose:
-// its result is read by the taint check through the call cache, and a record
-// held back until the commit would not be there when a later call of the same
-// phase asks whether its target came from a child.
+// because what they staged does too. wf.wait and wf.signal are not among them,
+// on purpose: their results are read by the taint check through the call
+// cache, and a record held back until the commit would not be there when a
+// later call of the same phase asks whether its target came from a child or
+// from a signal.
 var wfStaged = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true}
 
 // defaultMaxChildren is how many agents one run of a workflow may start. The
@@ -64,6 +65,10 @@ const wfApprove = "wf.approve"
 // the function an approver reads ("approve:finance"), so it is kept to
 // characters that cannot make that line say something else.
 var roleName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// signalNameRe is what a signal may be called, the shape scriptcheck enforces
+// on the literal and the door of Engine.Signal on what a sender names.
+var signalNameRe = roleName
 
 const (
 	// maxApproveDataBytes bounds what an approver is shown; it is stored
@@ -299,6 +304,11 @@ type wfEnv struct {
 	// cannot know them (its sandbox has other packs), so that what the
 	// workflow read and handed on is still a source when the child sends.
 	sources func() []string
+	// signals are the names this version's code declared at publish. A script
+	// that waits for another name (a stored version that predates the check)
+	// is refused in front of the script. Nil checks the shape only, which is
+	// what a simulation of a definition that was never published can do.
+	signals []string
 }
 
 // childNamespace makes a child's id a function of the call that started it
@@ -315,8 +325,10 @@ func childID(parentID string, seq int64, index int) string {
 // all the engine needs to decide at commit time whether the wait is over.
 type waitPayload struct {
 	Mode     string   `json:"mode"`
-	Children []string `json:"children"`
-	Stage    string   `json:"stage,omitempty"`
+	Children []string `json:"children,omitempty"`
+	// Signal is the name a waitModeSignal wait takes; no child is listed.
+	Signal string `json:"signal,omitempty"`
+	Stage  string `json:"stage,omitempty"`
 	// TimeoutMs, when set, schedules a WaitDeadlineArgs job at the commit that
 	// leaves the instance waiting.
 	TimeoutMs int64 `json:"timeout_ms,omitempty"`
@@ -337,6 +349,10 @@ const (
 	waitModeAll    = "all"
 	waitModeRace   = "race"
 	waitModeCancel = "cancel"
+	// waitModeSignal is signal(name): not a wait for agents at all, but it
+	// suspends the same way (a SuspendEvent), so that the one place that
+	// decides a wait under the instance's lock is also where a signal is taken.
+	waitModeSignal = "signal"
 )
 
 // maxWaitTimeout is the longest a wait may be given. Like an approval's TTL, a
@@ -361,6 +377,7 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 		Funcs: []sandbox.FuncSpec{
 			spawnSpec(st, env),
 			waitSpec(env),
+			signalSpec(env),
 			{
 				Name:  "wf.stage",
 				Class: sandbox.Write,
@@ -634,22 +651,87 @@ func waitArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 	}
 	p.Stage, _ = c.Arg(2).(string)
 	if c.Arg(3) != nil {
-		// In float64, and before any conversion: a Duration of 1e13
-		// milliseconds wraps negative (a deadline in the past that kills every
-		// child at once) and Infinity converts however the platform likes.
-		var ms float64
-		switch n := c.Arg(3).(type) {
-		case int64:
-			ms = float64(n)
-		case float64:
-			ms = n
-		default:
-			return waitPayload{}, fmt.Errorf("wait: timeout must be a number of milliseconds or a duration like ms(\"1h\"), got %v", c.Arg(3))
+		ms, err := timeoutArg("wait", c.Arg(3))
+		if err != nil {
+			return waitPayload{}, err
 		}
-		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxWaitTimeout.Milliseconds()) {
-			return waitPayload{}, fmt.Errorf("wait: timeout must be between 1ms and 365 days, got %v", c.Arg(3))
+		p.TimeoutMs = ms
+	}
+	return p, nil
+}
+
+// timeoutArg reads a timeout the way every wait takes it: a number of
+// milliseconds, 1 ms to a year. In float64, and before any conversion: a
+// Duration of 1e13 milliseconds wraps negative (a deadline in the past that
+// ends the wait at once) and Infinity converts however the platform likes.
+func timeoutArg(fn string, v any) (int64, error) {
+	var ms float64
+	switch n := v.(type) {
+	case int64:
+		ms = float64(n)
+	case float64:
+		ms = n
+	default:
+		return 0, fmt.Errorf("%s: timeout must be a number of milliseconds or a duration like ms(\"1h\"), got %v", fn, v)
+	}
+	if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxWaitTimeout.Milliseconds()) {
+		return 0, fmt.Errorf("%s: timeout must be between 1ms and 365 days, got %v", fn, v)
+	}
+	return int64(ms), nil
+}
+
+// signalSpec is wf.signal(name, timeout). Like wf.wait its handler is pure: it
+// suspends unless it was resumed with a delivery, and whether a signal is
+// already there is decided at commit, under the instance's row lock, where it
+// cannot race a sender. A delivery is {payload, timedOut}.
+//
+// Untrusted: the payload is whatever an outside system sent, which is the
+// reason the check for a send to an address found only in it asks first.
+func signalSpec(env wfEnv) sandbox.FuncSpec {
+	spec := sandbox.FuncSpec{
+		Name:      "wf.signal",
+		Class:     sandbox.Write,
+		Untrusted: true,
+		Validate: func(c sandbox.Call) error {
+			_, err := signalArgs(c, env)
+			return err
+		},
+		Handler: func(c sandbox.Call) (any, error) {
+			p, err := signalArgs(c, env)
+			if err != nil {
+				return nil, err
+			}
+			if r, ok := c.Resolved(); ok && r.Kind == "delivered" {
+				var v any
+				if err := json.Unmarshal(r.Value, &v); err != nil {
+					return nil, fmt.Errorf("signal: what the engine delivered cannot be read: %w", err)
+				}
+				return v, nil
+			}
+			return nil, sandbox.Suspend(sandbox.SuspendEvent, p)
+		},
+	}
+	// Pure, like wf.wait's: the suspension is what a driver answers, and the
+	// delivery comes back through the same Resolved path as in the engine.
+	spec.Simulate = func(c sandbox.Call, _ *sandbox.SimState) (any, error) { return spec.Handler(c) }
+	return spec
+}
+
+func signalArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
+	name, _ := c.Arg(0).(string)
+	if !signalNameRe.MatchString(name) {
+		return waitPayload{}, fmt.Errorf("signal: the name must be 1 to 64 letters, digits, '_', '.' or '-', got %v", c.Arg(0))
+	}
+	if env.signals != nil && !slices.Contains(env.signals, name) {
+		return waitPayload{}, fmt.Errorf("signal: %q is not a signal this version declares (it declares: %s)", name, strings.Join(env.signals, ", "))
+	}
+	p := waitPayload{Mode: waitModeSignal, Signal: name}
+	if c.Arg(1) != nil {
+		ms, err := timeoutArg("signal", c.Arg(1))
+		if err != nil {
+			return waitPayload{}, err
 		}
-		p.TimeoutMs = int64(ms)
+		p.TimeoutMs = ms
 	}
 	return p, nil
 }
@@ -679,6 +761,7 @@ const workflowLibJS = `
   var current = null;
   var collecting = null;
   var units = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
+  var maxTimeout = 365 * 86400000;
 
   g.__wfBegin = function (input) {
     __wfBranchBegin();
@@ -748,6 +831,27 @@ const workflowLibJS = `
     return new Error('agent(' + JSON.stringify(name) + ') ' + (r.status === 'killed' ? 'was killed' : 'failed') + (r.error ? ': ' + r.error : ''));
   }
 
+  // signal(name, {timeout}) waits for a message an outside system sends to
+  // this instance and returns its payload, or null when the timeout passed
+  // first. The null is a value and not a throw because "nobody answered" is
+  // an ordinary outcome of a process, not a failure of the script.
+  g.signal = function (name, opts) {
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'timeout'; })) {
+        throw new Error('signal: the second argument is an options object like {timeout: ms("30d")}');
+      }
+    }
+    var timeout = null;
+    if (opts && opts.timeout !== undefined && opts.timeout !== null) {
+      timeout = g.ms(opts.timeout);
+      if (typeof timeout !== 'number' || !isFinite(timeout) || timeout < 1 || timeout > maxTimeout) {
+        throw new Error('signal: timeout must be between 1ms and 365 days, got ' + String(opts.timeout));
+      }
+    }
+    var v = wf.signal(name, timeout);
+    return v.timedOut ? null : v.payload;
+  };
+
   g.agent = function (name, input, opts) {
     var id = wf.spawn(name, input === undefined ? null : input, opts === undefined ? null : opts, current);
     if (collecting !== null) {
@@ -783,7 +887,6 @@ const workflowLibJS = `
   // 'cancel' wait, which kills them in the commit that ends it): the error is
   // catchable, and a script that catches it must not be left paying for
   // agents nobody reads.
-  var maxTimeout = 365 * 86400000;
   function parallel(kind, thunks, opts) {
     var shape = kind + '([() => agent(name, input), ...], {timeout})';
     if (!Array.isArray(thunks) || thunks.some(function (t) { return typeof t !== 'function'; })) {

@@ -234,12 +234,25 @@ func (w *WaitDeadlineWorker) Work(ctx context.Context, job *river.Job[WaitDeadli
 			// Nothing wakes a paused instance; look again once it runs.
 			return river.JobSnooze(time.Minute)
 		}
-		if ag.Status != StatusWaiting || ag.WaitingReason != ReasonAgents {
+		if ag.Status != StatusWaiting || (ag.WaitingReason != ReasonAgents && ag.WaitingReason != ReasonSignal) {
 			return nil
 		}
 		p, ok := waitOf(ag)
 		if !ok {
 			return nil
+		}
+		if p.Mode == waitModeSignal {
+			// Nothing to evaluate: a signal that was there is taken by the
+			// commit or the send under this same lock, so at the deadline the
+			// wait is over without one. Null, not an error: see signal() in the
+			// library.
+			if err := w.e.wake(ctx, tx, ag, w.e.deliveredResume(ag.Suspension.Call, signalValue(nil, true)), "wait deadline"); err != nil {
+				return err
+			}
+			seq := a.Seq
+			return addEvent(ctx, tx, tenantID, ag.ID, &seq, "wait_timeout", map[string]any{
+				"mode": p.Mode, "signal": p.Signal, "timeout_ms": p.TimeoutMs,
+			})
 		}
 		wv, err := w.e.evaluateWait(ctx, tx, tenantID, ag.ID, p, true)
 		if err != nil {

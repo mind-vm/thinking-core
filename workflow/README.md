@@ -154,6 +154,7 @@ it; `continueAsNew` is the way past it). The input is any JSON and is
 | `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
+| `signal(name, {timeout?})` | waits for a message an outside system sent to this instance and returns its payload (an object); `null` when the timeout passed first. Signals of a name are taken first in, first out, one per call, and one sent before the call is waiting for it |
 | `stage(name)` | a named section of the process, in the feed and in the report |
 | `when(label, condition)` | wraps every `if`, `switch` and `?:` test, so the flow can be drawn |
 | `continueAsNew(x)` | `return continueAsNew(x)`: ends this run and starts a fresh one with `x` as `input`, carried in state only |
@@ -166,14 +167,24 @@ agent's.
 
 **Rules.** `scriptcheck.CheckWorkflow` refuses at publish, at draft simulation
 and in `workflow check`: a non-literal first argument of `agent`, `approve`,
-`stage` and `when`; a builtin that is aliased, shadowed, passed as a value or
+`stage`, `when` and `signal` (a signal's name must also be 1 to 64 letters,
+digits, `_`, `.` or `-`, its options an object with only `timeout`, and the call
+a step of the script, not a branch of `all`/`race`); a builtin that is aliased, shadowed, passed as a value or
 reached through `globalThis`; an `agent()` name not in `agents`; `stage()`
 anywhere but a top-level statement; `agent`/`approve` inside a function other
 than the thunk of an `all`/`race`; a branch that is not a single call; an
-`if` whose test is not a `when`; `await`, `async`, generators, `signal`,
+`if` whose test is not a `when`; `await`, `async`, generators,
 `answer`, `done`, `exit`, `state`. The message names the line and the fix.
 
-**What a wait costs.** A script that waits (an approval, a child, `sleep`) is
+**Signals.** `Engine.Signal` sends one to a live instance, by id or by the
+business key it was started with (`StartSpec.Key`, unique among a definition's
+live instances). It is buffered per instance (at most 100 untaken) until a
+`signal(name)` takes it, so one sent early is not lost, and the names a version
+waits for are stored with it: any other name is refused. The payload is foreign
+text to the taint check, like a child's answer. The HTTP surface and CLI come in
+a later PR.
+
+**What a wait costs.** A script that waits (an approval, a child, `sleep`, `signal`) is
 run again from the top when it wakes. Calls before the waiting one come back
 from the call cache, so only code outside gated calls runs twice. A handler
 that has had a side effect must return an error, not throw. See

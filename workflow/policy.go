@@ -172,10 +172,15 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 	}
 	names := specs.taintSources()
 	child := ag.ParentID != ""
-	if child && !slices.Contains(names, "wf.wait") {
+	if child {
 		// What the workflow that started this agent got back from other
-		// agents is foreign text here too: its script may have handed it on.
-		names = append(names, "wf.wait")
+		// agents, or from a signal an outside system sent, is foreign text
+		// here too: its script may have handed it on.
+		for _, n := range []string{"wf.wait", "wf.signal"} {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
 	}
 	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
 	// What an instance was started with by a third party is a source whether
