@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
@@ -69,7 +70,7 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 	if phase != nil {
 		written = phase.Written
 	}
-	return agentPolicy(e.tenantRules(ag), ag, def, specs, e.store, written)
+	return agentPolicy(e.tenantRules(ag), ag, def, specs, e.store, written, e.opts.Redactor)
 }
 
 // taintHistory is the stored text the taint check reads; pgstore.Store is the
@@ -77,6 +78,9 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 type taintHistory interface {
 	CallResults(ctx context.Context, session string, names []string, limit int) ([]pgstore.CallResult, error)
 	HumanTexts(ctx context.Context, session string) ([]string, error)
+	// ForeignInputs are the JSON documents a third party started the session
+	// with (a webhook body); they are sources like a function's result.
+	ForeignInputs(ctx context.Context, session string) ([]string, error)
 }
 
 // tenantRules reads tenants.policy once, when an External call first needs it,
@@ -102,7 +106,7 @@ func (e *Engine) tenantRules(ag Agent) func(context.Context) (tenantPolicy, erro
 // agentPolicy is policyFor over parts: rules says what the tenant allows,
 // history and written say what the agent has read and what a person wrote.
 // written is nil when nothing is buffered.
-func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, def Definition, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Policy {
+func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, def Definition, specs *specIndex, h taintHistory, written func() []agentloop.RunStep, red *redact.Redactor) sandbox.Policy {
 	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
 		switch c.Class {
 		case sandbox.Read, sandbox.Compute, sandbox.Write:
@@ -120,7 +124,7 @@ func agentPolicy(rules func(context.Context) (tenantPolicy, error), ag Agent, de
 				if len(c.Targets) == 0 {
 					return sandbox.Allow()
 				}
-				return taintVerdict(ctx, ag, def, c, specs, h, written)
+				return taintVerdict(ctx, ag, def, c, specs, h, written, red)
 			}
 			return sandbox.Approve(c.Name + " cannot be undone, so a person has to approve it first.")
 		}
@@ -162,7 +166,7 @@ const taintSourceLimit = 200
 // The scope is the agent's whole history, not the current script, because
 // state carries injected text into later runs. A query error asks: an
 // unreadable history is no evidence of a clean one.
-func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, h taintHistory, written func() []agentloop.RunStep) sandbox.Decision {
+func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call, specs *specIndex, h taintHistory, written func() []agentloop.RunStep, red *redact.Redactor) sandbox.Decision {
 	if specs == nil {
 		return sandbox.Allow()
 	}
@@ -173,10 +177,26 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		// agents is foreign text here too: its script may have handed it on.
 		names = append(names, "wf.wait")
 	}
-	if len(names) == 0 {
+	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
+	// What an instance was started with by a third party is a source whether
+	// or not any function reads foreign text, so it is read before the
+	// "nothing untrusted here" shortcut.
+	foreign, err := h.ForeignInputs(ctx, ag.ID)
+	if err != nil {
+		return fail
+	}
+	if child {
+		// A child of a webhook instance may be handed the sender's text by
+		// its parent's script, which the child's own row knows nothing of.
+		pf, perr := h.ForeignInputs(ctx, ag.ParentID)
+		if perr != nil {
+			return fail
+		}
+		foreign = append(foreign, pf...)
+	}
+	if len(names) == 0 && len(foreign) == 0 {
 		return sandbox.Allow()
 	}
-	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
 	results, err := h.CallResults(ctx, ag.ID, names, taintSourceLimit)
 	var trusted []string
 	if err == nil {
@@ -229,10 +249,35 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		}
 	}
 	trusted = append(trusted, def.SystemPrompt)
+	// A stored source is redacted and the script's value is not, so a target
+	// is matched as the script holds it and as the redactor would have stored
+	// it: otherwise a secret inside an address hides that address.
+	targets := withRedacted(c.Targets, red)
+	for _, f := range foreign {
+		if !json.Valid([]byte(f)) {
+			// A source that cannot be read cannot clear any target.
+			return fail
+		}
+		if target, ok := tainted(targets, collectStrings(json.RawMessage(f)), trusted); ok {
+			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in the input a webhook started this with, which a third party wrote, so a person has to approve it first.", c.Name, target))
+		}
+	}
 	for _, r := range results {
-		if target, ok := tainted(c.Targets, collectStrings(r.Result), trusted); ok {
+		if target, ok := tainted(targets, collectStrings(r.Result), trusted); ok {
 			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in content read by %s, which a third party wrote, so a person has to approve it first.", c.Name, target, r.Name))
 		}
 	}
 	return sandbox.Allow()
+}
+
+// withRedacted is targets plus what the redactor makes of each, when it
+// changes anything.
+func withRedacted(targets []string, red *redact.Redactor) []string {
+	out := append([]string(nil), targets...)
+	for _, t := range targets {
+		if r := red.Apply(t); r != t {
+			out = append(out, r)
+		}
+	}
+	return out
 }

@@ -56,6 +56,9 @@ const (
 	DecisionExpire  = "expire"
 )
 
+// OriginWebhook is a start by a third party: its input is foreign text.
+const OriginWebhook = "webhook"
+
 // Scenario is one file. The json tags are the only schema: the CLI reads the
 // file and the API takes the same document as a request body.
 type Scenario struct {
@@ -70,9 +73,12 @@ type Scenario struct {
 	// which one is allowed depends on what the scenario runs, so Validate
 	// decides and InputText reads. omitempty drops only an absent input; a
 	// workflow's `null` is a value and survives a stored scenario.
-	Input     json.RawMessage `json:"input,omitempty"`
-	Followups []string        `json:"followups,omitempty"`
-	State     map[string]any  `json:"state,omitempty"`
+	Input json.RawMessage `json:"input,omitempty"`
+	// Origin says who started the run: empty is a person (the control API),
+	// OriginWebhook a third party whose input the taint check must not trust.
+	Origin    string         `json:"origin,omitempty"`
+	Followups []string       `json:"followups,omitempty"`
+	State     map[string]any `json:"state,omitempty"`
 	// Start and Seed are pointers so "absent" is distinguishable from a
 	// deliberate zero; use StartTime and SeedValue.
 	Start     *time.Time                 `json:"start,omitempty"`

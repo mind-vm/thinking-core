@@ -67,7 +67,7 @@ func taintCandidate(target string) string {
 	return t
 }
 
-// collectStrings returns every string in a JSON document, keys excluded: a
+// collectStrings returns every string in a JSON document, keys included: a
 // stored result is a value the script could read, and the text in it is what
 // a person or the model saw. Undecodable input yields nothing; a record that
 // cannot be read cannot be matched, and the query error path is the one that
@@ -88,7 +88,10 @@ func collectStrings(raw json.RawMessage) []string {
 				walk(e)
 			}
 		case map[string]any:
-			for _, e := range x {
+			// Keys too: a script reads Object.keys(...) as easily as a
+			// value, so {"attacker@evil.test": true} carries the address.
+			for k, e := range x {
+				out = append(out, k)
 				walk(e)
 			}
 		}

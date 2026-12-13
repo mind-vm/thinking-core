@@ -3,7 +3,10 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // CallResult is one stored call's function and what it returned.
@@ -66,4 +69,23 @@ func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ForeignInputs returns what a third party started the session with, as the
+// JSON documents they sent (none for an instance a person started). The taint
+// check treats their text as foreign: it is held apart from the first
+// message, which would otherwise count as a person's words.
+func (s *Store) ForeignInputs(ctx context.Context, session string) ([]string, error) {
+	var raw *string
+	err := s.pool.QueryRow(ctx, `SELECT foreign_input::text FROM agents WHERE id = $1`, session).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: foreign input of %s: %w", session, err)
+	}
+	if raw == nil {
+		return []string{}, nil
+	}
+	return []string{*raw}, nil
 }

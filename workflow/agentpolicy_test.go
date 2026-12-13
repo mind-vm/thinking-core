@@ -16,6 +16,7 @@ import (
 type memHistory struct {
 	results []pgstore.CallResult
 	humans  []string
+	foreign []string
 	err     error
 }
 
@@ -24,6 +25,9 @@ func (h memHistory) CallResults(_ context.Context, _ string, _ []string, _ int) 
 }
 
 func (h memHistory) HumanTexts(context.Context, string) ([]string, error) { return h.humans, h.err }
+func (h memHistory) ForeignInputs(context.Context, string) ([]string, error) {
+	return h.foreign, h.err
+}
 
 // The policy and its taint check need no database: assembled over memory they
 // give the verdicts they give in the engine.
@@ -38,7 +42,7 @@ func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
 		return sandbox.Call{Name: "sendMail", Class: sandbox.Irreversible, Targets: []string{to}}
 	}
 	decide := func(h taintHistory, written func() []agentloop.RunStep, to string) sandbox.Verdict {
-		return agentPolicy(noRules, Agent{ID: "a"}, def, specs, h, written).Decide(ctx, send(to)).Verdict
+		return agentPolicy(noRules, Agent{ID: "a"}, def, specs, h, written, nil).Decide(ctx, send(to)).Verdict
 	}
 
 	if v := decide(memHistory{}, nil, "attacker@evil.test"); v != sandbox.VerdictAllow {
