@@ -261,7 +261,8 @@ func TestTriggers_RepublishKeepsOrMovesTheSlot(t *testing.T) {
 	before := r.triggerState("w", "same").NextFireAt
 	// Later in the day: a schedule recomputed from now would not change here,
 	// but one that changed would, and the old one must not be recomputed.
-	clk.set(t0.Add(5 * time.Hour))
+	// (Before 03:00: a slot that is already due is kept, see the test below.)
+	clk.set(t0.Add(2 * time.Hour))
 	r.publishTriggers("w",
 		CronTrigger{Name: "same", Schedule: "0 3 * * *", Input: json.RawMessage(`1`)},
 		CronTrigger{Name: "moved", Schedule: "0 9 * * *"})
@@ -308,4 +309,70 @@ func TestTriggers_PeriodicJobRunsOnStart(t *testing.T) {
 	eventually(t, "the tick that runs on start to start the due slot", wait, func() bool {
 		return r.count(`SELECT count(*) FROM trigger_runs WHERE status = 'started'`) == 1
 	})
+	// Its own queue, so a backlog of phases cannot make a slot late.
+	if n := r.count(`SELECT count(*) FROM river_job WHERE kind = 'trigger_tick' AND queue = 'triggers'`); n < 1 {
+		t.Errorf("the tick did not run in its own queue (%d jobs)", n)
+	}
+}
+
+// More slots passed than the engine counts: still one start, for the latest.
+func TestTriggers_MissedOncePastTheCountStartsOnlyTheLatest(t *testing.T) {
+	r, _ := newTriggerRig(t)
+	r.publishTriggers("w", CronTrigger{Name: "m", Schedule: "* * * * *", Overlap: "allow"})
+	at := t0.Add(8 * 24 * time.Hour) // 11520 slots
+	r.fire(r.eng, at)
+	if n := r.count(`SELECT count(*) FROM agents`); n != 1 {
+		t.Fatalf("%d instances after an 8 day outage, want exactly 1", n)
+	}
+	s := r.triggerState("w", "m")
+	if len(s.Runs) != 1 || !s.Runs[0].Slot.Equal(at) || s.Runs[0].Missed < maxSlotsCounted {
+		t.Errorf("runs = %+v, want one start of the latest slot %s standing for at least %d", s.Runs, at, maxSlotsCounted)
+	}
+	if want := at.Add(time.Minute); !s.NextFireAt.Equal(want) {
+		t.Errorf("next = %s, want %s", s.NextFireAt, want)
+	}
+	// And the next tick has nothing stale left to start.
+	r.fire(r.eng, at.Add(time.Minute))
+	if n := r.count(`SELECT count(*) FROM agents`); n != 2 {
+		t.Errorf("%d instances after the next minute, want 2", n)
+	}
+}
+
+// A slot that is due but has not been ticked yet survives a republish that
+// rewrites the schedule's text.
+func TestTriggers_RepublishWithAChangedScheduleKeepsADueSlot(t *testing.T) {
+	r, clk := newTriggerRig(t)
+	r.publishTriggers("w", CronTrigger{Name: "a", Schedule: "0 9 * * *"})
+	clk.set(t0.Add(9*time.Hour + 20*time.Second))
+	r.publishTriggers("w", CronTrigger{Name: "a", Schedule: "0 9 * * *", TZ: "Etc/UTC"})
+	r.fire(r.eng, clk.now())
+	s := r.triggerState("w", "a")
+	if len(s.Runs) != 1 || s.Runs[0].Status != RunStarted || !s.Runs[0].Slot.Equal(t0.Add(9*time.Hour)) {
+		t.Fatalf("runs = %+v, want the 09:00 slot started", s.Runs)
+	}
+	if n := r.count(`SELECT count(*) FROM agents`); n != 1 {
+		t.Errorf("%d instances, want 1", n)
+	}
+}
+
+func TestTriggers_RunsAreKeptNinetyDays(t *testing.T) {
+	r, _ := newTriggerRig(t)
+	r.publishTriggers("w", CronTrigger{Name: "a", Schedule: "@daily"})
+	var id string
+	if err := r.pool.QueryRow(context.Background(), `SELECT id::text FROM cron_triggers`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	for i, age := range []time.Duration{91 * 24 * time.Hour, 89 * 24 * time.Hour} {
+		if _, err := r.pool.Exec(context.Background(),
+			`INSERT INTO trigger_runs (trigger_id, slot, status, created_at) VALUES ($1, $2, 'missed', $3)`,
+			id, t0.Add(time.Duration(i)*time.Hour), t0.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := r.eng.purgeTriggerRuns(context.Background()); err != nil || n != 1 {
+		t.Fatalf("purged %d, %v; want the 91 day old one only", n, err)
+	}
+	if n := r.count(`SELECT count(*) FROM trigger_runs`); n != 1 {
+		t.Errorf("%d runs left, want 1", n)
+	}
 }

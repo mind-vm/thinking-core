@@ -107,14 +107,119 @@ func (c *CronTrigger) normalize() {
 	}
 }
 
-// parse returns the schedule and zone of a trigger that has been normalized.
-func (c CronTrigger) parse() (cron.Schedule, *time.Location, error) {
+// starBit is robfig's mark on a field written as `*` or `*/n`. It is
+// unexported there; TestSlots_StarBit pins the value against the library.
+const starBit = 1 << 63
+
+// slots is a parsed schedule that knows how to read it in a zone.
+//
+// A schedule with a fixed hour ("30 2 * * *") means a wall-clock time, as in
+// Vixie cron: the clock reads 02:30 once a day, so it starts once a day. Plain
+// instants would start it twice on the autumn changeover and never on the
+// spring one. A schedule over every hour ("0 * * * *", "*/15 * * * *") and
+// "@every" count instants: an hourly job keeps firing through the repeated
+// hour and the gap.
+type slots struct {
+	sched cron.Schedule
+	loc   *time.Location
+	// wall is set when the hour field is fixed.
+	wall *cron.SpecSchedule
+}
+
+// next is the first slot strictly after prev, in UTC; zero if there is none.
+func (s *slots) next(prev time.Time) time.Time {
+	if s.wall == nil {
+		n := s.sched.Next(prev.In(s.loc))
+		if n.IsZero() {
+			return n
+		}
+		return n.UTC()
+	}
+	// The schedule is read on the wall-clock calendar, as UTC values so that
+	// robfig sees no changeover at all. Starting a few hours early finds a
+	// slot that the gap moved later than prev (02:30 shown at 03:30); the
+	// instants that are not after prev are rejected below and the walk goes on.
+	l := prev.In(s.loc)
+	w := time.Date(l.Year(), l.Month(), l.Day(), l.Hour(), l.Minute(), l.Second(), 0, time.UTC).Add(-3 * time.Hour)
+	for range 64 {
+		n := s.wall.Next(w)
+		if n.IsZero() {
+			return n
+		}
+		if at := wallToInstant(n, s.loc); at.After(prev) {
+			return at
+		}
+		w = n
+	}
+	return time.Time{}
+}
+
+// wallToInstant is the instant a wall-clock reading (given as UTC fields) is
+// in loc, with the changeovers decided here and not left to time.Date: a time
+// that happens twice is its first occurrence, and a time that does not exist
+// is read with the offset from before the gap, which shows it later by the
+// length of the gap (02:30 becomes 03:30 in Berlin).
+func wallToInstant(w time.Time, loc *time.Location) time.Time {
+	_, before := w.Add(-24 * time.Hour).In(loc).Zone()
+	_, after := w.Add(24 * time.Hour).In(loc).Zone()
+	var found []time.Time
+	for _, off := range []int{before, after} {
+		at := w.Add(-time.Duration(off) * time.Second)
+		l := at.In(loc)
+		if l.Year() == w.Year() && l.Month() == w.Month() && l.Day() == w.Day() && l.Hour() == w.Hour() && l.Minute() == w.Minute() {
+			found = append(found, at)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return w.Add(-time.Duration(before) * time.Second).UTC()
+	case 2:
+		if found[1].Before(found[0]) {
+			return found[1].UTC()
+		}
+	}
+	return found[0].UTC()
+}
+
+// latest is the last slot at or before now and the one after it, found by
+// walking from a start that is moved further back until the walk fits under
+// the cap. It is for a gap so long that counting the slots one by one is not
+// worth it.
+func (s *slots) latest(now time.Time) (slot, next time.Time, ok bool) {
+	for k := time.Hour; k < 1000*24*time.Hour; k *= 2 {
+		slot = s.next(now.Add(-k))
+		if slot.IsZero() || slot.After(now) {
+			continue
+		}
+		next = s.next(slot)
+		steps := 0
+		for !next.IsZero() && !next.After(now) && steps < maxSlotsCounted {
+			slot, next = next, s.next(next)
+			steps++
+		}
+		if steps < maxSlotsCounted {
+			return slot, next, true
+		}
+	}
+	return time.Time{}, time.Time{}, false
+}
+
+// everyHour reads the hour field of a five-field schedule: robfig drops its
+// star mark for "*/2", but "every second hour" is still a count of instants,
+// not a wall-clock time.
+func everyHour(spec string) bool {
+	f := strings.Fields(spec)
+	return len(f) == 5 && (strings.HasPrefix(f[1], "*") || strings.HasPrefix(f[1], "?"))
+}
+
+// parse returns the schedule of a trigger that has been normalized.
+func (c CronTrigger) parse() (*slots, error) {
 	spec := strings.TrimSpace(c.Schedule)
 	if spec == "" {
-		return nil, nil, errors.New("schedule is empty")
+		return nil, errors.New("schedule is empty")
 	}
 	if strings.HasPrefix(spec, "CRON_TZ=") || strings.HasPrefix(spec, "TZ=") {
-		return nil, nil, errors.New(`the schedule must not carry CRON_TZ= or TZ=: give the zone in "tz"`)
+		return nil, errors.New(`the schedule must not carry CRON_TZ= or TZ=: give the zone in "tz"`)
 	}
 	tz := c.TZ
 	if tz == "" {
@@ -122,41 +227,45 @@ func (c CronTrigger) parse() (cron.Schedule, *time.Location, error) {
 	}
 	// "Local" would make a schedule mean whatever the server's zone is.
 	if tz == "Local" {
-		return nil, nil, errors.New(`tz "Local" depends on the server; name an IANA zone such as "Europe/Berlin"`)
+		return nil, errors.New(`tz "Local" depends on the server; name an IANA zone such as "Europe/Berlin"`)
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tz %q is not an IANA zone name", tz)
+		return nil, fmt.Errorf("tz %q is not an IANA zone name", tz)
 	}
 	sched, err := cronParser.Parse(spec)
 	if err != nil {
-		return nil, nil, fmt.Errorf("schedule %q: %v", spec, err)
+		return nil, fmt.Errorf("schedule %q: %v", spec, err)
 	}
 	if every, ok := sched.(cron.ConstantDelaySchedule); ok && every.Delay < minEveryInterval {
-		return nil, nil, fmt.Errorf("schedule %q fires every %s; the tick runs every %s, so the shortest interval is %s", spec, every.Delay, triggerTickEvery, minEveryInterval)
+		return nil, fmt.Errorf("schedule %q fires every %s; the tick runs every %s, so the shortest interval is %s", spec, every.Delay, triggerTickEvery, minEveryInterval)
 	}
-	if sched.Next(time.Now().In(loc)).IsZero() {
-		return nil, nil, fmt.Errorf("schedule %q never fires (a day that no month has?)", spec)
+	out := &slots{sched: sched, loc: loc}
+	if sp, ok := sched.(*cron.SpecSchedule); ok && sp.Hour&starBit == 0 && !everyHour(spec) {
+		out.wall = sp
 	}
-	return sched, loc, nil
+	if out.next(time.Now()).IsZero() {
+		return nil, fmt.Errorf("schedule %q never fires (a day that no month has?)", spec)
+	}
+	return out, nil
 }
 
 // NextFires lists the next n times the trigger fires after from, in UTC. It is
 // what an author reads to see that a schedule means what they meant.
 func NextFires(c CronTrigger, from time.Time, n int) ([]time.Time, error) {
 	c.normalize()
-	sched, loc, err := c.parse()
+	sched, err := c.parse()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]time.Time, 0, n)
-	t := from.In(loc)
+	t := from
 	for len(out) < n {
-		t = sched.Next(t)
+		t = sched.next(t)
 		if t.IsZero() {
 			break
 		}
-		out = append(out, t.UTC())
+		out = append(out, t)
 	}
 	return out, nil
 }
@@ -199,7 +308,7 @@ func checkTriggers(d *Definition) error {
 			return fmt.Errorf("triggers: %s: the input must be JSON: %v", c.Name, err)
 		}
 		c.Input = canon
-		if _, _, err := c.parse(); err != nil {
+		if _, err := c.parse(); err != nil {
 			return fmt.Errorf("triggers: %s: %v", c.Name, err)
 		}
 	}
@@ -244,29 +353,44 @@ func syncCronTriggers(ctx context.Context, tx pgx.Tx, tenantID string, d Definit
 		return fmt.Errorf("workflow: drop triggers: %w", err)
 	}
 	for _, c := range d.Triggers.Cron {
-		sched, loc, err := c.parse()
+		sched, err := c.parse()
 		if err != nil {
 			return err
 		}
-		next := sched.Next(now.In(loc)).UTC()
+		next := sched.next(now)
 		if next.IsZero() {
 			return fmt.Errorf("%w: definition %s: trigger %s never fires", ErrInvalidDefinition, d.ID, c.Name)
 		}
-		// next_fire_at is only replaced when the schedule or zone differ.
+		// next_fire_at is only replaced when the schedule or zone differ, and
+		// then not if the old one is already due: that slot has not been
+		// ticked yet, and replacing it would lose it. trigger_runs' key keeps
+		// it from being started twice.
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO cron_triggers (tenant_id, definition_id, name, schedule, tz, input, overlap, missed, source_version, next_fire_at)
 			 VALUES ($1, $2, $3, $4, $5, $6::json, $7, $8, $9, $10)
 			 ON CONFLICT (tenant_id, definition_id, name) DO UPDATE SET
 			   input = EXCLUDED.input, overlap = EXCLUDED.overlap, missed = EXCLUDED.missed,
 			   source_version = EXCLUDED.source_version,
-			   next_fire_at = CASE WHEN cron_triggers.schedule = EXCLUDED.schedule AND cron_triggers.tz = EXCLUDED.tz
+			   next_fire_at = CASE WHEN (cron_triggers.schedule = EXCLUDED.schedule AND cron_triggers.tz = EXCLUDED.tz)
+			                         OR cron_triggers.next_fire_at <= $11
 			                       THEN cron_triggers.next_fire_at ELSE EXCLUDED.next_fire_at END,
 			   schedule = EXCLUDED.schedule, tz = EXCLUDED.tz`,
-			tenantID, d.ID, c.Name, strings.TrimSpace(c.Schedule), c.TZ, string(c.Input), c.Overlap, c.Missed, d.Version, next); err != nil {
+			tenantID, d.ID, c.Name, strings.TrimSpace(c.Schedule), c.TZ, string(c.Input), c.Overlap, c.Missed, d.Version, next, now); err != nil {
 			return fmt.Errorf("workflow: save trigger %s: %w", c.Name, err)
 		}
 	}
 	return nil
+}
+
+// triggerRunsKept is how long a decided slot stays readable. Ninety days is a
+// quarter of history for "why did it not run" and bounds a minutely trigger to
+// about 130k rows; without it the table grows for as long as the trigger lives.
+const triggerRunsKept = 90 * 24 * time.Hour
+
+// purgeTriggerRuns drops decided slots older than triggerRunsKept.
+func (e *Engine) purgeTriggerRuns(ctx context.Context) (int64, error) {
+	tag, err := e.pool.Exec(ctx, `DELETE FROM trigger_runs WHERE created_at < $1`, e.now().Add(-triggerRunsKept))
+	return tag.RowsAffected(), err
 }
 
 // TriggerTickArgs is the periodic job that fires what is due. It is leader-local
@@ -276,8 +400,16 @@ type TriggerTickArgs struct{}
 func (TriggerTickArgs) Kind() string { return "trigger_tick" }
 
 func (TriggerTickArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: QueueAgents, MaxAttempts: 3}
+	return river.InsertOpts{Queue: QueueTriggers, MaxAttempts: 3}
 }
+
+// QueueTriggers is the River queue trigger_tick runs in. Its own queue, not a
+// higher priority: River's priorities run 1 to 4 and phase jobs already take
+// the highest (1, the default), so the only way to outrank them would be to
+// move every phase down. A queue of its own never waits behind a phase backlog,
+// and with missed=skip a slot that is on time is not recorded as missed because
+// the tick sat in line.
+const QueueTriggers = "triggers"
 
 type triggerTickWorker struct {
 	river.WorkerDefaults[TriggerTickArgs]
@@ -369,7 +501,7 @@ func (e *Engine) fireDueTriggers(ctx context.Context, now time.Time) (int, error
 // fireTrigger acts on the slots of one locked, due trigger.
 func (e *Engine) fireTrigger(ctx context.Context, tx pgx.Tx, t dueTrigger, now time.Time) error {
 	c := CronTrigger{Name: t.name, Schedule: t.schedule, TZ: t.tz}
-	sched, loc, err := c.parse()
+	sched, err := c.parse()
 	if err != nil {
 		// Stored rows were checked at publish; this is a zone database that
 		// lost a name. Failing loudly is better than guessing a slot.
@@ -378,10 +510,21 @@ func (e *Engine) fireTrigger(ctx context.Context, tx pgx.Tx, t dueTrigger, now t
 	// Every slot from the stored one up to now. Only the last one starts
 	// anything; the others are what "missed" counts.
 	slot, count := t.nextFireAt, 1
-	next := sched.Next(slot.In(loc))
+	next := sched.next(slot)
 	for !next.IsZero() && !next.After(now) && count < maxSlotsCounted {
-		slot, count = next.UTC(), count+1
-		next = sched.Next(slot.In(loc))
+		slot, count = next, count+1
+		next = sched.next(slot)
+	}
+	if !next.IsZero() && !next.After(now) {
+		// Past the cap the walk is no longer the latest slot, and starting
+		// that one and then the current one would be two starts for one gap.
+		// Look for the latest slot from nearer to now; the count is then
+		// only known to be at least the cap.
+		var ok bool
+		if slot, next, ok = sched.latest(now); !ok {
+			return fmt.Errorf("trigger %s of %s: no slot found near %s", t.name, t.definitionID, now)
+		}
+		count = maxSlotsCounted + 1
 	}
 	if next.IsZero() {
 		return fmt.Errorf("trigger %s of %s has no slot after %s", t.name, t.definitionID, slot)

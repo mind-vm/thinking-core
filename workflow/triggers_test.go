@@ -91,9 +91,9 @@ func TestNextFires(t *testing.T) {
 	}
 }
 
-// DST is documented, not decided: these tests pin what robfig/cron v3.0.1
-// does on the two Europe/Berlin changeovers, so that an upgrade that changes
-// it is a test failure and not a surprise at 03:00.
+// A schedule with a fixed hour is a wall-clock time (Vixie cron): once a day
+// through both Berlin changeovers. One over every hour counts instants. This
+// pins both, and the star bit the choice reads from robfig.
 func TestNextFires_DSTBerlin(t *testing.T) {
 	fires := func(sched, from string, n int) []string {
 		t.Helper()
@@ -113,21 +113,41 @@ func TestNextFires_DSTBerlin(t *testing.T) {
 			t.Errorf("%s:\n got %v\nwant %v", name, got, want)
 		}
 	}
-	// Spring forward 2026-03-29: 02:00 CET jumps to 03:00 CEST, so 02:30
-	// does not exist that day. robfig skips a time that does not exist
-	// (it does not move it to 03:30): the day has no fire.
-	eq("02:30 on the spring day is skipped", fires("30 2 * * *", "2026-03-28T00:00:00Z", 3),
-		"2026-03-28T01:30:00Z", "2026-03-30T00:30:00Z", "2026-03-31T00:30:00Z")
-	// An hourly schedule has no gap: 01:00 CET, then 03:00 CEST.
+	// Spring forward 2026-03-29: 02:30 does not exist. The day still has its
+	// run, at 03:30 CEST (01:30Z), the same instant as the day before.
+	eq("02:30 on the spring day runs at 03:30", fires("30 2 * * *", "2026-03-28T00:00:00Z", 3),
+		"2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z")
+	// From inside the shifted slot's own hour: the slot after 03:10 is 03:30.
+	eq("a start from 03:10 CEST still finds the shifted 03:30", fires("30 2 * * *", "2026-03-29T01:10:00Z", 2),
+		"2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z")
+	// 02:00 is moved to 03:00, where 03:00 already is: one run, not two.
+	eq("02:00 and 03:00 on the spring day are one run", fires("0 2,3 * * *", "2026-03-29T00:00:00Z", 2),
+		"2026-03-29T01:00:00Z", "2026-03-30T00:00:00Z")
+	// Fall back 2026-10-25: 02:30 happens twice; the first is the run.
+	eq("02:30 on the autumn day runs once", fires("30 2 * * *", "2026-10-24T00:00:00Z", 3),
+		"2026-10-24T00:30:00Z", "2026-10-25T00:30:00Z", "2026-10-26T01:30:00Z")
+	// Over every hour the schedule counts instants: hourly keeps going through
+	// the gap and fires in both repeated hours.
 	eq("hourly crosses the spring gap", fires("0 * * * *", "2026-03-29T00:00:00Z", 3),
 		"2026-03-29T01:00:00Z", "2026-03-29T02:00:00Z", "2026-03-29T03:00:00Z")
-	// Fall back 2026-10-25: 03:00 CEST becomes 02:00 CET, so 02:30 happens
-	// twice. robfig fires it twice (CEST, then CET: 00:30Z and 01:30Z), so a
-	// daily 02:30 schedule starts two instances that day, one per slot.
-	eq("02:30 on the autumn day fires twice", fires("30 2 * * *", "2026-10-24T00:00:00Z", 3),
-		"2026-10-24T00:30:00Z", "2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z")
-	// Hourly fires through the repeated hour: 02:00 CEST and 02:00 CET are
-	// two fires, one hour apart.
 	eq("hourly through the repeated hour", fires("0 * * * *", "2026-10-25T00:00:00Z", 3),
 		"2026-10-25T01:00:00Z", "2026-10-25T02:00:00Z", "2026-10-25T03:00:00Z")
+	eq("*/2 hours counts instants too", fires("0 */2 * * *", "2026-10-25T00:00:00Z", 2),
+		"2026-10-25T01:00:00Z", "2026-10-25T03:00:00Z") // 02:00 CET (the repeated hour), 04:00 CET
+}
+
+func TestSlots_StarBit(t *testing.T) {
+	cases := map[string]bool{ // schedule: reads the wall clock
+		"30 2 * * *": true, "0 2,3 * * *": true, "@daily": true, "*/15 2 * * *": true,
+		"0 * * * *": false, "0 */2 * * *": false, "@hourly": false, "@every 5m": false,
+	}
+	for spec, wall := range cases {
+		s, err := CronTrigger{Name: "a", Schedule: spec, TZ: "Europe/Berlin"}.parse()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.wall != nil; got != wall {
+			t.Errorf("%s: wall-clock = %v, want %v", spec, got, wall)
+		}
+	}
 }

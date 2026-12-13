@@ -289,6 +289,9 @@ func New(opts Options) (*Engine, error) {
 		cfg.Queues = map[string]river.QueueConfig{
 			QueueAgents:  {MaxWorkers: opts.Workers},
 			QueueEffects: {MaxWorkers: opts.EffectWorkers},
+			// One at a time: a tick that overlaps itself only contends for
+			// the same rows.
+			QueueTriggers: {MaxWorkers: 1},
 			// Its own queue: model probes will be long, and an agent must
 			// never wait behind a test.
 			QueueSimulations: {MaxWorkers: opts.SimulationWorkers},

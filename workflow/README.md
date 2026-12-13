@@ -248,9 +248,17 @@ nothing ticked and records how many (`missed`), `skip` starts none. It starts
 the version that was latest when the trigger was published; a killed version is
 refused with the reason in `trigger_runs`, and publishing a new version re-arms
 it (a schedule that did not change keeps its next slot). The input is the
-publisher's own, so it is an ordinary start, not a foreign one. DST: robfig/cron
-skips a local time that does not exist (02:30 on the spring day) and fires one
-that happens twice (02:30 on the autumn day) twice; `triggers next` shows it.
+publisher's own, so it is an ordinary start, not a foreign one. DST: a schedule with a fixed hour
+(`30 2 * * *`, `@daily`) is a wall-clock time as in Vixie cron, so it runs once a
+day through both changeovers: on the autumn day at the first 02:30, on the spring
+day, when 02:30 does not exist, at 03:30. A schedule over every hour (`0 * * * *`,
+`0 */2 * * *`) and `@every` count instants, so an hourly job also fires in the
+repeated hour; `triggers next` shows the times. `overlap: skip` with an instance
+that waits for days (a signal, an approval) blocks every slot until it ends; use
+`allow`, or end the instance. A trigger that was due and not yet ticked keeps its
+slot when a publish changes the schedule text. Decided slots are kept 90 days.
+Slots missed beyond 10000 start only the latest, with `missed` recorded as at
+least 10000. The tick runs in its own River queue (`triggers`).
 `GET /v1/definitions/{id}/triggers` shows each trigger's state and last 20
 runs. Migration 0020 adds the tables and `definitions.triggers`.
 
