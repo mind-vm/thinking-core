@@ -1,5 +1,5 @@
-# Ist die Rechnung nach 30 Tagen nicht bezahlt, geht genau eine Erinnerung
-# hinaus. Die Frist läuft auf der virtuellen Uhr, nicht in echter Zeit.
+# Kommt keine Zahlung, läuft das Warten nach 30 Tagen ab, und es geht genau
+# eine Erinnerung hinaus. Die Frist läuft auf der virtuellen Uhr, nicht in echter Zeit.
 name: nicht_bezahlt_erinnerung
 workflow: rechnungsfreigabe
 input:
@@ -7,8 +7,6 @@ input:
 agents:
   klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 4200, email: "buchhaltung@mueller.example" } }
   anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung." } }
-functions:
-  zahlungsstatus: { returns: { bezahlt: false } }
 expect:
   status: completed
   stages: [prüfung, rechnung, versand, zahlung]

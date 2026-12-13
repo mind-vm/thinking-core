@@ -2,7 +2,6 @@ package flowstate
 
 import (
 	"testing"
-	"time"
 )
 
 const (
@@ -19,8 +18,7 @@ const (
 	nStage3   = "versand/stage:versand"
 	nNotify1  = "versand/effect:notify"
 	nStage4   = "zahlung/stage:zahlung"
-	nSleep    = "zahlung/wait:1"
-	nPaid     = "zahlung/code:zahlungsstatus"
+	nSleep    = "zahlung/wait:signal zahlungseingang"
 	nPaidBr   = "zahlung/branch:bezahlt"
 	nEndPaid  = "zahlung/end:1"
 	nNotify2  = "zahlung/effect:notify"
@@ -96,6 +94,9 @@ func finishUnderLimit(t *testing.T, code string, status string) *run {
 	r := newRun(t, code, "run-1")
 	r.agent(`agent("klassifizieren"`).stage(`stage("prüfung"`)
 	r.stage(`stage("rechnung"`).call(`createInvoice(k`, "createInvoice", "allow")
+	// The key has no node on the diagram, and its call account must not
+	// disturb the ones that have.
+	r.call(`correlate(rechnung.id`, "wf.correlate", "allow")
 	r.call(`agent("anschreiben"`, "wf.spawn", "allow")
 	r.add(Event{Type: "agent_started", Keyed: true, Name: "anschreiben"})
 	spawn := r.events[len(r.events)-1]
@@ -106,8 +107,7 @@ func finishUnderLimit(t *testing.T, code string, status string) *run {
 	r.add(Event{Type: "effect_queued", Keyed: true, Name: "notify"})
 	r.add(Event{Type: "effect_delivered", Keyed: true, Name: "notify"})
 	r.stage(`stage("zahlung"`)
-	r.call(`sleep(input`, "wf.wait", "allow")
-	r.call(`zahlungsstatus(rechnung`, "zahlungsstatus", "allow")
+	r.call(`signal("zahlungseingang"`, "wf.signal", "allow")
 	r.call(`notify(k.email, "Zahlungserinnerung`, "notify", "allow")
 	r.add(Event{Type: "effect_queued", Keyed: true, Name: "notify"})
 	return r
@@ -119,7 +119,7 @@ func TestUnderLimitCompleted(t *testing.T) {
 	r := finishUnderLimit(t, code, "completed")
 	st := Fold(g, AgentView{Status: "completed"}, r.events)
 
-	for _, id := range []string{nClassify, nStage1, nBranch, nStage2, nInvoice, nWrite, nJoin, nStage3, nNotify1, nStage4, nSleep, nPaid, nPaidBr, nEndOpen} {
+	for _, id := range []string{nClassify, nStage1, nBranch, nStage2, nInvoice, nWrite, nJoin, nStage3, nNotify1, nStage4, nSleep, nPaidBr, nEndOpen} {
 		status(t, st, id, StatusDone)
 	}
 	status(t, st, nNotify2, StatusQueued)
@@ -200,15 +200,14 @@ func TestAllTimeout(t *testing.T) {
 	golden(t, "all_timeout", st)
 }
 
-func TestSleepingShowsWhenItWakes(t *testing.T) {
+func TestWaitingForThePaymentSaysSo(t *testing.T) {
 	code := readExample(t)
 	r := finishUnderLimit(t, code, "")
-	r.events = r.events[:len(r.events)-3] // back to the sleep
-	r.call(`sleep(input`, "wf.wait", "suspended")
-	wake := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	st := Fold(generate(t, code), AgentView{Status: "sleeping", WakeAt: &wake}, r.events)
-	if n := st.Nodes[nSleep]; n.Status != StatusRunning || n.Message != "wartet bis 2026-01-02T03:04:05Z" {
-		t.Errorf("sleep = %+v", n)
+	r.events = r.events[:len(r.events)-3] // back to the signal
+	r.call(`signal("zahlungseingang"`, "wf.signal", "suspended")
+	st := Fold(generate(t, code), AgentView{Status: "waiting"}, r.events)
+	if n := st.Nodes[nSleep]; n.Status != StatusRunning || n.Message != "wartet auf Signal „zahlungseingang“" {
+		t.Errorf("signal wait = %+v", n)
 	}
 }
 

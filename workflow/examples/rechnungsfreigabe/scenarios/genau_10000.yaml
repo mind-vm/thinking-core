@@ -6,8 +6,8 @@ input:
 agents:
   klassifizieren: { returns: { kunde: "Schmidt AG", betrag: 10000, email: "kreditoren@schmidt.example" } }
   anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung." } }
-functions:
-  zahlungsstatus: { returns: { bezahlt: true } }
+signals:
+  - { name: zahlungseingang, at: 5d, payload: { rechnung: R-0001 } }
 expect:
   status: completed
   output: { status: bezahlt, rechnung: R-0001 }

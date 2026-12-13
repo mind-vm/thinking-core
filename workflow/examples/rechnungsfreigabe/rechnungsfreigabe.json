@@ -4,6 +4,6 @@
   "description": "Auftrag klassifizieren, ab 10 000 EUR Freigabe durch finance, Rechnung buchen und versenden, nach der Mahnfrist erinnern.",
   "code_file": "workflow.js",
   "agents": ["klassifizieren@1", "anschreiben@1"],
-  "packs": ["createInvoice", "zahlungsstatus", "notify"],
+  "packs": ["createInvoice", "notify"],
   "allow_irreversible": ["notify"]
 }

@@ -153,7 +153,7 @@ func TestFlowStateOfTheLeadExample(t *testing.T) {
 		}
 	}
 	st, _ = flowState(t, e, tok, a.ID)
-	for _, id := range []string{"prüfung/approval:finance", "rechnung/code:createInvoice", "rechnung/join:1", "versand/effect:notify", "zahlung/wait:1", "zahlung/code:zahlungsstatus"} {
+	for _, id := range []string{"prüfung/approval:finance", "rechnung/code:createInvoice", "rechnung/join:1", "versand/effect:notify", "zahlung/wait:signal zahlungseingang"} {
 		if got := st.Nodes[id].Status; got != flowstate.StatusDone {
 			t.Errorf("%s = %q (%s), want done", id, got, st.Nodes[id].Message)
 		}

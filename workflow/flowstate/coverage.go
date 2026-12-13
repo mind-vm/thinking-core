@@ -280,6 +280,12 @@ func viewOf(g *diagram.Graph, ix *index, r scenario.Result) runView {
 	})
 	for _, k := range keys {
 		c := last[k]
+		if c.Name == "wf.correlate" {
+			// Bookkeeping with no node on the diagram. Left to Locate it would
+			// find no node, and a call that finds none marks the whole run as
+			// not placeable and drops every edge of the coverage.
+			continue
+		}
 		sites := make([]diagram.Pos, 0, len(c.Sites))
 		for _, s := range c.Sites {
 			sites = append(sites, diagram.Pos{Line: s[0], Col: s[1]})

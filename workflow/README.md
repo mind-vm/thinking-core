@@ -157,6 +157,7 @@ it; `continueAsNew` is the way past it). The input is any JSON and is
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
 | `signal(name, {timeout?})` | waits for a message an outside system sent to this instance and returns its payload (an object); `null` when the timeout passed first. Signals of a name are taken first in, first out, one per call, and one sent before the call is waiting for it |
+| `correlate(key)` | gives this instance a business key (a string, an invoice number) that an outside system can address a signal to, with the workflow's name. A second live instance of the workflow with the same key, a malformed key, or a different key than the one already set throws an error the script can catch; the same key again does nothing. The key is free again when the instance ends. It has no node in the diagram |
 | `stage(name)` | a named section of the process, in the feed and in the report |
 | `when(label, condition)` | wraps every `if`, `switch` and `?:` test, so the flow can be drawn |
 | `continueAsNew(x)` | `return continueAsNew(x)`: ends this run and starts a fresh one with `x` as `input`, carried in state only |

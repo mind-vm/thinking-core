@@ -169,6 +169,9 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		if err := e.enqueueEffects(ctx, tx, s.Agent, s.Effects.staged()); err != nil {
 			return err
 		}
+		if err := e.writeCorrelations(ctx, tx, s.Agent, s.Effects.stagedCorrelations()); err != nil {
+			return err
+		}
 		// Not when the run ends here, for good (an end) or into the next run (an
 		// answer, which a continueAsNew turns into running): its children
 		// would be started only to be stopped, or left running for nobody.

@@ -24,7 +24,7 @@ var (
 	// all() is the fork's, the spawn in its callback the agent's.
 	start    = []string{"/agent:klassifizieren", "prüfung/stage:prüfung"}
 	booking  = []string{"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/agent:anschreiben", "rechnung/fork:1", "versand/stage:versand", "versand/effect:notify"}
-	followup = []string{"zahlung/stage:zahlung", "zahlung/wait:1", "zahlung/code:zahlungsstatus"}
+	followup = []string{"zahlung/stage:zahlung", "zahlung/wait:signal zahlungseingang"}
 	approval = []string{"prüfung/approval:finance"}
 )
 
@@ -84,6 +84,10 @@ func TestRunsMapToDiagramNodes(t *testing.T) {
 		var got []string
 		for _, c := range r.Runs[0].Calls {
 			if c.Agent != "" {
+				continue
+			}
+			if c.Name == "wf.correlate" {
+				// The instance's own key, which the diagram does not draw.
 				continue
 			}
 			var sites []diagram.Pos

@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
 	"github.com/mind-vm/thinking-core/workflow/internal/pgtest"
@@ -620,8 +623,9 @@ const exampleDir = "../../examples/rechnungsfreigabe"
 // bank says, what finance decides, and what must come out. If the engine and
 // the simulator drift apart, one of them fails this file.
 type rfCase struct {
-	sc       *scenario.Scenario
-	paid     bool
+	sc *scenario.Scenario
+	// pay is the payment the scenario has arrive, nil when none does.
+	pay      *scenario.SignalAnswer
 	decision string
 }
 
@@ -636,12 +640,10 @@ func loadRF(t *testing.T, name string) rfCase {
 		t.Fatalf("%s: %v", name, err)
 	}
 	c := rfCase{sc: sc}
-	if f, ok := sc.Functions["zahlungsstatus"]; ok {
-		var z struct{ Bezahlt bool }
-		if err := json.Unmarshal(f.Returns, &z); err != nil {
-			t.Fatal(err)
+	for i := range sc.Signals {
+		if sc.Signals[i].Name == "zahlungseingang" {
+			c.pay = &sc.Signals[i]
 		}
-		c.paid = z.Bezahlt
 	}
 	if a, ok := sc.Answers.Approvals["approve:finance"]; ok && len(a.Each) > 0 {
 		c.decision = a.Each[0].Decision
@@ -688,11 +690,11 @@ func subset(want, got any) bool {
 var wantNodes = map[string][]string{
 	"ueber_limit_freigegeben": {"/agent:klassifizieren", "prüfung/stage:prüfung", "prüfung/approval:finance",
 		"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/agent:anschreiben", "rechnung/fork:1",
-		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:1", "zahlung/code:zahlungsstatus"},
+		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:signal zahlungseingang"},
 	"ueber_limit_abgelehnt": {"/agent:klassifizieren", "prüfung/stage:prüfung", "prüfung/approval:finance"},
 	"nicht_bezahlt_erinnerung": {"/agent:klassifizieren", "prüfung/stage:prüfung",
 		"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/agent:anschreiben", "rechnung/fork:1",
-		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:1", "zahlung/code:zahlungsstatus",
+		"versand/stage:versand", "versand/effect:notify", "zahlung/stage:zahlung", "zahlung/wait:signal zahlungseingang",
 		"zahlung/effect:notify"},
 }
 
@@ -715,10 +717,15 @@ func feedNodes(t *testing.T, pool *pgxpool.Pool, id string, g *diagram.Graph) []
 		_ = rows.Scan(&raw)
 		var p struct {
 			Seq, Index int64
+			Name       string
 			Sites      [][2]int
 		}
 		if err := json.Unmarshal([]byte(raw), &p); err != nil {
 			t.Fatal(err)
+		}
+		if p.Name == "wf.correlate" {
+			// The instance's key has no node on the diagram.
+			continue
 		}
 		k := key{p.Seq, p.Index}
 		if _, ok := last[k]; !ok {
@@ -838,23 +845,30 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A sender with no worker of its own: the payment arrives from outside the
+	// engine's processes, through the same door an API route would use.
+	sender, err := workflow.New(workflow.Options{Pool: st.pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, name := range cases {
 		c := loaded[name]
 		t.Run(name, func(t *testing.T) {
-			if c.paid {
-				_ = os.WriteFile(filepath.Join(st.counts, "paid"), nil, 0o644)
-			} else {
-				_ = os.Remove(filepath.Join(st.counts, "paid"))
-			}
 			notifyBefore := count(t, st.counts, "notify")
 			invoicesBefore := count(t, st.counts, "createInvoice")
 
-			// A short Mahnfrist: the example's default is 30 days.
+			// A short Mahnfrist where nobody pays (the example's default is 30
+			// days), a long one where the payment is delivered below: the
+			// wait must end by the signal, not by its deadline.
 			var input map[string]any
 			if err := json.Unmarshal(c.sc.Input, &input); err != nil {
 				t.Fatal(err)
 			}
 			input["mahnfrist"] = 500
+			if c.pay != nil {
+				input["mahnfrist"] = 10 * 60 * 1000
+			}
 			var ag struct{ ID string }
 			if code := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "rechnungsfreigabe", "input": input}, &ag); code != http.StatusCreated {
 				t.Fatalf("start = %d", code)
@@ -874,6 +888,35 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 				approvals = list.Approvals
 				if code := call(fiona, "POST", "/v1/approvals/"+approvals[0]["id"].(string), map[string]bool{"approve": c.decision == scenario.DecisionApprove}, nil); code != http.StatusOK {
 					t.Fatalf("decide = %d", code)
+				}
+			}
+			if c.pay != nil {
+				// The payment comes from outside, addressed by the invoice
+				// number and not by the instance: the key the script
+				// registered with correlate().
+				var key string
+				for end := time.Now().Add(wait); key == "" && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					_ = st.pool.QueryRow(context.Background(), `SELECT coalesce(correlation_key, '') FROM agents WHERE id = $1`, ag.ID).Scan(&key)
+				}
+				if !regexp.MustCompile(`^R-\d{4}$`).MatchString(key) {
+					t.Fatalf("correlation key = %q, want the invoice number", key)
+				}
+				if _, err := sender.Signal(context.Background(), st.tenant, workflow.SignalSpec{
+					Definition: "rechnungsfreigabe", Key: "R-9999", Name: c.pay.Name, Payload: c.pay.Payload,
+				}); !errors.Is(err, workflow.ErrNotFound) {
+					t.Fatalf("a signal to a key nobody holds: %v, want ErrNotFound", err)
+				}
+				// Sent whether or not the instance has reached the wait yet: a
+				// signal that comes first is buffered and taken at the commit
+				// that would have left it waiting.
+				sent, err := sender.Signal(context.Background(), st.tenant, workflow.SignalSpec{
+					Definition: "rechnungsfreigabe", Key: key, Name: c.pay.Name, Payload: c.pay.Payload,
+				})
+				if err != nil {
+					t.Fatalf("signal by key: %v", err)
+				}
+				if sent.InstanceID != ag.ID {
+					t.Fatalf("the signal reached %s, want %s", sent.InstanceID, ag.ID)
 				}
 			}
 			st.waitStatus(base, ag.ID, "completed", wait)
@@ -898,6 +941,13 @@ func TestRechnungsfreigabeE2E(t *testing.T) {
 			}
 			if err != nil || !subset(wantOut, gotOut) {
 				t.Errorf("output = %s, scenario expects %s", *got.Output, want.Output)
+			}
+
+			// Unpaid means the wait ended by its deadline, and the log says so.
+			var timeouts int
+			_ = st.pool.QueryRow(context.Background(), `SELECT count(*) FROM events WHERE agent_id = $1 AND type = 'wait_timeout' AND payload->>'mode' = 'signal'`, ag.ID).Scan(&timeouts)
+			if wantTimeouts := map[bool]int{true: 1}[name == "nicht_bezahlt_erinnerung"]; (name == "nicht_bezahlt_erinnerung" || c.pay != nil) && timeouts != wantTimeouts {
+				t.Errorf("%d signal wait timeouts, want %d", timeouts, wantTimeouts)
 			}
 
 			rows, err := st.pool.Query(context.Background(), `SELECT payload->>'name' FROM events WHERE agent_id = $1 AND type = 'stage' ORDER BY id`, ag.ID)

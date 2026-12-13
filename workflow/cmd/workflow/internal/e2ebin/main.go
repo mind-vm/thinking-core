@@ -79,11 +79,9 @@ func gate() agentloop.Capability {
 	}
 }
 
-// rechnungsfreigabe is the example's host (createInvoice, zahlungsstatus,
-// notify) with every effect written to a file, because the process may be
-// killed and the evidence has to outlive it. notify.log holds one delivery key
-// per line, as before. A file named "paid" in the directory is the bank having
-// seen the payment: the test creates or removes it between instances.
+// rechnungsfreigabe is the example's host (createInvoice, notify) with every
+// effect written to a file, because the process may be killed and the evidence
+// has to outlive it. notify.log holds one delivery key per line, as before.
 func rechnungsfreigabe() (map[string]agentloop.Capability, map[string]workflow.Effect) {
 	dir := os.Getenv("E2E_COUNT_DIR")
 	appendLine := func(name, line string) error {
@@ -102,10 +100,6 @@ func rechnungsfreigabe() (map[string]agentloop.Capability, map[string]workflow.E
 			}
 			b, err := os.ReadFile(filepath.Join(dir, "createInvoice.log"))
 			return fmt.Sprintf("R-%04d", strings.Count(string(b), "\n")), err
-		},
-		Paid: func(string) (bool, error) {
-			_, err := os.Stat(filepath.Join(dir, "paid"))
-			return err == nil, nil
 		},
 		Send: func(_ context.Context, key, to, subject, _ string) error {
 			// The key alone on a line keeps count() honest; to and subject go

@@ -146,11 +146,12 @@ type stagedEffect struct {
 // that is dropped takes its intents with it, which is the point of staging
 // them instead of writing at once.
 type effectStage struct {
-	mu     sync.Mutex
-	items  []stagedEffect
-	stages []stagedStage
-	cont   *stagedContinue
-	spawns []stagedSpawn
+	mu           sync.Mutex
+	items        []stagedEffect
+	stages       []stagedStage
+	cont         *stagedContinue
+	spawns       []stagedSpawn
+	correlations []stagedCorrelate
 	// branches is what the script's when() calls decided in its current
 	// execution (see branchLog).
 	branches []branchHit

@@ -84,7 +84,14 @@ checked for a missed slot.
 - **Correlation** is by instance id or by business key. The key is
   `agents.correlation_key`, unique per (tenant, definition) among live
   instances (a partial unique index), set at start and later by
-  `correlate(key)` in the script.
+  `correlate(key)` in the script. `correlate` is staged like `stage`: its
+  `Validate` refuses a malformed key, a key another live instance of the
+  definition holds, and a key different from the one the instance already has
+  (a key is not changed once set; the same key again is a no-op), all as
+  errors the script can catch. The commit writes the key; if another instance
+  took it between `Validate` and the commit, the unique index fails the phase
+  and the retry's `Validate` refuses. The key is free again when its holder
+  ends.
 
 ### Triggers are table rows, ticked by a periodic job
 
@@ -181,7 +188,6 @@ captured request is useless a second time.
 ## Deferred
 
 - Source-specific webhook adapters.
-- `correlate(key)` in the script (PR 5) and the lead example on top of it.
 - Reacting to a signal inside `when`/handles in the diagram.
 - Rate limiting in the engine.
 - Triggers on engine events ("agent X finished").

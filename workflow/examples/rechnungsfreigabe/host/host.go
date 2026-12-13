@@ -33,8 +33,6 @@ type Backend struct {
 	// run it a second time for one call after a crash, so a real backend
 	// should key on something stable (the customer and the order).
 	CreateInvoice func(kunde string, betrag float64) (id string, err error)
-	// Paid says whether the bank has seen the payment for an invoice.
-	Paid func(id string) (bool, error)
 	// Send delivers one mail. It runs after the phase that asked for it has
 	// committed, at least once per call; key is the same for every attempt
 	// of one call, so a mail server that can dedupe should.
@@ -46,8 +44,7 @@ type Backend struct {
 func New(b Backend) (map[string]agentloop.Capability, map[string]workflow.Effect) {
 	b = b.withDefaults()
 	return map[string]agentloop.Capability{
-		"createInvoice":  capability("createInvoice", createInvoice(b)),
-		"zahlungsstatus": capability("zahlungsstatus", zahlungsstatus(b)),
+		"createInvoice": capability("createInvoice", createInvoice(b)),
 	}, map[string]workflow.Effect{
 		"notify": notify(b),
 	}
@@ -63,9 +60,6 @@ func (b Backend) withDefaults() Backend {
 			n++
 			return fmt.Sprintf("R-%04d", n), nil
 		}
-	}
-	if b.Paid == nil {
-		b.Paid = func(string) (bool, error) { return false, nil }
 	}
 	if b.Send == nil {
 		b.Send = func(context.Context, string, string, string, string) error { return nil }
@@ -87,8 +81,6 @@ func Printing(w io.Writer) Backend {
 			fmt.Fprintf(w, "rechnung %s: %s, %.2f EUR\n", id, kunde, betrag)
 			return id, nil
 		},
-		// Nobody pays in a demo, so the reminder is what the example shows.
-		Paid: func(string) (bool, error) { return false, nil },
 		Send: func(_ context.Context, key, to, subject, _ string) error {
 			fmt.Fprintf(w, "mail %s an %s: %s\n", key, to, subject)
 			return nil
@@ -178,36 +170,6 @@ func invoiceArgs(c sandbox.Call) (string, float64, error) {
 		return "", 0, errors.New("createInvoice: betrag must be a number above zero")
 	}
 	return kunde, betrag, nil
-}
-
-func zahlungsstatus(b Backend) sandbox.Pack {
-	const prompt = `declare function zahlungsstatus(rechnung: string): { bezahlt: boolean };`
-	return sandbox.Pack{
-		Name:        "zahlungsstatus",
-		Description: "asks the bank whether an invoice has been paid",
-		Prompt:      prompt,
-		Funcs: []sandbox.FuncSpec{{
-			Name:  "zahlungsstatus",
-			Class: sandbox.Read,
-			Validate: func(c sandbox.Call) error {
-				if c.String(0) == "" {
-					return errors.New("zahlungsstatus takes the invoice number")
-				}
-				return nil
-			},
-			Handler: func(c sandbox.Call) (any, error) {
-				paid, err := b.Paid(c.String(0))
-				if err != nil {
-					return nil, err
-				}
-				return map[string]any{"bezahlt": paid}, nil
-			},
-			// A simulation never asks a real bank, and the bank is the one
-			// part of this world a scenario must be able to change its mind
-			// about, so the scenario answers (functions: zahlungsstatus).
-			NoSimulation: "the payment status is the bank's own data; a scenario states it",
-		}},
-	}
 }
 
 // notify is an Effect: the mail goes out only after the phase that asked for

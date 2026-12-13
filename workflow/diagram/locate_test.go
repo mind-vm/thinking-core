@@ -19,8 +19,7 @@ func TestLocateAnchorsAndBoxes(t *testing.T) {
 		{`all([`, "rechnung/fork:1"},
 		{`agent("anschreiben"`, "rechnung/agent:anschreiben"},
 		{`notify(k.email, "Rechnung "`, "versand/effect:notify"},
-		{`sleep(`, "zahlung/wait:1"},
-		{`zahlungsstatus(`, "zahlung/code:zahlungsstatus"},
+		{`signal("zahlungseingang"`, "zahlung/wait:signal zahlungseingang"},
 		{`notify(k.email, "Zahlungserinnerung`, "zahlung/effect:notify"},
 	}
 	for _, c := range cases {
@@ -29,8 +28,8 @@ func TestLocateAnchorsAndBoxes(t *testing.T) {
 			t.Errorf("%s: Locate = %q, %v; want %q", c.needle, got, ok, c.want)
 		}
 	}
-	// ms() inside the sleep call is not an anchor, it is inside the wait box.
-	if got, ok := g.Locate([]Pos{posOf(t, code, `ms("30d")`)}); !ok || got != "zahlung/wait:1" {
+	// ms() inside the signal call is not an anchor, it is inside the wait box.
+	if got, ok := g.Locate([]Pos{posOf(t, code, `ms("30d")`)}); !ok || got != "zahlung/wait:signal zahlungseingang" {
 		t.Errorf("inside the wait box: %q %v", got, ok)
 	}
 }
@@ -142,8 +141,9 @@ func TestLeadExampleRunLocatesEveryCall(t *testing.T) {
 	gated("approve", val("true"))
 	gated("createInvoice", val(`({id:"r1"})`))
 	gated("notify", val("null"))
-	gated("sleep", val("null"))
-	gated("zahlungsstatus", val(`({bezahlt:false})`))
+	gated("signal", val("null"))
+	// correlate() has no node: the run's own bookkeeping, not a step.
+	_ = vm.Set("correlate", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
 	gated("all", func(c goja.FunctionCall) goja.Value {
 		call, _ := goja.AssertFunction(c.Argument(0).ToObject(vm).Get("0"))
 		r, err := call(goja.Undefined())
@@ -162,7 +162,7 @@ func TestLeadExampleRunLocatesEveryCall(t *testing.T) {
 	want := []string{
 		"/agent:klassifizieren", "prüfung/approval:finance", "rechnung/code:createInvoice",
 		"rechnung/fork:1", "rechnung/agent:anschreiben", "versand/effect:notify",
-		"zahlung/wait:1", "zahlung/code:zahlungsstatus", "zahlung/effect:notify",
+		"zahlung/wait:signal zahlungseingang", "zahlung/effect:notify",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)

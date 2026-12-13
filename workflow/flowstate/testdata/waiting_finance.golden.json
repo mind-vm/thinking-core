@@ -41,9 +41,6 @@
     "zahlung/branch:bezahlt": {
       "status": "idle"
     },
-    "zahlung/code:zahlungsstatus": {
-      "status": "idle"
-    },
     "zahlung/effect:notify": {
       "status": "idle"
     },
@@ -56,7 +53,7 @@
     "zahlung/stage:zahlung": {
       "status": "idle"
     },
-    "zahlung/wait:1": {
+    "zahlung/wait:signal zahlungseingang": {
       "status": "idle"
     }
   },

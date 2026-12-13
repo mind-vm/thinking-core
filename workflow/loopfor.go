@@ -76,6 +76,9 @@ type loopEnv struct {
 	// childOpen refuses an agent version that may no longer be started; nil
 	// in a simulation.
 	childOpen func(ctx context.Context, name string, version int) error
+	// keyHolder says which other live instance of the definition holds a
+	// correlation key; nil in a simulation.
+	keyHolder func(ctx context.Context, key string) (string, error)
 	// entropy is where script seeds come from; nil is crypto/rand. One reader
 	// per loop and never shared: the loop reads it without a lock.
 	entropy io.Reader
@@ -120,6 +123,9 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 		childOpen: func(ctx context.Context, name string, version int) error {
 			return e.agentVersionOpen(ctx, ag.TenantID, name, version)
 		},
+		keyHolder: func(ctx context.Context, key string) (string, error) {
+			return e.otherKeyHolder(ctx, ag, key)
+		},
 		wrapBuilder: func(b agentloop.SandboxBuilder) agentloop.SandboxBuilder {
 			return warnBuilder{SandboxBuilder: b, e: e}
 		},
@@ -160,7 +166,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		if n := def.Limits.MaxChildren; n > 0 && n < maxChildren {
 			maxChildren = n
 		}
-		caps["workflow"] = workflowCapability(env.stage, wfEnv{agents: def.Agents, maxChildren: maxChildren, children: env.children, open: env.childOpen, sources: specs.taintSources, signals: def.Signals})
+		caps["workflow"] = workflowCapability(env.stage, wfEnv{agents: def.Agents, maxChildren: maxChildren, children: env.children, open: env.childOpen, sources: specs.taintSources, signals: def.Signals, key: ag.CorrelationKey, keyHolder: env.keyHolder})
 	}
 	caps["sleep"] = agentloop.Capability{
 		Name: "sleep", Description: "sleep(ms), by suspending the run", AlwaysOn: true,

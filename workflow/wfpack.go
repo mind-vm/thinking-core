@@ -40,7 +40,7 @@ func wrapWorkflow(code string) string { return wfPrefix + code + wfSuffix }
 // wfBuiltins are the gated functions a workflow gets. workflowPolicy lets
 // exactly these through unasked; matching on a "wf." prefix instead would let
 // any host pack that picks such a name inherit the exemption.
-var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true, "wf.signal": true}
+var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true, "wf.signal": true, "wf.correlate": true}
 
 // wfStaged are the builtins whose cache record waits for the phase's commit,
 // because what they staged does too. wf.wait and wf.signal are not among them,
@@ -48,7 +48,7 @@ var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf
 // cache, and a record held back until the commit would not be there when a
 // later call of the same phase asks whether its target came from a child or
 // from a signal.
-var wfStaged = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true}
+var wfStaged = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.correlate": true}
 
 // defaultMaxChildren is how many agents one run of a workflow may start. The
 // children are real agents with budgets and jobs, and a script that loops on
@@ -253,6 +253,35 @@ func (s *effectStage) stagedStages() []stagedStage {
 	return append([]stagedStage(nil), s.stages...)
 }
 
+// stagedCorrelate is a key the script asked the instance to be addressed by.
+// The commit writes it with the phase's steps, so a key exists exactly when
+// the suspension that makes it useful does.
+type stagedCorrelate struct {
+	Seq   int64
+	Index int
+	Key   string
+}
+
+func (s *effectStage) addCorrelate(it stagedCorrelate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.correlations {
+		if x.Seq == it.Seq && x.Index == it.Index {
+			return
+		}
+	}
+	s.correlations = append(s.correlations, it)
+}
+
+func (s *effectStage) stagedCorrelations() []stagedCorrelate {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stagedCorrelate(nil), s.correlations...)
+}
+
 func (s *effectStage) setContinue(it stagedContinue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -309,6 +338,14 @@ type wfEnv struct {
 	// is refused in front of the script. Nil checks the shape only, which is
 	// what a simulation of a definition that was never published can do.
 	signals []string
+	// key is the correlation key the instance held when the phase loaded it
+	// ("" when it has none). A key is not changed once set, so correlate()
+	// compares against it without a query.
+	key string
+	// keyHolder returns the id of another live instance of this definition that
+	// holds key, or "" when none does. Nil in a simulation, which has no other
+	// instances to collide with.
+	keyHolder func(ctx context.Context, key string) (string, error)
 }
 
 // childNamespace makes a child's id a function of the call that started it
@@ -378,6 +415,7 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			spawnSpec(st, env),
 			waitSpec(env),
 			signalSpec(env),
+			correlateSpec(st, env),
 			{
 				Name:  "wf.stage",
 				Class: sandbox.Write,
@@ -736,6 +774,81 @@ func signalArgs(c sandbox.Call, env wfEnv) (waitPayload, error) {
 	return p, nil
 }
 
+// correlateKey is the key a script gave correlate(): a string a sender can put
+// in a URL and a log line can carry.
+func correlateKey(c sandbox.Call) (string, error) {
+	key, ok := c.Arg(0).(string)
+	if !ok {
+		return "", fmt.Errorf("correlate: the key must be a string (use String(id) for a number), got %v", c.Arg(0))
+	}
+	if err := checkKeyShape(key); err != nil {
+		return "", fmt.Errorf("correlate: %v", err)
+	}
+	return key, nil
+}
+
+// correlateSpec is wf.correlate(key): it gives the running instance the business
+// key an outside system addresses it by (a signal sent to definition and key).
+//
+// Validate does the refusals, so that a script can catch them: another live
+// instance of the definition that holds the key (a second invoice with the
+// same number is a business error the script can answer, not a crash), and a
+// different key than the one the instance already has. A key is not changed
+// once set because a sender that was told "invoice 4711" must not find the
+// instance gone from it; the same key again is a no-op, which a re-run of the
+// script after a wait relies on. Between Validate and the commit another
+// instance may still take the key; the unique index then fails the commit, the
+// phase is retried, and Validate refuses.
+func correlateSpec(st *effectStage, env wfEnv) sandbox.FuncSpec {
+	return sandbox.FuncSpec{
+		Name:  "wf.correlate",
+		Class: sandbox.Write,
+		Validate: func(c sandbox.Call) error {
+			key, err := correlateKey(c)
+			if err != nil {
+				return err
+			}
+			if env.key != "" && env.key != key {
+				return fmt.Errorf("correlate: this instance already has the key %q, and a key is not changed once set; it was asked for %q", env.key, key)
+			}
+			if env.keyHolder != nil {
+				holder, err := env.keyHolder(c.Context(), key)
+				if err != nil {
+					return fmt.Errorf("correlate: could not check whether the key %q is free: %w", key, err)
+				}
+				if holder != "" {
+					return fmt.Errorf("correlate: another live instance of this workflow (%s) already has the key %q; it is free again when that instance ends", holder, key)
+				}
+			}
+			return nil
+		},
+		Handler: func(c sandbox.Call) (any, error) {
+			if c.Session.Seq <= 0 {
+				return nil, fmt.Errorf("correlate: cannot be recorded from a step that was not saved; try again")
+			}
+			key, err := correlateKey(c)
+			if err != nil {
+				return nil, err
+			}
+			// Two calls of one run asking for different keys: the first is
+			// still only staged, so env.key cannot tell.
+			for _, x := range st.stagedCorrelations() {
+				if x.Key != key {
+					return nil, fmt.Errorf("correlate: this run already asked for the key %q, and a key is not changed once set; it was asked for %q", x.Key, key)
+				}
+			}
+			st.addCorrelate(stagedCorrelate{Seq: c.Session.Seq, Index: c.Index, Key: key})
+			return nil, nil
+		},
+		// The simulated instance is alone, so no key collides; the script gets
+		// the same null, and the format is still checked.
+		Simulate: func(c sandbox.Call, _ *sandbox.SimState) (any, error) {
+			_, err := correlateKey(c)
+			return nil, err
+		},
+	}
+}
+
 // continueInput is the next run's input as canonical JSON.
 func continueInput(c sandbox.Call) (json.RawMessage, error) {
 	b, err := json.Marshal(c.Arg(0))
@@ -791,6 +904,13 @@ const workflowLibJS = `
     var m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)\s*$/.exec(String(duration));
     if (!m) throw new Error('ms: expected a duration like "30d", "12h", "15m", "10s" or "500ms", got ' + JSON.stringify(duration));
     return Math.round(parseFloat(m[1]) * units[m[2]]);
+  };
+  // correlate(key) is how an outside system finds this instance later: it
+  // sends a signal to the definition and the key. The key is data (an invoice
+  // number), so it may be any string expression.
+  g.correlate = function (key) {
+    wf.correlate(key);
+    return null;
   };
   g.continueAsNew = function (input) {
     wf.continueAsNew(input === undefined ? null : input);

@@ -41,9 +41,6 @@
     "zahlung/branch:bezahlt": {
       "status": "skipped"
     },
-    "zahlung/code:zahlungsstatus": {
-      "status": "skipped"
-    },
     "zahlung/effect:notify": {
       "status": "skipped"
     },
@@ -56,7 +53,7 @@
     "zahlung/stage:zahlung": {
       "status": "skipped"
     },
-    "zahlung/wait:1": {
+    "zahlung/wait:signal zahlungseingang": {
       "status": "skipped"
     }
   },

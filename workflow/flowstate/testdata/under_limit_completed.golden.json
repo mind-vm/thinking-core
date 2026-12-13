@@ -40,9 +40,6 @@
     "zahlung/branch:bezahlt": {
       "status": "done"
     },
-    "zahlung/code:zahlungsstatus": {
-      "status": "done"
-    },
     "zahlung/effect:notify": {
       "status": "queued"
     },
@@ -55,7 +52,7 @@
     "zahlung/stage:zahlung": {
       "status": "done"
     },
-    "zahlung/wait:1": {
+    "zahlung/wait:signal zahlungseingang": {
       "status": "done"
     }
   },
@@ -71,9 +68,8 @@
     "versand/effect:notify#out-\u003ezahlung/stage:zahlung": "done",
     "versand/stage:versand#out-\u003eversand/effect:notify": "done",
     "zahlung/branch:bezahlt#else-\u003ezahlung/effect:notify": "done",
-    "zahlung/code:zahlungsstatus#out-\u003ezahlung/branch:bezahlt": "done",
     "zahlung/effect:notify#out-\u003ezahlung/end:2": "done",
-    "zahlung/stage:zahlung#out-\u003ezahlung/wait:1": "done",
-    "zahlung/wait:1#out-\u003ezahlung/code:zahlungsstatus": "done"
+    "zahlung/stage:zahlung#out-\u003ezahlung/wait:signal zahlungseingang": "done",
+    "zahlung/wait:signal zahlungseingang#out-\u003ezahlung/branch:bezahlt": "done"
   }
 }
