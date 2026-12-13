@@ -89,6 +89,10 @@ The product owner approved doing it, after a proof, on 2026-12-13.
 - **Code after the wait.** Not examined at all: the instance has not run it.
   The new version's author owns it, and `version()` is how they keep a branch
   for runs that started before.
+- **What an approver sees.** An open approval keeps the script text and
+  question it was asked in; after a migration the approver still reads the old
+  version's, while the instance wakes in the new one's. The approval's own
+  arguments are proven identical, the surrounding code is not shown.
 - **Children already started.** They keep their versions; only the parent's
   script moves.
 - **Watched instances** count their completion against the version they hold
@@ -101,11 +105,21 @@ The product owner approved doing it, after a proof, on 2026-12-13.
   changed, and `TestMigrateApply_*` asserts the step count is the same.
 - `migrated` is on the feed, so an investigation can see that the script an
   instance woke with is not the one it started with.
-- A fleet is migrated per instance, so a failure of one is its result. There is
+- A fleet is migrated per instance, so a failure of one is its result
+  (`failed`, with the reason, and nothing of it written). There is
   no all-or-nothing mode: an instance that cannot be proven is not a reason to
   hold the ones that can.
 - The proof holds the instance's row lock for as long as the new code takes to
-  reach its wait (bounded by the phase timeout), and uses a second connection.
+  reach its wait. Every read it makes goes through the transaction that holds
+  the lock, never the pool: writers queued on that lock hold pool connections,
+  and a proof waiting for another one would wait for them forever. Each
+  instance's apply is also bounded (two minutes, `lock_timeout` 10 s), so a
+  stuck one is a `failed` result and not a stalled engine.
+- The target version's row is read `FOR SHARE` under the agent's lock, so a
+  `KillVersion` since the plan is seen and the instance is not moved onto a
+  retired version.
+- A version that stops accepting by webhook a signal the instance is waiting
+  for is divergent: the proof looks at the script, not at who may send.
 
 ## What would change our mind
 

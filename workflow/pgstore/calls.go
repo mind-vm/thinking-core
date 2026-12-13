@@ -22,17 +22,17 @@ func (s *Store) Calls() *Calls { return &Calls{s} }
 
 // Get implements sandbox.CallCache.
 func (c *Calls) Get(ctx context.Context, k sandbox.CallKey) (sandbox.CallRecord, bool, error) {
-	return getCall(ctx, c.s.pool, k)
+	return getCall(ctx, c.s.q, k)
 }
 
 // Put implements sandbox.CallCache.
 func (c *Calls) Put(ctx context.Context, k sandbox.CallKey, r sandbox.CallRecord) error {
-	return putCall(ctx, c.s.pool, k, r)
+	return putCall(ctx, c.s.q, k, r)
 }
 
 // Forget implements sandbox.CallCache.
 func (c *Calls) Forget(ctx context.Context, session string, seq int64) error {
-	return forgetCalls(ctx, c.s.pool, session, seq, nil)
+	return forgetCalls(ctx, c.s.q, session, seq, nil)
 }
 
 // ForScript returns every live record of one script run by call index: what a
@@ -40,7 +40,7 @@ func (c *Calls) Forget(ctx context.Context, session string, seq int64) error {
 // another script be answered the same way" reads them all at once rather than
 // call by call.
 func (c *Calls) ForScript(ctx context.Context, session string, seq int64) (map[int]sandbox.CallRecord, error) {
-	rows, err := c.s.pool.Query(ctx,
+	rows, err := c.s.q.Query(ctx,
 		`SELECT call_index, name, args_hash, result::text, err FROM pack_calls
 		 WHERE session_id = $1 AND script_seq = $2 AND forgotten_at IS NULL`, session, seq)
 	if err != nil {

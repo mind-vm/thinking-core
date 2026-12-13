@@ -339,6 +339,10 @@ return p;`
 			r.count(`SELECT count(*) FROM steps`), r.count(`SELECT count(*) FROM pack_calls`), r.count(`SELECT count(*) FROM agents`),
 		}
 	}
+	// The effect is delivered by a worker after the instance waits; its
+	// delivered event is part of the picture a plan must leave alone, so it
+	// is waited for and not raced.
+	eventually(t, "the effect to be delivered", wait, func() bool { return r.eventCount(ag.ID, "effect_delivered") == 1 })
 	before := snap()
 	cases := []struct {
 		code      string

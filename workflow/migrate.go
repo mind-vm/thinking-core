@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -124,7 +126,9 @@ func (e *Engine) planFor(ctx context.Context, tenant string, spec MigrationSpec)
 		return nil, Definition{}, fmt.Errorf("%w: only a workflow's waiting instances can be migrated; an agent's script is whatever its model wrote", ErrInvalid)
 	}
 
-	ids := spec.Instances
+	// A list that names an instance twice would apply it twice: the second
+	// time it is skipped ("runs version N"), which reads as a failure.
+	ids := dedupeIDs(spec.Instances)
 	if len(ids) == 0 {
 		if ids, err = e.liveInstances(ctx, tenant, spec.Definition, spec.From); err != nil {
 			return nil, Definition{}, err
@@ -174,6 +178,18 @@ func (e *Engine) liveInstances(ctx context.Context, tenant, definition string, v
 	return ids, nil
 }
 
+func dedupeIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func skipped(id, why string) MigrationResult {
 	return MigrationResult{InstanceID: id, Outcome: MigrationSkipped, Reason: why}
 }
@@ -194,7 +210,7 @@ func (e *Engine) planOne(ctx context.Context, tenant, id string, spec MigrationS
 	if res := judgeable(ag, spec, to); res != nil {
 		return *res, nil
 	}
-	return e.planMigration(ctx, ag, to)
+	return e.planMigration(ctx, e.pool, ag, to)
 }
 
 // judgeable says why an instance cannot be judged at all, or nil. The apply
@@ -233,11 +249,16 @@ func (e *Engine) storedScript(to Definition) string {
 }
 
 // planMigration is the dry run of one waiting instance against the code of to.
-func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (MigrationResult, error) {
+// Every read it makes goes through q: the apply passes the transaction that
+// holds the instance's row lock, because a read through the pool needs a second
+// connection, and with the pool full of writers queued on that lock nobody
+// ever gets one.
+func (e *Engine) planMigration(ctx context.Context, q pgstore.Querier, ag Agent, to Definition) (MigrationResult, error) {
+	store := e.store.On(q)
 	res := MigrationResult{InstanceID: ag.ID, Version: ag.Version}
 	open := ag.Suspension
 
-	run, err := e.store.RunSteps(ctx, ag.ID, ag.RunID)
+	run, err := store.RunSteps(ctx, ag.ID, ag.RunID)
 	if err != nil {
 		return res, err
 	}
@@ -247,7 +268,7 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 	}
 
 	calls := sandbox.NewMemoryCallCache()
-	recorded, err := e.store.Calls().ForScript(ctx, ag.ID, open.Call.Seq)
+	recorded, err := store.Calls().ForScript(ctx, ag.ID, open.Call.Seq)
 	if err != nil {
 		return res, err
 	}
@@ -257,7 +278,7 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 		}
 	}
 
-	sess, err := e.store.Get(ctx, ag.ID)
+	sess, err := store.Get(ctx, ag.ID)
 	if err != nil {
 		return res, err
 	}
@@ -267,7 +288,7 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 	overlay := newOverlayStepStore()
 	overlay.seed(ag.ID, steps)
 
-	old, err := e.oldCallAccounts(ctx, ag.ID, open.Call.Seq)
+	old, err := oldCallAccounts(ctx, q, ag.ID, open.Call.Seq)
 	if err != nil {
 		return res, err
 	}
@@ -288,20 +309,22 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 		calls:    calls,
 		// What was granted is honoured, so a call a grant lets through is not
 		// asked again; a grant the replay would make is kept in memory.
-		grants:  readOnlyGrants{inner: e.store.Grants(), mem: sandbox.NewMemoryGrants()},
-		history: e.store,
-		rules:   e.tenantRules(ag),
+		grants:  readOnlyGrants{inner: store.Grants(), mem: sandbox.NewMemoryGrants()},
+		history: store,
+		rules:   tenantRulesOn(q, ag),
 		stage:   stage,
 		// What a Validate reads must be what production's reads, or a call
 		// the new definition would refuse (an agent version that was killed
 		// since) passes the proof and fails the instance after the apply. All
 		// three are reads.
-		children: e.countChildren,
+		children: func(ctx context.Context, parent string, seq int64) (int, error) {
+			return countChildrenOn(ctx, q, parent, seq)
+		},
 		childOpen: func(ctx context.Context, name string, version int) error {
-			return e.agentVersionOpen(ctx, ag.TenantID, name, version)
+			return agentVersionOpenOn(ctx, q, ag.TenantID, name, version)
 		},
 		keyHolder: func(ctx context.Context, key string) (string, error) {
-			return e.otherKeyHolder(ctx, ag, key)
+			return otherKeyHolderOn(ctx, q, ag, key)
 		},
 		// No sandbox.Simulation: a simulated gate hands Validate an empty
 		// SimState, and a pack whose Validate reads the host (a file, a
@@ -321,7 +344,43 @@ func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (Mi
 		return res, fmt.Errorf("workflow: dry run of %s: %w", ag.ID, runErr)
 	}
 	dr.judge(&res, e, out, runErr, ctx.Err())
+	if res.Outcome == MigrationMigratable {
+		from, err := loadDefinition(ctx, q, ag.TenantID, ag.DefinitionID, ag.DefinitionVersion)
+		if err != nil {
+			return res, err
+		}
+		if div, reason := webhookSignalDropped(from, to, open); div != nil {
+			res.Outcome, res.Reason, res.At, res.replay = MigrationDivergent, reason, div, nil
+		}
+	}
 	return res, nil
+}
+
+// webhookSignalDropped is a divergence when the instance waits for a signal
+// that a third party may send through the incoming webhook under the old
+// version and may not under the new one: the sender would be refused (403)
+// while the instance waits for exactly that message, and the proof, which only
+// looks at the script, would never say so.
+func webhookSignalDropped(from, to Definition, open *sandbox.Suspension) (*Divergence, string) {
+	if open.Reason != sandbox.SuspendEvent {
+		return nil, ""
+	}
+	var p waitPayload
+	if json.Unmarshal(open.Payload, &p) != nil || p.Mode != waitModeSignal {
+		return nil, ""
+	}
+	accepts := func(d Definition) bool {
+		return d.Triggers.Webhook != nil && slices.Contains(d.Triggers.Webhook.Signals, p.Signal)
+	}
+	if !accepts(from) || accepts(to) {
+		return nil, ""
+	}
+	return &Divergence{
+			Index: open.Call.Index,
+			Was:   fmt.Sprintf("signal %q accepted by the incoming webhook", p.Signal),
+			Now:   "(not accepted by the incoming webhook)",
+		},
+		fmt.Sprintf("version %d no longer accepts the signal %q by webhook (triggers.webhook.signals), which this instance is waiting for; add it to the new version's triggers or send it another way", to.Version, p.Signal)
 }
 
 // dryRunSteps is the instance's current run as the proof replays it: the same
@@ -416,8 +475,8 @@ type dryEvent struct {
 
 // oldCallAccounts reads the call events of one script run. A call that
 // suspended and was then answered has two; the later one is the account.
-func (e *Engine) oldCallAccounts(ctx context.Context, agentID string, seq int64) (map[int]oldCall, error) {
-	rows, err := e.pool.Query(ctx,
+func oldCallAccounts(ctx context.Context, q pgstore.Querier, agentID string, seq int64) (map[int]oldCall, error) {
+	rows, err := q.Query(ctx,
 		`SELECT (payload->>'index')::int, coalesce(payload->>'name', ''), coalesce(payload->>'verdict', '')
 		 FROM events WHERE agent_id = $1 AND type = 'call' AND (payload->>'seq')::bigint = $2 ORDER BY id`, agentID, seq)
 	if err != nil {

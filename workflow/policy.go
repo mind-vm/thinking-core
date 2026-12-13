@@ -86,6 +86,11 @@ type taintHistory interface {
 // tenantRules reads tenants.policy once, when an External call first needs it,
 // not per phase: most phases make none.
 func (e *Engine) tenantRules(ag Agent) func(context.Context) (tenantPolicy, error) {
+	return tenantRulesOn(e.pool, ag)
+}
+
+// tenantRulesOn is tenantRules reading on the connection the caller holds.
+func tenantRulesOn(q pgstore.Querier, ag Agent) func(context.Context) (tenantPolicy, error) {
 	var (
 		once  sync.Once
 		rules tenantPolicy
@@ -94,7 +99,7 @@ func (e *Engine) tenantRules(ag Agent) func(context.Context) (tenantPolicy, erro
 	load := func(ctx context.Context) (tenantPolicy, error) {
 		once.Do(func() {
 			var raw string
-			if err = e.pool.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, ag.TenantID).Scan(&raw); err == nil {
+			if err = q.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, ag.TenantID).Scan(&raw); err == nil {
 				err = json.Unmarshal([]byte(raw), &rules)
 			}
 		})

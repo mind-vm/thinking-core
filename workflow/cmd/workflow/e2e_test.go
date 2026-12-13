@@ -1264,12 +1264,12 @@ func TestMigrateInstancesCLI(t *testing.T) {
 		t.Fatalf("the dry run moved the instance to %d", cur.DefinitionVersion)
 	}
 
-	out = st.run(args("--from", "1", "--to", "3", "--instance", ag.ID)...)
+	out = st.run(args("--from", "1", "--to", "3", "--apply", "--instance", ag.ID)...)
 	if !strings.Contains(out, ag.ID+"  divergent") || !strings.Contains(out, "at call #0") || !strings.Contains(out, "line 1") || !strings.Contains(out, "1 divergent") {
 		t.Fatalf("divergent: %q", out)
 	}
 
-	out = st.run(args("--from", "1", "--to", "2")...)
+	out = st.run(args("--from", "1", "--to", "2", "--apply", "--instance", ag.ID, "--instance", ag.ID)...)
 	if !strings.Contains(out, ag.ID+"  migrated") || !strings.Contains(out, "1 migrated") {
 		t.Fatalf("apply: %q", out)
 	}
@@ -1290,8 +1290,10 @@ func TestMigrateInstancesCLI(t *testing.T) {
 		want string
 	}{
 		"no versions":  {[]string{"migrate-instances", "--tenant", st.tenant, "--workflow", "order"}, "usage: workflow migrate-instances"},
-		"same version": {args("--from", "2", "--to", "2"), "two different versions"},
-		"unknown":      {args("--from", "1", "--to", "9"), "not found"},
+		"same version": {args("--from", "2", "--to", "2", "--dry-run"), "two different versions"},
+		"unknown":      {args("--from", "1", "--to", "9", "--dry-run"), "not found"},
+		"neither":      {args("--from", "1", "--to", "2"), "usage: workflow migrate-instances"},
+		"both":         {args("--from", "1", "--to", "2", "--dry-run", "--apply"), "usage: workflow migrate-instances"},
 	} {
 		_, errs, err := st.runBin(st.realBin, tc.args...)
 		if err == nil || !strings.Contains(errs, tc.want) {

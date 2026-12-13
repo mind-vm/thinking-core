@@ -280,11 +280,11 @@ instances already waiting. `POST /v1/definitions/{id}/migrations` with
 `{from, to, dry_run, instances?}` (the tenant token only; `dry_run` must be
 given, at most 200 instances, none named means every live instance of `from`)
 and `workflow migrate-instances --tenant ID --workflow X --from 2 --to 3
-[--dry-run] [--instance ID]...` replay the new code over each waiting
+(--dry-run | --apply) [--instance ID]...` replay the new code over each waiting
 instance's recorded run and answer one result per instance: `migrated`,
 `migratable` (a dry run), `divergent` (the call index, what it was, what the
 new code does there, and its line in the new code) or `skipped` (running,
-ended, another version, answer not yet taken, or "moved since the dry run").
+ended, another version, a target killed since, answer not yet taken, or "moved since the dry run"), or `failed` (that instance's apply went wrong and nothing of it was changed; the rest of the request went on, and the CLI exits 1). A signal the old version accepts by incoming webhook and the new one does not is `divergent`: its sender would be refused.
 Only code after the wait may differ: the calls before it and the wait itself
 (same signal and timeout, same approval, same sleep) must be the same, and a
 marked call before the wait cannot be proven. A migrated instance keeps its

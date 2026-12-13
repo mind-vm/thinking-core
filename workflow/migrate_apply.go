@@ -7,12 +7,31 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// MigrationMigrated is the outcome of an instance whose script was rewritten.
-const MigrationMigrated = "migrated"
+const (
+	// MigrationMigrated is the outcome of an instance whose script was rewritten.
+	MigrationMigrated = "migrated"
+	// MigrationFailed is an instance whose apply went wrong (a database error,
+	// a lock that was not free in time). Nothing of it was written, and the
+	// others of the same request went on.
+	MigrationFailed = "failed"
+)
+
+// migrationApplyTimeout bounds one instance's apply, the proof included. The
+// apply holds the instance's row lock for as long as the new code takes to
+// reach its wait, and every writer of the instance queues behind it; a bound
+// is what turns a stuck proof into a failed result and not a stalled engine.
+const migrationApplyTimeout = 2 * time.Minute
+
+// migrationLockTimeout is how long the apply waits for the row lock (and the
+// target version's), as lock_timeout for its transaction. An instance whose
+// lock is held for long is busy; waiting in line behind it while holding a
+// pool connection is how a fleet stalls.
+const migrationLockTimeout = "10s"
 
 // MigrateInstances moves waiting instances from one version of a workflow to
 // another, for the ones whose dry run proves it safe, and says what became of
@@ -42,13 +61,34 @@ func (e *Engine) MigrateInstances(ctx context.Context, tenant string, spec Migra
 			out = append(out, p)
 			continue
 		}
-		res, err := e.applyMigration(ctx, tenant, p, spec, to)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return out, err
+		}
+		res, err := e.applyBounded(ctx, tenant, p, spec, to)
+		if err != nil {
+			// One instance's error is its own result: the ones before it are
+			// already committed and must be reported, and the ones after it
+			// are independent.
+			e.log.Error("workflow: migrate instance", "instance", p.InstanceID, "error", err)
+			res = MigrationResult{InstanceID: p.InstanceID, Outcome: MigrationFailed,
+				Reason: "nothing of it was changed: " + clip(e.opts.Redactor.Apply(err.Error()), 300)}
 		}
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+func (e *Engine) applyBounded(ctx context.Context, tenant string, plan MigrationResult, spec MigrationSpec, to Definition) (MigrationResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, migrationApplyTimeout)
+	defer cancel()
+	return e.applyMigration(ctx, tenant, plan, spec, to)
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
 }
 
 // applyMigration rewrites one instance, or says why it did not.
@@ -74,6 +114,9 @@ func (e *Engine) applyMigration(ctx context.Context, tenant string, plan Migrati
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+migrationLockTimeout+`'`); err != nil {
+		return MigrationResult{}, err
+	}
 	ag, err := lockAgent(ctx, tx, tenant, plan.InstanceID)
 	if errors.Is(err, ErrNotFound) {
 		return skipped(plan.InstanceID, "no such instance"), nil
@@ -85,10 +128,22 @@ func (e *Engine) applyMigration(ctx context.Context, tenant string, plan Migrati
 		return skipped(ag.ID, "it moved on since the dry run (its row went from version "+
 			fmt.Sprint(plan.Version)+" to "+fmt.Sprint(ag.Version)+"); the proof was about an instance that is no more, so ask again"), nil
 	}
+	// The target's row is read again, locked FOR SHARE after the agent's (the
+	// order a commit and a start take them): `to` was read once, before the
+	// plan, and a KillVersion since then must not be undone by moving an
+	// instance onto the version it retired. KillVersion's retiring waits for
+	// this share, so it cannot slip in between this read and the commit.
+	var retiredAt *time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT retired_at FROM definitions WHERE tenant_id = $1 AND id = $2 AND version = $3 FOR SHARE`,
+		tenant, to.ID, to.Version).Scan(&retiredAt); err != nil {
+		return MigrationResult{}, fmt.Errorf("workflow: read version %d of %s: %w", to.Version, to.ID, err)
+	}
+	to.RetiredAt = retiredAt
 	if res := judgeable(ag, spec, to); res != nil {
 		return *res, nil
 	}
-	proof, err := e.planMigration(ctx, ag, to)
+	proof, err := e.planMigration(ctx, tx, ag, to)
 	if err != nil {
 		return MigrationResult{}, err
 	}
@@ -143,7 +198,7 @@ func (e *Engine) applyMigration(ctx context.Context, tenant string, plan Migrati
 // from the log. Both are written by dryRunSteps from the same text the proof
 // ran, and only the steps it changed are updated.
 func (e *Engine) rewriteScript(ctx context.Context, tx pgx.Tx, ag Agent, to Definition) error {
-	run, err := e.store.RunSteps(ctx, ag.ID, ag.RunID)
+	run, err := e.store.On(tx).RunSteps(ctx, ag.ID, ag.RunID)
 	if err != nil {
 		return err
 	}
@@ -172,10 +227,13 @@ func (e *Engine) rewriteScript(ctx context.Context, tx pgx.Tx, ag Agent, to Defi
 		}
 		changed++
 	}
-	if changed != 2 {
-		// The user step and the script step: anything else means the log is
-		// not what dryRunSteps understood.
-		return fmt.Errorf("workflow: migrate %s: rewrote %d steps, want the script step and the user step", ag.ID, changed)
+	if changed > 2 {
+		// The user step and the script step are the most there is: anything
+		// more means the log is not what dryRunSteps understood. Fewer is
+		// right for a version whose code is the same text (only its packs,
+		// limits or triggers changed): there is nothing to rewrite, and the
+		// instance still has to move.
+		return fmt.Errorf("workflow: migrate %s: rewrote %d steps, want at most the script step and the user step", ag.ID, changed)
 	}
 	return nil
 }

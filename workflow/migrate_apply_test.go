@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"github.com/mind-vm/thinking-core/workflow/flowstate"
@@ -422,4 +425,158 @@ func TestMigrateApply_FleetMixesOutcomes(t *testing.T) {
 	if res := m.migrate("wf", 1, 2, false); len(res) != 1 || res[0].Outcome != MigrationSkipped {
 		t.Fatalf("again = %+v", res)
 	}
+}
+
+// A pool with three connections is the smallest one that shows the lock
+// order: the apply holds one (and the row lock), two senders queue on that
+// lock holding the other two, and a proof that reads through the pool would
+// wait for a fourth that never comes.
+func TestMigrateApply_SmallPoolDoesNotDeadlock(t *testing.T) {
+	m := newMigRig(t)
+	m.define("wf", migV1)
+	m.run()
+	ag := m.waiting("wf", StatusWaiting)
+	m.define("wf", migV1+"\n// v2")
+
+	cfg := m.pool.Config().Copy()
+	cfg.MaxConns = 3
+	small, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer small.Close()
+	e2, err := New(Options{Pool: small, LLM: m.eng.opts.LLM, Logger: m.eng.log, Capabilities: m.eng.opts.Capabilities})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg := context.Background()
+	hold, err := m.pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(bg, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+	defer cancel()
+	type outcome struct {
+		res []MigrationResult
+		err error
+	}
+	mig := make(chan outcome, 1)
+	go func() {
+		res, err := e2.MigrateInstances(ctx, m.tenant.ID, MigrationSpec{Definition: "wf", From: 1, To: 2, Instances: []string{ag.ID}, By: Actor{Name: "ops", Admin: true}})
+		mig <- outcome{res, err}
+	}()
+	time.Sleep(400 * time.Millisecond) // the migration is first in the lock's queue
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = e2.Signal(ctx, m.tenant.ID, SignalSpec{InstanceID: ag.ID, Name: "paid", Payload: json.RawMessage(`{}`)})
+		}()
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := hold.Rollback(bg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case o := <-mig:
+		if o.err != nil || len(o.res) != 1 || o.res[0].Outcome != MigrationMigrated {
+			t.Fatalf("migration = %+v, %v", o.res, o.err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the migration is stuck: its proof waits for a connection the queued senders hold")
+	}
+	wg.Wait()
+}
+
+// KillVersion retires the target after the plan was made: the instance must
+// not be moved onto a version that takes no more.
+func TestMigrateApply_TargetKilledSinceThePlanIsSkipped(t *testing.T) {
+	m := newMigRig(t)
+	m.define("wf", migV1)
+	m.run()
+	ag := m.waiting("wf", StatusWaiting)
+	m.define("wf", migV1+"\n// v2")
+	m.eng.hooks.beforeMigrate = func(ctx context.Context, id string) {
+		if _, err := m.eng.KillVersion(ctx, m.tenant.ID, "wf", 2, false); err != nil {
+			t.Error(err)
+		}
+	}
+	got := m.migrateOne(ag, 1, 2)
+	m.eng.hooks.beforeMigrate = nil
+	if got.Outcome != MigrationSkipped || !strings.Contains(got.Reason, "killed") {
+		t.Fatalf("result = %+v", got)
+	}
+	if a := m.agent(ag.ID); a.DefinitionVersion != 1 || a.Status != StatusWaiting {
+		t.Fatalf("instance is v%d %s", a.DefinitionVersion, a.Status)
+	}
+}
+
+// Code that is the same text under a new version (only packs or limits
+// changed) has nothing to rewrite and must still move. One instance that
+// cannot be written does not take the fleet down with it, and the ones
+// already moved are reported.
+func TestMigrateApply_IdenticalCodeMovesAndOneFailureIsItsOwnResult(t *testing.T) {
+	m := newMigRig(t)
+	m.define("wf", migV1)
+	m.run()
+	a := m.waiting("wf", StatusWaiting)
+	b := m.waiting("wf", StatusWaiting)
+	c := m.waiting("wf", StatusWaiting)
+	m.define("wf", migV1)
+	bg := context.Background()
+	if _, err := m.pool.Exec(bg, `
+		CREATE FUNCTION refuse_rewrite() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'disk says no'; END $$ LANGUAGE plpgsql;
+		CREATE TRIGGER refuse BEFORE UPDATE ON agents FOR EACH ROW WHEN (OLD.id = '`+b.ID+`' AND NEW.definition_version <> OLD.definition_version) EXECUTE FUNCTION refuse_rewrite()`); err != nil {
+		t.Fatal(err)
+	}
+	res := m.migrate("wf", 1, 2, false)
+	got := map[string]MigrationResult{}
+	for _, r := range res {
+		got[r.InstanceID] = r
+	}
+	if len(res) != 3 || got[a.ID].Outcome != MigrationMigrated || got[c.ID].Outcome != MigrationMigrated {
+		t.Fatalf("results = %+v", res)
+	}
+	if f := got[b.ID]; f.Outcome != MigrationFailed || !strings.Contains(f.Reason, "nothing of it was changed") {
+		t.Fatalf("failed instance = %+v", f)
+	}
+	if v := m.agent(b.ID).DefinitionVersion; v != 1 {
+		t.Fatalf("the failed instance is at version %d: its transaction must have rolled back", v)
+	}
+	if v := m.agent(a.ID).DefinitionVersion; v != 2 {
+		t.Fatalf("the instance before the failure is at version %d", v)
+	}
+	m.mustSend(a.ID, "paid", `{}`)
+	m.waitStatus(a.ID, StatusCompleted, wait)
+}
+
+// A signal the old version let a third party send by incoming webhook and the
+// new one does not would leave the instance waiting for a message nobody may
+// send.
+func TestMigrateApply_WebhookSignalDroppedIsDivergent(t *testing.T) {
+	m := newMigRig(t)
+	m.defineWF("wf", migV1, func(d *Definition) {
+		d.Packs = []string{"count"}
+		d.Triggers = Triggers{Webhook: &WebhookTrigger{Signals: []string{"paid"}}}
+	})
+	m.run()
+	ag := m.waiting("wf", StatusWaiting)
+	m.define("wf", migV1+"\n// no webhook any more")
+	got := m.planOne(ag, 1, 2)
+	wantOutcome(t, got, MigrationDivergent)
+	if !strings.Contains(got.Reason, "webhook") || got.At == nil || !strings.Contains(got.At.Was, "paid") {
+		t.Fatalf("result = %+v", got)
+	}
+	if res := m.migrate("wf", 1, 2, false); res[0].Outcome != MigrationDivergent {
+		t.Fatalf("apply = %+v", res)
+	}
+	m.defineWF("wf", migV1+"\n// webhook again", func(d *Definition) {
+		d.Packs = []string{"count"}
+		d.Triggers = Triggers{Webhook: &WebhookTrigger{Signals: []string{"paid"}}}
+	})
+	wantOutcome(t, m.planOne(ag, 1, 3), MigrationMigratable)
 }

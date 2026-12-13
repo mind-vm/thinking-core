@@ -78,7 +78,7 @@ commands:
   inbound secret list --tenant ID  the secrets that still verify: id, created, expires
   signal --tenant ID (--instance ID | --workflow X --key K) NAME [payload.json] [--idempotency-key K]
                                    send a signal to a waiting workflow instance, by id or by its key
-  migrate-instances --tenant ID --workflow X --from N --to M [--dry-run] [--instance ID]...
+  migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
                                    move waiting instances of version N onto version M when a
                                    dry run proves the new code makes the calls they already made
   principal create --tenant ID --name NAME --roles a,b
