@@ -1096,3 +1096,83 @@ func TestDiagramCLI(t *testing.T) {
 		t.Errorf("no mode: %v %s", err, errs)
 	}
 }
+
+// TestSignalCLI sends signals with the real binary to a workflow instance a
+// worker has parked at signal(): by key, by id, and a retry under the same
+// idempotency key, which must not send twice.
+func TestSignalCLI(t *testing.T) {
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
+	base := st.server()
+	st.worker(nil)
+	if code := st.api(base, "PUT", "/v1/definitions/order", map[string]any{"kind": "workflow",
+		"code": `const p = signal("paid"); return {amount: p.amount};`}, nil); code != 201 {
+		t.Fatalf("PUT = %d", code)
+	}
+	start := func(key string) string {
+		t.Helper()
+		var ag struct{ ID string }
+		if code := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "order", "input": map[string]any{}, "key": key}, &ag); code != 201 {
+			t.Fatalf("start = %d", code)
+		}
+		st.waitStatus(base, ag.ID, "waiting", wait)
+		return ag.ID
+	}
+	byKey, byID := start("INV-1"), start("INV-2")
+
+	payload := filepath.Join(t.TempDir(), "p.json")
+	if err := os.WriteFile(payload, []byte(`{"amount": 42}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := st.run("signal", "--tenant", st.tenant, "--workflow", "order", "--key", "INV-1", "paid", payload, "--idempotency-key", "k1")
+	if !strings.Contains(out, "delivered to "+byKey) {
+		t.Fatalf("by key: %q", out)
+	}
+	st.waitStatus(base, byKey, "completed", wait)
+	var done struct{ Output string }
+	st.api(base, "GET", "/v1/agents/"+byKey, nil, &done)
+	if done.Output != `{"amount":42}` {
+		t.Errorf("output = %q", done.Output)
+	}
+	// The retry is the same signal, even though the instance has ended.
+	out = st.run("signal", "--tenant", st.tenant, "--workflow", "order", "--key", "INV-1", "--idempotency-key", "k1", "paid", payload)
+	if !strings.Contains(out, "already sent") {
+		t.Errorf("retry: %q", out)
+	}
+
+	out = st.run("signal", "--tenant", st.tenant, "--instance", byID, "paid", "--idempotency-key", "k2")
+	if !strings.Contains(out, "delivered to "+byID) {
+		t.Fatalf("by id: %q", out)
+	}
+	st.waitStatus(base, byID, "completed", wait)
+
+	var list struct {
+		Signals []struct {
+			SentBy string `json:"sent_by"`
+		}
+	}
+	st.api(base, "GET", "/v1/workflows/instances/"+byKey+"/signals", nil, &list)
+	if len(list.Signals) != 1 || list.Signals[0].SentBy != "cli" {
+		t.Errorf("signals over the API = %+v", list)
+	}
+
+	// What the engine refuses is a non-zero exit with its message.
+	live := start("INV-3")
+	for what, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"undeclared": {[]string{"--instance", live, "nope"}, "is not a signal"},
+		"ended":      {[]string{"--instance", byID, "paid"}, "the instance is completed"},
+		"no key":     {[]string{"--workflow", "order", "--key", "INV-9", "paid"}, "not found"},
+		"no address": {[]string{"paid"}, "address the instance"},
+		"no name":    {[]string{"--instance", byID}, "usage: workflow signal"},
+	} {
+		_, errs, err := st.runBin(st.realBin, append([]string{"signal", "--tenant", st.tenant}, tc.args...)...)
+		if err == nil || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: err %v, stderr %q, want %q", what, err, errs, tc.want)
+		}
+	}
+	if out, _, err := st.runBin(st.realBin, "help"); err != nil || !strings.Contains(out, "signal --tenant") {
+		t.Errorf("help does not list signal: %v %q", err, out)
+	}
+}

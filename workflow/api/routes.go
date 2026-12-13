@@ -22,6 +22,7 @@ type agentJSON struct {
 	DefinitionVersion int                 `json:"definition_version"`
 	Status            workflow.Status     `json:"status"`
 	WaitingReason     string              `json:"waiting_reason,omitempty"`
+	CorrelationKey    string              `json:"correlation_key,omitempty"`
 	WakeAt            *time.Time          `json:"wake_at,omitempty"`
 	Suspension        *sandbox.Suspension `json:"suspension,omitempty"`
 	Failure           string              `json:"failure,omitempty"`
@@ -38,7 +39,7 @@ type agentJSON struct {
 
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
-		WaitingReason: a.WaitingReason, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
+		WaitingReason: a.WaitingReason, CorrelationKey: a.CorrelationKey, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
 		Kind: a.Kind, ParentID: a.ParentID, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
 		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
@@ -86,6 +87,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Message      string          `json:"message"`
 		Input        json.RawMessage `json:"input"`
 		InitialState json.RawMessage `json:"initial_state"`
+		// Key is the business key a workflow instance is signalled by.
+		Key string `json:"key"`
 	}
 	if !decode(w, r, &req, false) {
 		return
@@ -106,7 +109,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.eng.Start(r.Context(), tenantOf(r), workflow.StartSpec{
-		Definition: req.Definition, Version: req.Version, Message: req.Message, Input: req.Input, InitialState: req.InitialState})
+		Definition: req.Definition, Version: req.Version, Message: req.Message, Input: req.Input, InitialState: req.InitialState, Key: req.Key})
 	if err != nil {
 		s.fail(w, err)
 		return
