@@ -121,6 +121,17 @@ func (s *Store) StepsAfter(ctx context.Context, session string, after int64, lim
 	return scanSteps(rows)
 }
 
+// RunSteps returns the steps of one run of a session, oldest first: the part
+// of the log a script that waits is replayed from, without the history of the
+// runs before it.
+func (s *Store) RunSteps(ctx context.Context, session, runID string) ([]agentloop.RunStep, error) {
+	rows, err := s.pool.Query(ctx, stepCols+` FROM steps WHERE session_id = $1 AND run_id = $2 ORDER BY seq ASC`, session, runID)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: steps of run %s of %s: %w", runID, session, err)
+	}
+	return scanSteps(rows)
+}
+
 const stepCols = `SELECT session_id::text, run_id, seq, step_type, content, tool_args::text, duration_ms, prompt_tokens, completion_tokens, created_at`
 
 func lastN(ctx context.Context, q Querier, id string, n int) ([]agentloop.RunStep, error) {

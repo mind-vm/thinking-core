@@ -456,3 +456,43 @@ func TestProgram_CallSitesAreRelativeToTheScript(t *testing.T) {
 	}
 	t.Fatal("no readThing call event")
 }
+
+// A host that wants to know whether a different script would reach the same
+// wait (a migration's dry run) replays the run's steps without the open
+// suspend step and with another script in the stored one. That works only
+// because the loop reads what to run from the log: a script step with no
+// suspension after it is a script to run, from the top, with the calls before
+// the wait answered from the cache.
+func TestProgram_WithoutItsSuspendStepTheStoredScriptRunsAgain(t *testing.T) {
+	r, w := programRig(t)
+	res, err := startProgram(t, r, `const a = readThing(); const v = waitEvent(); answer(JSON.stringify([a.n, v]))`)
+	if err != nil || res.Outcome != agentloop.OutcomeSuspended {
+		t.Fatalf("%+v %v", res, err)
+	}
+	all := r.steps.All("s1")
+
+	// The copy: same steps, same Seqs, the open suspend step gone, and the
+	// script step carrying a script that makes one more call after the wait.
+	copied := agentloopmem.NewStepStore()
+	for _, s := range all {
+		switch s.StepType {
+		case agentloop.StepTypeSuspend:
+			continue
+		case "execute_js":
+			s.Content = `const a = readThing(); const v = waitEvent(); readThing(); answer("x")`
+		}
+		s.Seq = 0 // the memory store numbers its own; only the order is kept here
+		if _, err := copied.Append(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rr := &stepRig{sessions: r.sessions, steps: copied, cfg: r.cfg}
+	rr.cfg.Steps = copied
+	again, err := rr.step(t, agentloop.StepRequest{})
+	if err != nil || again.Outcome != agentloop.OutcomeSuspended || again.Suspend == nil || again.Suspend.Call.Name != "waitEvent" {
+		t.Fatalf("the copy did not stop at the same wait: %+v %v", again, err)
+	}
+	if w.count("readThing") != 1 {
+		t.Errorf("readThing ran %d times, want 1: the call before the wait is answered from the cache", w.count("readThing"))
+	}
+}

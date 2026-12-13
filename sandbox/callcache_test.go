@@ -250,3 +250,26 @@ func TestReplayForgetDropsARun(t *testing.T) {
 		t.Errorf("f ran %d times after Forget, want 2", h.n["f"])
 	}
 }
+
+// Answers is what a host asks to know whether a script makes the calls a
+// record holds, so it has to say what the replay says: same function, same
+// arguments, and for a Sensitive Write (which stores no arguments) the name.
+func TestCallRecordAnswers(t *testing.T) {
+	rec := CallRecord{Name: "f", ArgsHash: hashArgs([]any{"a", 1.0})}
+	if !rec.Answers(Call{Name: "f", Args: []any{"a", 1.0}}) {
+		t.Error("the same call is not answered by its own record")
+	}
+	for name, c := range map[string]Call{
+		"other name":      {Name: "g", Args: []any{"a", 1.0}},
+		"other arguments": {Name: "f", Args: []any{"b", 1.0}},
+		"fewer arguments": {Name: "f", Args: []any{"a"}},
+	} {
+		if rec.Answers(c) {
+			t.Errorf("%s is answered by the record", name)
+		}
+	}
+	marker := CallRecord{Name: "v", Result: json.RawMessage("null")}
+	if !marker.Answers(Call{Name: "v", Class: Write, Sensitive: true, Args: []any{"whatever"}}) {
+		t.Error("a Sensitive Write's marker records no arguments, so only its name can differ")
+	}
+}
