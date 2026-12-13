@@ -157,7 +157,7 @@ func (r replayObserver) Before(ctx context.Context, c Call) (any, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	if rec.Name != c.Name || (!c.marked() && rec.ArgsHash != hashArgs(c.Args)) {
+	if !rec.Answers(c) {
 		if mustNotRepeat(c.Class) {
 			was := rec.Name
 			if rec.Name == c.Name {
@@ -206,6 +206,15 @@ func (r replayObserver) After(ctx context.Context, c Call, result any, herr erro
 		rec.Err = herr.Error()
 	}
 	return r.c.Put(ctx, c.cacheKey(), rec)
+}
+
+// Answers reports whether the record is the account of this very call: the
+// same function with the same arguments, which is the only case a re-run
+// serves it from the cache. A host that wants to know whether a script would
+// make the calls a recorded run made (a migration's dry run) asks here, so
+// its idea of "the same call" cannot drift from the replay's.
+func (r CallRecord) Answers(c Call) bool {
+	return r.Name == c.Name && (c.marked() || r.ArgsHash == hashArgs(c.Args))
 }
 
 // hashArgs is what "the same call" means to a re-run: the exact arguments.

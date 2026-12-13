@@ -35,6 +35,34 @@ func (c *Calls) Forget(ctx context.Context, session string, seq int64) error {
 	return forgetCalls(ctx, c.s.pool, session, seq, nil)
 }
 
+// ForScript returns every live record of one script run by call index: what a
+// replay of that script is answered from. A host that wants to ask "would
+// another script be answered the same way" reads them all at once rather than
+// call by call.
+func (c *Calls) ForScript(ctx context.Context, session string, seq int64) (map[int]sandbox.CallRecord, error) {
+	rows, err := c.s.pool.Query(ctx,
+		`SELECT call_index, name, args_hash, result::text, err FROM pack_calls
+		 WHERE session_id = $1 AND script_seq = $2 AND forgotten_at IS NULL`, session, seq)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: calls of %s/%d: %w", session, seq, err)
+	}
+	defer rows.Close()
+	out := map[int]sandbox.CallRecord{}
+	for rows.Next() {
+		var (
+			idx    int
+			r      sandbox.CallRecord
+			result string
+		)
+		if err := rows.Scan(&idx, &r.Name, &r.ArgsHash, &result, &r.Err); err != nil {
+			return nil, fmt.Errorf("pgstore: scan call of %s/%d: %w", session, seq, err)
+		}
+		r.Result = json.RawMessage(result)
+		out[idx] = r
+	}
+	return out, rows.Err()
+}
+
 func getCall(ctx context.Context, q Querier, k sandbox.CallKey) (sandbox.CallRecord, bool, error) {
 	var (
 		r      sandbox.CallRecord

@@ -1,0 +1,720 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"sync"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/agentloopmem"
+	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/sandbox"
+)
+
+// A waiting instance runs the script it was started with, not its definition's
+// current code: the script is a step of its log, and a resumed run re-runs
+// that stored step from the top, answering every call before the wait from the
+// call cache. Moving an instance to a newer version therefore means rewriting
+// that step, and the rewrite is only safe if the new code, run the same way,
+// makes the very calls the cache holds and stops at the very wait the
+// instance is stopped at. This file is the proof: it runs the new code over a
+// copy of the instance's log and reports whether that holds. It writes nothing.
+
+// maxMigrationInstances bounds one plan, so that a request is as long as its
+// answer is to read. A bigger fleet is migrated in several requests.
+const maxMigrationInstances = 200
+
+// MigrationSpec asks for instances of one definition to be moved from one
+// version to another.
+type MigrationSpec struct {
+	Definition string
+	From, To   int
+	// Instances are the instances to consider; empty is every live instance of
+	// the definition that runs From.
+	Instances []string
+	// DryRun is read by whatever applies a plan. PlanMigration never writes,
+	// so it plans the same either way.
+	DryRun bool
+	By     Actor
+}
+
+// The outcomes of one instance's plan.
+const (
+	// MigrationMigratable: the new code makes the calls the instance's cache
+	// holds and waits where it waits.
+	MigrationMigratable = "migratable"
+	// MigrationDivergent: it does not; At says where, when that is a call.
+	MigrationDivergent = "divergent"
+	// MigrationSkipped: the instance is not in a state to be judged.
+	MigrationSkipped = "skipped"
+)
+
+// Divergence is the first place the new code leaves the recorded run.
+type Divergence struct {
+	// Index is the call's position in the script's calls.
+	Index int `json:"index"`
+	// Was is what the recorded run had there, Now what the new code does.
+	Was string `json:"was"`
+	Now string `json:"now"`
+	// Line and Col are the call's position in the new code as its author
+	// wrote it; zero when the new code never reached a call there.
+	Line int `json:"line,omitempty"`
+	Col  int `json:"col,omitempty"`
+}
+
+// MigrationResult is the plan for one instance.
+type MigrationResult struct {
+	InstanceID string      `json:"instance_id"`
+	Outcome    string      `json:"outcome"`
+	Reason     string      `json:"reason"`
+	At         *Divergence `json:"at,omitempty"`
+	// Version is the instance's row version the plan was made against. An
+	// apply that writes only if the row is still at it cannot rewrite a log
+	// that moved since the proof.
+	Version int64 `json:"version,omitempty"`
+}
+
+// PlanMigration runs the dry run for every instance the spec names. A problem
+// with one instance is its result; an error is for a request that cannot be
+// answered at all (an unknown version, a database that does not respond).
+func (e *Engine) PlanMigration(ctx context.Context, tenant string, spec MigrationSpec) ([]MigrationResult, error) {
+	if spec.Definition == "" || spec.From <= 0 || spec.To <= 0 || spec.From == spec.To {
+		return nil, fmt.Errorf("%w: a migration names a definition and two different versions of it", ErrInvalid)
+	}
+	if len(spec.Instances) > maxMigrationInstances {
+		return nil, fmt.Errorf("%w: %d instances is more than one migration takes (%d); send them in parts", ErrInvalid, len(spec.Instances), maxMigrationInstances)
+	}
+	from, err := loadDefinition(ctx, e.pool, tenant, spec.Definition, spec.From)
+	if err != nil {
+		return nil, err
+	}
+	to, err := loadDefinition(ctx, e.pool, tenant, spec.Definition, spec.To)
+	if err != nil {
+		return nil, err
+	}
+	if from.Kind != KindWorkflow || to.Kind != KindWorkflow {
+		return nil, fmt.Errorf("%w: only a workflow's waiting instances can be migrated; an agent's script is whatever its model wrote", ErrInvalid)
+	}
+
+	ids := spec.Instances
+	if len(ids) == 0 {
+		if ids, err = e.liveInstances(ctx, tenant, spec.Definition, spec.From); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]MigrationResult, 0, len(ids))
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		res, err := e.planOne(ctx, tenant, id, spec, to)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+// liveInstances are the instances of a version that have not ended, running
+// ones included: they are reported as skipped, so the person who asked sees
+// they were looked at and can ask again once they wait.
+func (e *Engine) liveInstances(ctx context.Context, tenant, definition string, version int) ([]string, error) {
+	rows, err := e.pool.Query(ctx,
+		`SELECT id::text FROM agents
+		 WHERE tenant_id = $1 AND definition_id = $2 AND definition_version = $3
+		   AND status NOT IN ('completed', 'failed', 'killed')
+		 ORDER BY created_at, id LIMIT $4`, tenant, definition, version, maxMigrationInstances+1)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list instances to migrate: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("workflow: list instances to migrate: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) > maxMigrationInstances {
+		return nil, fmt.Errorf("%w: more than %d live instances run version %d; name the ones to migrate", ErrInvalid, maxMigrationInstances, version)
+	}
+	return ids, nil
+}
+
+func skipped(id, why string) MigrationResult {
+	return MigrationResult{InstanceID: id, Outcome: MigrationSkipped, Reason: why}
+}
+
+// planOne decides whether an instance can be judged at all, and judges it.
+func (e *Engine) planOne(ctx context.Context, tenant, id string, spec MigrationSpec, to Definition) (MigrationResult, error) {
+	ag, err := loadAgent(ctx, e.pool, id)
+	if errors.Is(err, ErrNotFound) || (err == nil && ag.TenantID != tenant) {
+		// Another tenant's instance looks the same as none.
+		return skipped(id, "no such instance"), nil
+	}
+	if err != nil {
+		return MigrationResult{}, err
+	}
+	switch {
+	case ag.DefinitionID != spec.Definition:
+		return skipped(id, fmt.Sprintf("it is an instance of %s, not %s", ag.DefinitionID, spec.Definition)), nil
+	case ag.DefinitionVersion != spec.From:
+		return skipped(id, fmt.Sprintf("it runs version %d, not %d", ag.DefinitionVersion, spec.From)), nil
+	case to.RetiredAt != nil:
+		return skipped(id, fmt.Sprintf("version %d was killed and takes no more instances", spec.To)), nil
+	}
+	switch ag.Status {
+	case StatusCompleted, StatusFailed, StatusKilled:
+		return skipped(id, "it has ended"), nil
+	case StatusCreated, StatusRunning:
+		return skipped(id, "it is running: a script that is running is not stopped at a wait to compare; try again once it waits"), nil
+	}
+	if len(ag.PendingResume) > 0 {
+		return skipped(id, "its wait has been answered and the answer is not taken yet; try again once it has moved on"), nil
+	}
+	if ag.Suspension == nil || ag.RunID == "" {
+		return skipped(id, "it is not stopped at a call"), nil
+	}
+	return e.planMigration(ctx, ag, to)
+}
+
+// planMigration is the dry run of one waiting instance against the code of to.
+func (e *Engine) planMigration(ctx context.Context, ag Agent, to Definition) (MigrationResult, error) {
+	res := MigrationResult{InstanceID: ag.ID, Version: ag.Version}
+	open := ag.Suspension
+
+	run, err := e.store.RunSteps(ctx, ag.ID, ag.RunID)
+	if err != nil {
+		return res, err
+	}
+	steps, why := dryRunSteps(run, open, e.opts.Redactor.Apply(wrapWorkflow(to.Code)))
+	if why != "" {
+		return skipped(ag.ID, why), nil
+	}
+
+	calls := sandbox.NewMemoryCallCache()
+	recorded, err := e.store.Calls().ForScript(ctx, ag.ID, open.Call.Seq)
+	if err != nil {
+		return res, err
+	}
+	for idx, rec := range recorded {
+		if err := calls.Put(ctx, sandbox.CallKey{Session: ag.ID, Seq: open.Call.Seq, Index: idx}, rec); err != nil {
+			return res, err
+		}
+	}
+
+	sess, err := e.store.Get(ctx, ag.ID)
+	if err != nil {
+		return res, err
+	}
+	sessions := agentloopmem.NewSessionStore(nil)
+	sess.ID = ag.ID
+	sessions.Put(sess)
+	overlay := newOverlayStepStore()
+	overlay.seed(ag.ID, steps)
+
+	old, err := e.oldCallAccounts(ctx, ag.ID, open.Call.Seq)
+	if err != nil {
+		return res, err
+	}
+	dr := &dryRun{
+		code: to.Code, open: open, recorded: recorded, old: old,
+		seen: map[int]dryCall{}, evs: map[int]dryEvent{},
+	}
+	// The options the real loop is built from, less the tracer: a proof is no
+	// run, and spans for it would read as one.
+	opts := e.opts
+	opts.TracerProvider = nil
+	l := buildLoop(&opts, ag, to, loopEnv{
+		client:   refusingLLM{},
+		sessions: sessions,
+		steps:    overlay,
+		calls:    calls,
+		// What was granted is honoured, so a call a grant lets through is not
+		// asked again; a grant the replay would make is kept in memory.
+		grants:  readOnlyGrants{inner: e.store.Grants(), mem: sandbox.NewMemoryGrants()},
+		history: e.store,
+		rules:   e.tenantRules(ag),
+		stage:   &effectStage{},
+		// What a Validate reads must be what production's reads, or a call
+		// the new definition would refuse (an agent version that was killed
+		// since) passes the proof and fails the instance after the apply. All
+		// three are reads.
+		children: e.countChildren,
+		childOpen: func(ctx context.Context, name string, version int) error {
+			return e.agentVersionOpen(ctx, ag.TenantID, name, version)
+		},
+		keyHolder: func(ctx context.Context, key string) (string, error) {
+			return e.otherKeyHolder(ctx, ag, key)
+		},
+		// No sandbox.Simulation: a simulated gate hands Validate an empty
+		// SimState, and a pack whose Validate reads the host (a file, a
+		// command on the PATH) would see another world than production does.
+		// Instead the observer answers every call the record does not, so no
+		// handler of a pack runs and Validate still reads as it does for real.
+		observer:   dryObserver{d: dr},
+		wrapPolicy: dr.wrapPolicy,
+	})
+
+	ctx, cancel := context.WithTimeout(ctx, e.phaseTimeout(to))
+	defer cancel()
+	out, runErr := l.Step(ctx, agentloop.StepRequest{SessionID: ag.ID, Scope: agentloop.Scope{WorkspaceID: ag.TenantID}, OnEvent: dr.onEvent})
+	if out.Outcome == agentloop.OutcomeContinue && runErr != nil && ctx.Err() == nil {
+		// The overlay or the sandbox builder failed, which says nothing about
+		// the script.
+		return res, fmt.Errorf("workflow: dry run of %s: %w", ag.ID, runErr)
+	}
+	dr.judge(&res, e, out, runErr, ctx.Err())
+	return res, nil
+}
+
+// dryRunSteps is the instance's current run as the proof replays it: the same
+// steps and Seqs, without the suspend step the instance is stopped at (a
+// script step with no suspension after it is a script to run) and with the new
+// script in the places the loop reads the script from. why is not empty when
+// the log is not one the proof understands.
+func dryRunSteps(run []agentloop.RunStep, open *sandbox.Suspension, script string) (steps []agentloop.RunStep, why string) {
+	if len(run) == 0 {
+		return nil, "its run has no steps"
+	}
+	last := run[len(run)-1]
+	var args struct {
+		Script     int64              `json:"script"`
+		Suspension sandbox.Suspension `json:"suspension"`
+	}
+	if last.StepType != agentloop.StepTypeSuspend || json.Unmarshal(last.ToolArgs, &args) != nil ||
+		args.Script != open.Call.Seq || args.Suspension.Call != open.Call {
+		return nil, "the end of its log is not the wait it reports; try again in a moment"
+	}
+	hasUser, hasScript := false, false
+	for _, s := range run[:len(run)-1] {
+		switch {
+		case s.StepType == "user" && !hasUser:
+			hasUser = true
+			var m map[string]any
+			if json.Unmarshal(s.ToolArgs, &m) != nil || m["kind"] != "program" {
+				return nil, "its run was not started with a script of the definition"
+			}
+			m["script"] = script
+			b, err := json.Marshal(m)
+			if err != nil {
+				return nil, "its first step cannot be read"
+			}
+			s.ToolArgs = b
+		case s.StepType == "execute_js" && s.Seq == open.Call.Seq:
+			hasScript = true
+			s.Content = script
+		}
+		steps = append(steps, s)
+	}
+	if !hasUser || !hasScript {
+		return nil, "its log does not hold the script it waits in"
+	}
+	return steps, ""
+}
+
+// dryRun collects what the new code does, call by call, from three sides: the
+// policy (which sees the call and its arguments before anything answers it),
+// the observer (which is asked only when the record does not answer) and the
+// call events (which say what the script was finally given). A call counts as
+// matched only when the record was delivered to the script: a policy that
+// would now refuse it, a result over a new cap or a changed Validate each make
+// the script see an error where it saw an answer, and a script that catches
+// the error then does something else, possibly the side effect again.
+type dryRun struct {
+	code     string
+	open     *sandbox.Suspension
+	recorded map[int]sandbox.CallRecord
+	// old is the first run's account of each call (the call events), by index.
+	old map[int]oldCall
+
+	mu   sync.Mutex
+	seen map[int]dryCall
+	evs  map[int]dryEvent
+}
+
+// oldCall is what the feed says the instance's own run did at an index.
+type oldCall struct{ name, verdict string }
+
+type dryCall struct {
+	name string
+	// answers: the record at this index is the account of this very call.
+	answers   bool
+	sensitive bool
+}
+
+type dryEvent struct {
+	name, verdict, err string
+	cached             bool
+	line, col          int
+}
+
+// oldCallAccounts reads the call events of one script run. A call that
+// suspended and was then answered has two; the later one is the account.
+func (e *Engine) oldCallAccounts(ctx context.Context, agentID string, seq int64) (map[int]oldCall, error) {
+	rows, err := e.pool.Query(ctx,
+		`SELECT (payload->>'index')::int, coalesce(payload->>'name', ''), coalesce(payload->>'verdict', '')
+		 FROM events WHERE agent_id = $1 AND type = 'call' AND (payload->>'seq')::bigint = $2 ORDER BY id`, agentID, seq)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: read call events of %s: %w", agentID, err)
+	}
+	defer rows.Close()
+	out := map[int]oldCall{}
+	for rows.Next() {
+		var (
+			idx int
+			c   oldCall
+		)
+		if err := rows.Scan(&idx, &c.name, &c.verdict); err != nil {
+			return nil, err
+		}
+		out[idx] = c
+	}
+	return out, rows.Err()
+}
+
+func (d *dryRun) wrapPolicy(inner sandbox.Policy) sandbox.Policy {
+	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
+		rec, found := d.recorded[c.Index]
+		d.mu.Lock()
+		d.seen[c.Index] = dryCall{name: c.Name, answers: found && rec.Answers(c), sensitive: c.Sensitive}
+		d.mu.Unlock()
+		return inner.Decide(ctx, c)
+	})
+}
+
+// onEvent keeps the gate's call events: the one account of what each call
+// ended as, errors from the result cap and from Validate included.
+func (d *dryRun) onEvent(ev agentloop.RunEvent) {
+	if ev.Type != "sandbox_event" || ev.Args["kind"] != string(sandbox.EventCall) {
+		return
+	}
+	p, _ := ev.Args["payload"].(map[string]any)
+	if p == nil {
+		return
+	}
+	c := dryEvent{
+		name: asString(p["name"]), verdict: asString(p["verdict"]), err: asString(p["error"]),
+		line: int(asInt64(p["line"])), col: int(asInt64(p["col"])),
+	}
+	c.cached, _ = p["cached"].(bool)
+	d.mu.Lock()
+	d.evs[int(asInt64(p["index"]))] = c
+	d.mu.Unlock()
+}
+
+// dryObserver is asked after the replay cache, so only for a call the record
+// does not answer. It refuses all of them: nothing the record cannot vouch for
+// is run to find out what it does. The one exception is the call the instance
+// waits in, because reaching it and raising its wait is what the proof is
+// for, and only for the functions whose handler does nothing but raise it.
+type dryObserver struct{ d *dryRun }
+
+// waitCalls are the functions whose handlers only wait. A pack's own function
+// that waits from inside its handler may have done something first, so it is
+// not on the list and its wait cannot be proven.
+var waitCalls = map[string]bool{"wf.wait": true, "wf.signal": true, "sleep": true, "ask": true}
+
+func (o dryObserver) Before(_ context.Context, c sandbox.Call) (any, bool, error) {
+	if c.Index == o.d.open.Call.Index && c.Name == o.d.open.Call.Name && waitCalls[c.Name] {
+		return nil, false, nil
+	}
+	return nil, false, errors.New("the migration check does not run calls the instance's record does not answer")
+}
+
+func (dryObserver) After(context.Context, sandbox.Call, any, error) error { return nil }
+
+func isRefusal(verdict string) bool {
+	switch verdict {
+	case "invalid", "deny", "declined", "refused":
+		return true
+	}
+	return false
+}
+
+func (d *dryRun) position(line, col int) (int, int) {
+	if line == 0 {
+		return 0, 0
+	}
+	if sites := AuthorSites(d.code, [][2]int{{line, col}}); len(sites) > 0 {
+		return sites[0][0], sites[0][1]
+	}
+	return 0, 0
+}
+
+// check says whether the script was given at index i what the instance was
+// given there, and if not, how it differs.
+func (d *dryRun) check(i int, ev dryEvent) (div *Divergence, reason string) {
+	s := d.seen[i]
+	rec, found := d.recorded[i]
+	at := func(was, now string) *Divergence {
+		dv := &Divergence{Index: i, Was: was, Now: now}
+		dv.Line, dv.Col = d.position(ev.line, ev.col)
+		return dv
+	}
+	if s.sensitive {
+		// A sensitive call's arguments are not stored (only that it ran), so
+		// a changed amount is as recorded as the same one.
+		return at(ev.name+" (marked)", ev.name), fmt.Sprintf("cannot be proven: %s is marked and stores no arguments, so the record cannot tell the call the instance made from the one the new code makes", ev.name)
+	}
+	if found {
+		switch {
+		case rec.Name != ev.name:
+			return at(rec.Name, ev.name), fmt.Sprintf("call #%d was %s and the new code makes %s there, so the calls the instance already made no longer match", i, rec.Name, ev.name)
+		case s.name == "" || (s.answers && !ev.cached):
+			// Refused before the policy (Validate) or after it (the policy,
+			// approval, a cap): the script is given an error where the
+			// instance was given an answer.
+			return at(rec.Name+" (answered)", fmt.Sprintf("%s (%s: %s)", ev.name, ev.verdict, ev.err)),
+				fmt.Sprintf("the new definition would not let call #%d through (%s: %s); the script would get an error where the instance got an answer", i, ev.verdict, ev.err)
+		case !s.answers:
+			return at(rec.Name+" with other arguments", ev.name), fmt.Sprintf("call #%d is %s with other arguments than the instance made it with", i, ev.name)
+		case ev.err != rec.Err:
+			return at(rec.Name+" (answered)", fmt.Sprintf("%s (%s)", ev.name, ev.err)),
+				fmt.Sprintf("the recorded answer of call #%d does not reach the script under the new definition (%s)", i, ev.err)
+		}
+		return nil, ""
+	}
+	// No record: fine only for a call that was refused then and is refused the
+	// same way now (a declined approval, a call its Validate rejected), because
+	// refusing again is what the instance saw.
+	old, has := d.old[i]
+	if has && old.name == ev.name && isRefusal(old.verdict) && ev.verdict == old.verdict && !ev.cached {
+		return nil, ""
+	}
+	was := "(no call recorded)"
+	if has {
+		was = fmt.Sprintf("%s (%s)", old.name, old.verdict)
+	}
+	return at(was, fmt.Sprintf("%s (%s)", ev.name, ev.verdict)),
+		fmt.Sprintf("call #%d has no record to answer it and is not a refusal the instance saw", i)
+}
+
+// judge turns what the dry run did into the plan's verdict.
+func (d *dryRun) judge(res *MigrationResult, e *Engine, out agentloop.StepResult, runErr, ctxErr error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	diverge := func(div Divergence, reason string) {
+		res.Outcome, res.Reason, res.At = MigrationDivergent, reason, &div
+	}
+	open := d.open.Call
+	suspended := out.Outcome == agentloop.OutcomeSuspended && out.Suspend != nil
+
+	for i := 0; i < open.Index; i++ {
+		ev, ok := d.evs[i]
+		if !ok {
+			if suspended {
+				// The new code stepped over a call without making it.
+				diverge(Divergence{Index: i, Was: "(a recorded call)", Now: "(no call)"},
+					fmt.Sprintf("the new code never made call #%d", i))
+				return
+			}
+			break
+		}
+		if div, reason := d.check(i, ev); div != nil {
+			diverge(*div, reason)
+			return
+		}
+	}
+	if ev, ok := d.evs[open.Index]; ok && ev.name != open.Name {
+		div := Divergence{Index: open.Index, Was: open.Name, Now: ev.name}
+		div.Line, div.Col = d.position(ev.line, ev.col)
+		diverge(div, fmt.Sprintf("call #%d was %s, where the instance waits, and the new code makes %s there", open.Index, open.Name, ev.name))
+		return
+	}
+	for i, ev := range d.evs {
+		if i > open.Index {
+			div := Divergence{Index: i, Was: "(the script waited before this)", Now: ev.name}
+			div.Line, div.Col = d.position(ev.line, ev.col)
+			diverge(div, fmt.Sprintf("the new code goes on to call #%d (%s) past the call the instance waits in", i, ev.name))
+			return
+		}
+	}
+
+	switch {
+	case suspended:
+	case ctxErr != nil:
+		diverge(Divergence{Index: open.Index, Was: open.Name, Now: "(no answer in time)"},
+			fmt.Sprintf("the new code did not reach a wait in time: %v", ctxErr))
+		return
+	case out.Outcome == agentloop.OutcomeAnswered:
+		diverge(Divergence{Index: open.Index, Was: open.Name, Now: "(the end of the script)"},
+			fmt.Sprintf("the new code finishes before it reaches the wait the instance is stopped at (call #%d, %s)", open.Index, open.Name))
+		return
+	default:
+		msg := "it stopped"
+		if runErr != nil {
+			msg = e.opts.Redactor.Apply(runErr.Error())
+		}
+		diverge(Divergence{Index: open.Index, Was: open.Name, Now: "(an error)"},
+			"the new code fails before it reaches the wait the instance is stopped at: "+msg)
+		return
+	}
+
+	if was, is, same := sameSuspension(d.open, e.redactedSuspension(out.Suspend)); !same {
+		div := Divergence{Index: out.Suspend.Call.Index, Was: was, Now: is}
+		if ev, ok := d.evs[div.Index]; ok {
+			div.Line, div.Col = d.position(ev.line, ev.col)
+		}
+		diverge(div, fmt.Sprintf("the new code waits differently: it was %s and is %s", was, is))
+		return
+	}
+	res.Outcome = MigrationMigratable
+	res.Reason = fmt.Sprintf("the %d calls before the wait were delivered from the record and the new code waits in %s at call #%d as the instance does",
+		open.Index, open.Name, open.Index)
+}
+
+// sameSuspension compares the wait the new code stopped at with the one the
+// instance is stopped at, and describes both. Payloads are compared as
+// values, not as bytes; a sleep's wake-up time is the one field that is
+// different on every run, so only its duration counts.
+func sameSuspension(old, now *sandbox.Suspension) (wasText, nowText string, same bool) {
+	wasText, nowText = describeWait(old), describeWait(now)
+	if old.Reason != now.Reason || old.Call != now.Call {
+		return wasText, nowText, false
+	}
+	if old.Reason == sandbox.SuspendSleep {
+		var a, b sandbox.SleepPayload
+		if json.Unmarshal(old.Payload, &a) != nil || json.Unmarshal(now.Payload, &b) != nil {
+			return wasText, nowText, false
+		}
+		return wasText, nowText, a.Ms == b.Ms
+	}
+	var a, b any
+	if json.Unmarshal(old.Payload, &a) != nil || json.Unmarshal(now.Payload, &b) != nil {
+		return wasText, nowText, false
+	}
+	return wasText, nowText, reflect.DeepEqual(a, b)
+}
+
+// describeWait says what a call waits for in the words a person reading the
+// plan would use, because the plan's whole point is to show the difference
+// between two of them.
+func describeWait(s *sandbox.Suspension) string {
+	text := string(s.Payload)
+	switch s.Reason {
+	case sandbox.SuspendSleep:
+		var p sandbox.SleepPayload
+		if json.Unmarshal(s.Payload, &p) == nil {
+			text = fmt.Sprintf("sleep for %dms", p.Ms)
+		}
+	case sandbox.SuspendApproval:
+		var p workflowApprovalPayload
+		if json.Unmarshal(s.Payload, &p) == nil {
+			text = fmt.Sprintf("approval %s: %s", p.Func, p.Question)
+		}
+	case sandbox.SuspendEvent:
+		var p waitPayload
+		if json.Unmarshal(s.Payload, &p) == nil && p.Mode == waitModeSignal {
+			text = fmt.Sprintf("signal %q", p.Signal)
+			if p.TimeoutMs > 0 {
+				text += fmt.Sprintf(" with a timeout of %dms", p.TimeoutMs)
+			}
+		}
+	}
+	if len(text) > 300 {
+		text = text[:300] + "..."
+	}
+	return fmt.Sprintf("call #%d %s: %s", s.Call.Index, s.Call.Name, text)
+}
+
+// readOnlyGrants answers from what was granted and keeps what the replay
+// grants to itself: a proof must not leave an approval behind.
+type readOnlyGrants struct{ inner, mem sandbox.GrantStore }
+
+func (g readOnlyGrants) Granted(ctx context.Context, k sandbox.GrantKey) (bool, error) {
+	if ok, err := g.mem.Granted(ctx, k); ok || err != nil {
+		return ok, err
+	}
+	return g.inner.Granted(ctx, k)
+}
+
+func (g readOnlyGrants) Grant(ctx context.Context, k sandbox.GrantKey, label string) error {
+	return g.mem.Grant(ctx, k, label)
+}
+
+// refusingLLM is the model of a proof: a script is run, never asked for, so a
+// call to it is a bug and says so.
+type refusingLLM struct{}
+
+var errNoModel = errors.New("workflow: a migration's dry run does not call the model")
+
+func (refusingLLM) Name() string { return "migration-dry-run" }
+func (refusingLLM) Complete(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+	return llm.CompletionResponse{}, errNoModel
+}
+func (refusingLLM) Stream(context.Context, llm.CompletionRequest, func(string)) (llm.CompletionResponse, error) {
+	return llm.CompletionResponse{}, errNoModel
+}
+
+// overlayStepStore is the log a dry run reads and writes: a copy of the
+// instance's steps that keeps their real Seqs, because a suspended script is
+// named by the Seq of its step and the call cache is keyed by it. What the run
+// appends lands after the copy and goes nowhere else.
+type overlayStepStore struct {
+	mu   sync.Mutex
+	rows map[string][]agentloop.RunStep
+}
+
+var _ agentloop.StepStore = (*overlayStepStore)(nil)
+
+func newOverlayStepStore() *overlayStepStore {
+	return &overlayStepStore{rows: map[string][]agentloop.RunStep{}}
+}
+
+func copyStep(s agentloop.RunStep) agentloop.RunStep {
+	s.ToolArgs = append(json.RawMessage(nil), s.ToolArgs...)
+	return s
+}
+
+// seed replaces a session's rows with copies of steps, ordered by Seq.
+func (o *overlayStepStore) seed(session string, steps []agentloop.RunStep) {
+	rows := make([]agentloop.RunStep, len(steps))
+	for i, s := range steps {
+		rows[i] = copyStep(s)
+		rows[i].SessionID = session
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Seq < rows[j].Seq })
+	o.mu.Lock()
+	o.rows[session] = rows
+	o.mu.Unlock()
+}
+
+// Append numbers the step one past the highest Seq of its session, whatever
+// Seq it came with.
+func (o *overlayStepStore) Append(_ context.Context, step agentloop.RunStep) (int64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	rows := o.rows[step.SessionID]
+	step = copyStep(step)
+	step.Seq = 1
+	if n := len(rows); n > 0 {
+		step.Seq = rows[n-1].Seq + 1
+	}
+	o.rows[step.SessionID] = append(rows, step)
+	return step.Seq, nil
+}
+
+// LastN returns the newest n rows of a session, oldest first; n <= 0 is all.
+func (o *overlayStepStore) LastN(_ context.Context, session string, n int) ([]agentloop.RunStep, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	rows := o.rows[session]
+	if n > 0 && len(rows) > n {
+		rows = rows[len(rows)-n:]
+	}
+	out := make([]agentloop.RunStep, len(rows))
+	for i, s := range rows {
+		out[i] = copyStep(s)
+	}
+	return out, nil
+}
