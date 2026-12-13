@@ -42,6 +42,12 @@ type Event struct {
 	// matched to a join by the stage alone.
 	Mode   string
 	Signal string
+	// Label and Value are a branch event's: which way the when() at Sites[0]
+	// went. The fold reads them as proof of the way taken, where an instance
+	// whose feed has none (written before the event existed) is read by
+	// guessing the route between its calls.
+	Label string
+	Value bool
 	// Cause is "cancelled" on an agent_finished when the engine ended the
 	// child itself (a race lost, a timeout) and not a person or a failure.
 	Cause string
@@ -138,6 +144,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 	}
 
 	ix := newIndex(g)
+	arms := observedArms(g, events)
+	ix.arms = arms
 	keys := make([]key, 0, len(calls))
 	for k := range calls {
 		keys = append(keys, k)
@@ -256,9 +264,42 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 			}
 		}
 	}
-	st := replay(g, visits, ended)
+	st := replay(g, visits, ended, arms)
 	st.CodeHash = cur.CodeHash
 	return st
+}
+
+// observedArms reads the branch events as the ways out of each branch node the
+// run was seen to take. A node appears only with at least one known arm: a
+// when() the diagram does not draw, or a switch's (no verdict), says nothing
+// about the way and leaves routing to guess as before. Both values seen means
+// both arms are open, which is the same as nothing known, and costs nothing.
+func observedArms(g *diagram.Graph, events []Event) map[string]map[string]bool {
+	var out map[string]map[string]bool
+	for _, ev := range events {
+		if ev.Type != "branch" || len(ev.Sites) == 0 {
+			continue
+		}
+		w, ok := g.WhenAt(diagram.Pos{Line: ev.Sites[0][0], Col: ev.Sites[0][1]})
+		if !ok {
+			continue
+		}
+		handle := w.False
+		if ev.Value {
+			handle = w.True
+		}
+		if handle == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]map[string]bool{}
+		}
+		if out[w.Node] == nil {
+			out[w.Node] = map[string]bool{}
+		}
+		out[w.Node][handle] = true
+	}
+	return out
 }
 
 // currentRun keeps the events from the first one of the latest run on. Events

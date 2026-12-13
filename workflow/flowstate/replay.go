@@ -28,7 +28,7 @@ type Visit struct {
 // only what all candidates share, and a visit no route leads to is marked
 // alone: showing a guess would be worse than showing less.
 func Replay(g *diagram.Graph, visits []Visit) State {
-	return replay(g, visits, true)
+	return replay(g, visits, true, nil)
 }
 
 type runner struct {
@@ -47,8 +47,9 @@ type runner struct {
 // every arm any traversal took before it may call one untaken.
 type routeNote struct{ nodes []string }
 
-func replay(g *diagram.Graph, visits []Visit, ended bool) State {
+func replay(g *diagram.Graph, visits []Visit, ended bool, arms map[string]map[string]bool) State {
 	ix := newIndex(g)
+	ix.arms = arms
 	r := &runner{ix: ix, node: map[string]NodeStatus{}, edge: map[string]string{}, count: map[string]int{}, taken: map[string]int{}, in: map[int][]*diagram.Edge{}}
 
 	for _, v := range visits {
@@ -60,6 +61,7 @@ func replay(g *diagram.Graph, visits []Visit, ended bool) State {
 	if ended && len(r.entries) > 0 {
 		r.finish(visits)
 	}
+	r.observe()
 	r.skip(ended)
 	r.forkArms()
 	for i, id := range r.entries {
@@ -243,26 +245,35 @@ func (r *runner) finish(visits []Visit) {
 	// A run that ended after a failed call went on through a catch.
 	failed := r.node[last].Status == StatusError
 	// The ends reachable through nodes that make no call.
-	var ends []string
-	seen := map[string]bool{last: true}
-	var walk func(u string)
-	walk = func(u string) {
-		for _, e := range r.ix.out[u] {
-			v := e.Target
-			if seen[v] || isErrEdge(e) && !failed {
-				continue
-			}
-			seen[v] = true
-			if r.ix.node[v].Type == diagram.KindEnd {
-				ends = append(ends, v)
-				continue
-			}
-			if !r.ix.observable(v) {
-				walk(v)
+	// Only the ways the run was seen to take, when it was seen: this is where
+	// two ends can be told apart that no call separates (a return in each arm).
+	endsOf := func(observed bool) []string {
+		var ends []string
+		seen := map[string]bool{last: true}
+		var walk func(u string)
+		walk = func(u string) {
+			for _, e := range r.ix.out[u] {
+				v := e.Target
+				if seen[v] || isErrEdge(e) && !failed || observed && r.ix.blocked(e) {
+					continue
+				}
+				seen[v] = true
+				if r.ix.node[v].Type == diagram.KindEnd {
+					ends = append(ends, v)
+					continue
+				}
+				if !r.ix.observable(v) {
+					walk(v)
+				}
 			}
 		}
+		walk(last)
+		return ends
 	}
-	walk(last)
+	ends := endsOf(len(r.ix.arms) > 0)
+	if len(ends) == 0 {
+		ends = endsOf(false)
+	}
 	if len(ends) != 1 {
 		return
 	}
@@ -273,6 +284,29 @@ func (r *runner) finish(visits []Visit) {
 			r.node[ends[0]] = NodeStatus{Status: StatusDone}
 			r.count[ends[0]]++
 			return
+		}
+	}
+}
+
+// observe marks what the run's branch events prove, which no route has to
+// say: the branch was reached and the arm it took was gone over. It also
+// leaves the arms nobody took to skip, which reads the same observation.
+func (r *runner) observe() {
+	ids := make([]string, 0, len(r.ix.arms))
+	for u := range r.ix.arms {
+		ids = append(ids, u)
+	}
+	sort.Strings(ids)
+	for _, u := range ids {
+		if r.node[u].Status == "" || r.node[u].Status == StatusSkipped {
+			r.node[u] = NodeStatus{Status: StatusDone}
+		}
+		for _, e := range r.ix.out[u] {
+			if r.ix.arms[u][e.SourceHandle] && armOf(r.ix.g.Branches[u], e.SourceHandle) {
+				if r.edge[e.ID] == "" {
+					r.edge[e.ID] = EdgeDone
+				}
+			}
 		}
 	}
 }
@@ -297,6 +331,16 @@ func (r *runner) skip(ended bool) {
 					}
 					takenBy[u][e.ID] = true
 				}
+			}
+		}
+	}
+	for u, seen := range r.ix.arms {
+		for _, e := range r.ix.out[u] {
+			if seen[e.SourceHandle] && armOf(r.ix.g.Branches[u], e.SourceHandle) {
+				if takenBy[u] == nil {
+					takenBy[u] = map[string]bool{}
+				}
+				takenBy[u][e.ID] = true
 			}
 		}
 	}

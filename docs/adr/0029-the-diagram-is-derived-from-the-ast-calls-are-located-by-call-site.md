@@ -118,3 +118,11 @@ contract with the UI, and `diagram_version` is the only lever.
   accounts live in `call_accounts`; events carry `run_id`; simulations record
   what each `when()` returned, so coverage observes branches instead of
   guessing them (the engine's live state still guesses arms without calls).
+- 2026-12-13 — Phase 2.4 PR11: a live instance records what each `when()`
+  returned too. The commit writes one `branch` event per place and outcome
+  (`branch_accounts`, exactly-once like `call_accounts`, in the same
+  transaction as the calls and on the same terminal path), and the fold reads
+  them before it guesses: a route may not cross an arm no `when()` was seen to
+  take, and an observed arm is marked taken. No visit count is kept; badges
+  still come from calls. A feed written before the event existed is still read
+  by guessing.

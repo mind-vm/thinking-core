@@ -10,6 +10,9 @@ type index struct {
 	order []string
 	// entries have no forward edge into them: where a run starts.
 	entries []string
+	// arms are the ways out of a branch node a run was seen to take (by node,
+	// then handle), from its branch events; nil when the feed has none.
+	arms map[string]map[string]bool
 }
 
 func newIndex(g *diagram.Graph) *index {
@@ -85,6 +88,26 @@ type path struct {
 // are not observable. When src == dst it finds the shortest cycle, which is how
 // a loop body of one node is entered again.
 func (ix *index) shortest(src, dst string, o opts) []path {
+	// What was seen decides before what is likely. A route that the observed
+	// arms rule out is not a candidate, and when nothing is left the old
+	// guess stands rather than no picture: an observation that contradicts
+	// the diagram is no reason to show less than before.
+	if len(ix.arms) > 0 {
+		if ps := ix.search(src, dst, o, true); len(ps) > 0 {
+			return ps
+		}
+	}
+	return ix.search(src, dst, o, false)
+}
+
+// blocked reports whether the observed arms rule the edge out: it leaves a
+// branch node over an arm no when() there was seen to take.
+func (ix *index) blocked(e *diagram.Edge) bool {
+	seen := ix.arms[e.Source]
+	return seen != nil && armOf(ix.g.Branches[e.Source], e.SourceHandle) && !seen[e.SourceHandle]
+}
+
+func (ix *index) search(src, dst string, o opts, observed bool) []path {
 	dist := map[string]int{src: 0}
 	pred := map[string][]*diagram.Edge{}
 	var goal []*diagram.Edge
@@ -105,6 +128,9 @@ func (ix *index) shortest(src, dst string, o opts) []path {
 				continue
 			}
 			if o.errFirst && u == src && !isErrEdge(e) {
+				continue
+			}
+			if observed && ix.blocked(e) {
 				continue
 			}
 			v := e.Target
