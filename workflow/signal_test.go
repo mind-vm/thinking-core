@@ -437,14 +437,24 @@ func TestSignal_ExactlyOnceUnderRace(t *testing.T) {
 			if _, dup := seen.LoadOrStore(id, true); dup {
 				return
 			}
-			d := time.Duration(rand.Intn(6000)) * time.Microsecond
+			send := func() {
+				if _, err := r.send(id, "n", fmt.Sprintf(`{"id":%q}`, id)); err != nil {
+					t.Error(err)
+				}
+			}
+			if rand.Intn(2) == 0 {
+				// Before the commit starts: the commit has to find it.
+				send()
+				return
+			}
+			// Alongside the commit, which takes no time: usually just after it,
+			// sometimes not.
+			d := time.Duration(rand.Intn(1500)) * time.Microsecond
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				time.Sleep(d)
-				if _, err := r.send(id, "n", fmt.Sprintf(`{"id":%q}`, id)); err != nil {
-					t.Error(err)
-				}
+				send()
 			}()
 		}
 		r.run()
@@ -465,6 +475,10 @@ func TestSignal_ExactlyOnceUnderRace(t *testing.T) {
 		if c := r.count(`SELECT count(*) FROM signals WHERE consumed_at IS NOT NULL`); c != n {
 			t.Fatalf("%d signals consumed, want %d", c, n)
 		}
+		// Which side won is the race itself; both should show up, or the test
+		// is not racing anything.
+		woken := r.count(`SELECT count(*) FROM events WHERE type = 'status' AND payload->>'by' LIKE 'signal %'`)
+		t.Logf("%d instances were woken by the send, %d took the signal at their commit", woken, n-woken)
 	})
 }
 
