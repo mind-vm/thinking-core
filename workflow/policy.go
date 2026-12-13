@@ -77,6 +77,9 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 type taintHistory interface {
 	CallResults(ctx context.Context, session string, names []string, limit int) ([]pgstore.CallResult, error)
 	HumanTexts(ctx context.Context, session string) ([]string, error)
+	// ForeignInputs are the JSON documents a third party started the session
+	// with (a webhook body); they are sources like a function's result.
+	ForeignInputs(ctx context.Context, session string) ([]string, error)
 }
 
 // tenantRules reads tenants.policy once, when an External call first needs it,
@@ -173,10 +176,26 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		// agents is foreign text here too: its script may have handed it on.
 		names = append(names, "wf.wait")
 	}
-	if len(names) == 0 {
+	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
+	// What an instance was started with by a third party is a source whether
+	// or not any function reads foreign text, so it is read before the
+	// "nothing untrusted here" shortcut.
+	foreign, err := h.ForeignInputs(ctx, ag.ID)
+	if err != nil {
+		return fail
+	}
+	if child {
+		// A child of a webhook instance may be handed the sender's text by
+		// its parent's script, which the child's own row knows nothing of.
+		pf, perr := h.ForeignInputs(ctx, ag.ParentID)
+		if perr != nil {
+			return fail
+		}
+		foreign = append(foreign, pf...)
+	}
+	if len(names) == 0 && len(foreign) == 0 {
 		return sandbox.Allow()
 	}
-	fail := sandbox.Approve(c.Name + " could not be checked against content a third party wrote, so a person has to approve it first.")
 	results, err := h.CallResults(ctx, ag.ID, names, taintSourceLimit)
 	var trusted []string
 	if err == nil {
@@ -229,6 +248,11 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		}
 	}
 	trusted = append(trusted, def.SystemPrompt)
+	for _, f := range foreign {
+		if target, ok := tainted(c.Targets, collectStrings(json.RawMessage(f)), trusted); ok {
+			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in the input a webhook started this with, which a third party wrote, so a person has to approve it first.", c.Name, target))
+		}
+	}
 	for _, r := range results {
 		if target, ok := tainted(c.Targets, collectStrings(r.Result), trusted); ok {
 			return sandbox.Approve(fmt.Sprintf("%s's target %s appears in content read by %s, which a third party wrote, so a person has to approve it first.", c.Name, target, r.Name))

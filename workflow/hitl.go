@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -62,10 +63,17 @@ type Input struct {
 // whole: a broken document must not be kept in a json column, and the raw
 // value must not be kept instead.
 func (e *Engine) redactJSON(raw json.RawMessage) json.RawMessage {
+	return redactJSONWith(e.opts.Redactor, raw)
+}
+
+// redactJSONWith is redactJSON for a caller with no Engine: a simulation
+// must store what the engine would, or the taint check would read different
+// text in the two.
+func redactJSONWith(r *redact.Redactor, raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return json.RawMessage(`null`)
 	}
-	out := e.opts.Redactor.ApplyBytes(append([]byte(nil), raw...))
+	out := r.ApplyBytes(append([]byte(nil), raw...))
 	if !json.Valid(out) {
 		return json.RawMessage(`"[redacted]"`)
 	}

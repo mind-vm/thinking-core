@@ -592,11 +592,18 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 			sources = parent.Sources
 		}
 	}
+	// The row keeps what the sender wrote, redacted, because the run's first
+	// message no longer does: the taint check reads it from here.
+	var foreign *string
+	if spec.Foreign {
+		f := string(e.redactJSON(spec.Input))
+		foreign = &f
+	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json)
 		 ON CONFLICT DO NOTHING`,
-		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources)
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign)
 	if err != nil {
 		return "", false, fmt.Errorf("workflow: insert agent: %w", err)
 	}

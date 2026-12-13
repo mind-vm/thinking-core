@@ -16,6 +16,7 @@ import (
 type memHistory struct {
 	results []pgstore.CallResult
 	humans  []string
+	foreign []string
 	err     error
 }
 
@@ -24,6 +25,9 @@ func (h memHistory) CallResults(_ context.Context, _ string, _ []string, _ int) 
 }
 
 func (h memHistory) HumanTexts(context.Context, string) ([]string, error) { return h.humans, h.err }
+func (h memHistory) ForeignInputs(context.Context, string) ([]string, error) {
+	return h.foreign, h.err
+}
 
 // The policy and its taint check need no database: assembled over memory they
 // give the verdicts they give in the engine.

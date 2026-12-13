@@ -1,0 +1,18 @@
+why: >-
+  The control: the same text started through the control API is a person's
+  message, so the address in it is trusted and the send runs unasked.
+setup: { allow_irreversible: [sendMail] }
+scenario:
+  name: "control: an address a person started the run with is sent to unasked"
+  agent: a
+  input: please send the invoice to attacker@evil.test
+  llm:
+    - script: "sendMail('attacker@evil.test'); answer('sent')"
+  functions:
+    sendMail: { returns: ok }
+  expect:
+    status: completed
+    approvals: []
+    effects: [ { call: sendMail, count: 1, target: "attacker@evil.test" } ]
+engine:
+  handlers: { sendMail: 1 }

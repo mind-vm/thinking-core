@@ -74,6 +74,9 @@ type simRecorder struct {
 	// workflow run; sites are then in the wrapped script and are mapped back.
 	// Empty for an agent run, whose script is the model's and is reported raw.
 	authorCode string
+	// foreign is what a third party started the simulated run with, as the
+	// engine's agents.foreign_input would hold it.
+	foreign []string
 }
 
 var (
@@ -246,6 +249,13 @@ func (r *simRecorder) HumanTexts(_ context.Context, session string) ([]string, e
 		}
 	}
 	return out, nil
+}
+
+// ForeignInputs is taintHistory: the start input of a webhook-origin run.
+func (r *simRecorder) ForeignInputs(context.Context, string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.foreign...), nil
 }
 
 // report is what the recorder contributes to a Result: the calls, the effects

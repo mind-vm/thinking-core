@@ -484,6 +484,16 @@ func (h childHistory) HumanTexts(ctx context.Context, session string) ([]string,
 	return h.selfRec.HumanTexts(ctx, session)
 }
 
+func (h childHistory) ForeignInputs(ctx context.Context, session string) ([]string, error) {
+	switch session {
+	case h.self:
+		return h.selfRec.ForeignInputs(ctx, session)
+	case h.parent:
+		return h.parentRec.ForeignInputs(ctx, session)
+	}
+	return nil, errors.New("workflow: a simulated child read the foreign input of a session it has no part in: " + session)
+}
+
 // merge adds what the children did to the run's result and returns how many
 // model calls they made. Their calls, effects, approvals and gaps are tagged
 // with the agent's name: an expectation on effects or never must see what a

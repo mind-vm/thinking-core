@@ -176,4 +176,9 @@ type StartSpec struct {
 	BudgetMicros *int64
 	// InitialState is laid over the agent's state when the run starts.
 	InitialState json.RawMessage
+	// Foreign says a third party wrote Input (a webhook body), not a person.
+	// The run's first message is then a constant and the data reaches the
+	// script only as state.input, where the taint check can tell it from
+	// anything a person said. Input is required and Message is refused.
+	Foreign bool
 }

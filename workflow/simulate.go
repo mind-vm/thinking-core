@@ -321,7 +321,24 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simSession},
 			OnEvent: rec.onEvent,
 		}
-		if def.Kind == KindWorkflow {
+		if sc.Origin == scenario.OriginWebhook {
+			// A webhook's start, for an agent or a workflow alike: the first
+			// message is the constant and the data is state.input, and the
+			// recorder holds it as the taint check's source, as the agent
+			// row does in the engine.
+			msg, state, err := startMessage(def, StartSpec{Input: sc.Input, Foreign: true})
+			if err != nil {
+				fail("%v", err)
+				return
+			}
+			req.Message = msg
+			req.InitialState = json.RawMessage(state.(string))
+			rec.foreign = []string{string(redactJSONWith(o.Redactor, sc.Input))}
+			if def.Kind == KindWorkflow {
+				req.Script = wrapWorkflow(def.Code)
+				rec.authorCode = def.Code
+			}
+		} else if def.Kind == KindWorkflow {
 			// The engine's own start: the input is the run's user step and
 			// state.input, and the script is the definition's with the model
 			// never asked. One function, so a simulated instance cannot start

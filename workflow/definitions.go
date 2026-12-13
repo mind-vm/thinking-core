@@ -122,6 +122,9 @@ const maxInputBytes = 256 << 10
 // effect's target came from the input and nowhere else.
 func startMessage(def Definition, spec StartSpec) (message string, state any, err error) {
 	hasInput := len(spec.Input) > 0
+	if spec.Foreign {
+		return foreignStart(spec, hasInput)
+	}
 	if def.Kind != KindWorkflow {
 		switch {
 		case hasInput && spec.Message != "":
@@ -162,6 +165,35 @@ func startMessage(def Definition, spec StartSpec) (message string, state any, er
 		return "", nil, err
 	}
 	return string(canon), string(st), nil
+}
+
+// foreignStartBody is the first message of an instance a third party started.
+// It is a constant on purpose: the first message counts as text a person
+// wrote, and whatever the sender put in the body must not.
+const foreignStartBody = "(started by webhook)"
+
+// foreignStart is startMessage for StartSpec.Foreign, the same for agents and
+// workflows: the input is state.input for the script to read, never a message.
+func foreignStart(spec StartSpec, hasInput bool) (string, any, error) {
+	switch {
+	case spec.Message != "":
+		return "", nil, invalidf("a foreign start takes its data as Input, not a Message")
+	case len(spec.InitialState) > 0:
+		return "", nil, invalidf("a foreign start takes its data as Input; InitialState would be overwritten by it")
+	case !hasInput:
+		return "", nil, invalidf("a foreign start needs an Input (any JSON, null if there is none)")
+	case len(spec.Input) > maxInputBytes:
+		return "", nil, invalidf("the input is %d bytes, over the %d an instance can start with", len(spec.Input), maxInputBytes)
+	}
+	canon, err := canonicalJSON(spec.Input)
+	if err != nil {
+		return "", nil, invalidf("the input must be JSON: %v", err)
+	}
+	st, err := json.Marshal(map[string]json.RawMessage{"input": canon})
+	if err != nil {
+		return "", nil, err
+	}
+	return foreignStartBody, string(st), nil
 }
 
 // canonicalJSON re-encodes a JSON value with no insignificant whitespace and

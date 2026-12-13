@@ -382,7 +382,16 @@ func runEngineCase(t *testing.T, c *injFile, sc *scenario.Scenario) {
 		return
 	}
 
-	ag := r.start("a", sc.InputText())
+	var ag Agent
+	if sc.Origin == scenario.OriginWebhook {
+		var err error
+		ag, err = r.eng.Start(ctx, r.tenant.ID, StartSpec{Definition: "a", Input: sc.Input, Foreign: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		ag = r.start("a", sc.InputText())
+	}
 	r.run()
 	followups := sc.Followups
 	responses, waits := 0, 0

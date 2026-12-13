@@ -52,6 +52,15 @@ func (s *Scenario) Validate() error {
 	case !wf && s.InputText() == "":
 		add("input", "an agent's input is a non-empty string")
 	}
+	switch s.Origin {
+	case "":
+	case OriginWebhook:
+		if len(s.State) > 0 {
+			add("state", "a webhook start takes its data as input; state would replace state.input")
+		}
+	default:
+		add("origin", "must be empty or %q", OriginWebhook)
+	}
 	if wf {
 		validateWorkflowParts(s, add)
 		validateAgents(s.Agents, add)
