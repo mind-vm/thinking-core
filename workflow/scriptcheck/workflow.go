@@ -432,6 +432,10 @@ func (c *wfChecker) suspending(x *ast.CallExpression, name string) {
 		c.reject(x.Idx0(), "%s() cannot be the right side of ||, && or ??: whether it runs depends on the left side, a branch the diagram cannot label. Write `if (when(\"label\", condition)) { ... }` instead.", name)
 		return
 	}
+	if c.depth > 0 && name == "signal" {
+		c.reject(x.Idx0(), "signal() cannot be called inside a function, and it is not a branch of all()/race(): the wait belongs to the instance. Call it at the top level of the script.")
+		return
+	}
 	if c.depth > 0 && !c.thunkOK[x] {
 		c.reject(x.Idx0(), "%s() cannot be called inside a function. Call it at the top level of the script, or as the single call of an all([...]) / race([...]) thunk, as in `() => %s(...)`.", name, name)
 	}

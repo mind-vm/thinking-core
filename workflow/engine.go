@@ -634,7 +634,10 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 			var holder string
 			if err := tx.QueryRow(ctx,
 				`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND correlation_key = $3
-				   AND status NOT IN ('completed', 'failed', 'killed')`, tenantID, def.ID, spec.Key).Scan(&holder); err != nil {
+				   AND status NOT IN ('completed', 'failed', 'killed')`, tenantID, def.ID, spec.Key).Scan(&holder); errors.Is(err, pgx.ErrNoRows) {
+				// The holder ended since: the start can simply be tried again.
+				return "", false, fmt.Errorf("%w: the key %q was held by an instance that has just ended; try again", ErrState, spec.Key)
+			} else if err != nil {
 				return "", false, fmt.Errorf("workflow: find the holder of key %q: %w", spec.Key, err)
 			}
 			return "", false, fmt.Errorf("%w: instance %s already has key %q", ErrState, holder, spec.Key)

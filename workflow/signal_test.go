@@ -788,3 +788,81 @@ func TestSignal_TimeoutIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// A payload the door accepts must be one the waiting instance can take: the
+// gate caps what one call returns, counting the escaped form, and a signal
+// that went over it would be consumed and then fail the instance it was sent to.
+func TestSignal_PayloadThatCouldFailTheWaiterIsRefusedAtTheDoor(t *testing.T) {
+	r := newRig(t, nil)
+	r.defineWF("wf", `return signal("go");`)
+	r.defineWF("small", `return signal("go");`, func(d *Definition) { d.Limits.MaxResultBytes = 4096 })
+	r.run()
+	big := func(c string, n int) string { return `{"a":"` + strings.Repeat(c, n) + `"}` }
+
+	// Under 64 KiB as sent, 6 bytes a character once the gate counts it.
+	ag := r.startInstance("wf", `null`)
+	r.waitStatus(ag.ID, StatusWaiting, wait)
+	if _, err := r.send(ag.ID, "go", big("<", 60000)); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "may return") {
+		t.Fatalf("escaped payload over the call cap: %v, want ErrInvalid naming the cap", err)
+	}
+	if n := r.count(`SELECT count(*) FROM signals WHERE agent_id = $1`, ag.ID); n != 0 {
+		t.Fatalf("%d signals stored by the refused send", n)
+	}
+	// Without escaping a payload this size is fine and is stored as sent.
+	s := r.mustSend(ag.ID, "go", big("x", 60000))
+	if len(s.Payload) != len(big("x", 60000)) {
+		t.Fatalf("stored %d bytes", len(s.Payload))
+	}
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+
+	// A definition with a lower cap than the signal limit.
+	sm := r.startInstance("small", `null`)
+	r.waitStatus(sm.ID, StatusWaiting, wait)
+	if _, err := r.send(sm.ID, "go", big("x", 8000)); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "4096") {
+		t.Fatalf("payload over the definition's cap: %v", err)
+	}
+	if got := r.agent(sm.ID); got.Status != StatusWaiting {
+		t.Fatalf("instance = %s, want it left waiting", got.Status)
+	}
+	r.mustSend(sm.ID, "go", big("x", 1000))
+	r.waitStatus(sm.ID, StatusCompleted, wait)
+}
+
+// A retry of a send that went through gets its answer after the instance has
+// ended, and after another instance took over the key.
+func TestSignal_IdempotentRetryOutlivesTheInstance(t *testing.T) {
+	r := newRig(t, nil)
+	r.defineWF("wf", `return signal("go");`)
+	r.run()
+	ctx := context.Background()
+	a, err := r.eng.Start(ctx, r.tenant.ID, StartSpec{Definition: "wf", Input: json.RawMessage(`null`), Key: "K"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitStatus(a.ID, StatusWaiting, wait)
+	spec := SignalSpec{Definition: "wf", Key: "K", Name: "go", Payload: json.RawMessage(`{"n":1}`), IdempotencyKey: "idem-1"}
+	first, err := r.eng.Signal(ctx, r.tenant.ID, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.waitStatus(a.ID, StatusCompleted, wait)
+	retry, err := r.eng.Signal(ctx, r.tenant.ID, spec)
+	if err != nil || !retry.Duplicate || retry.ID != first.ID {
+		t.Fatalf("retry after the end: %+v, %v, want the first answer", retry, err)
+	}
+	if _, err := r.eng.Start(ctx, r.tenant.ID, StartSpec{Definition: "wf", Input: json.RawMessage(`null`), Key: "K"}); err != nil {
+		t.Fatal(err)
+	}
+	retry, err = r.eng.Signal(ctx, r.tenant.ID, spec)
+	if err != nil || !retry.Duplicate || retry.ID != first.ID {
+		t.Fatalf("retry once another instance holds the key: %+v, %v", retry, err)
+	}
+	if n := r.count(`SELECT count(*) FROM signals`); n != 1 {
+		t.Fatalf("%d signals, want 1: the retry must not reach the new instance", n)
+	}
+	// The same key for another message is still a conflict.
+	spec.Payload = json.RawMessage(`{"n":2}`)
+	if _, err := r.eng.Signal(ctx, r.tenant.ID, spec); !errors.Is(err, ErrState) {
+		t.Fatalf("other body: %v", err)
+	}
+}

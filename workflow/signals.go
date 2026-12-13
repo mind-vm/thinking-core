@@ -126,17 +126,58 @@ func normalizeSignalPayload(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return json.RawMessage("{}"), nil
 	}
-	if len(raw) > maxSignalPayloadBytes {
+	// Cheap refusal first, so that nothing large is parsed; the size that
+	// counts is the canonical one, below.
+	if len(raw) > 4*maxSignalPayloadBytes {
 		return nil, invalidf("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(raw), maxSignalPayloadBytes)
 	}
-	canon, err := canonicalJSON(raw)
+	canon, err := canonicalPayload(raw)
 	if err != nil {
 		return nil, invalidf("the payload must be a JSON object: %v", err)
 	}
 	if canon[0] != '{' {
 		return nil, invalidf("the payload must be a JSON object, got %s; wrap it, as {\"value\": ...}", payloadKind(canon))
 	}
+	if len(canon) > maxSignalPayloadBytes {
+		return nil, invalidf("the payload is %d bytes, over the %d a signal may carry; send what the workflow needs, not everything", len(canon), maxSignalPayloadBytes)
+	}
 	return canon, nil
+}
+
+// canonicalPayload is canonicalJSON without HTML escaping. json.Marshal writes
+// < > & as six bytes each, so a payload checked at 64 KiB could grow far past
+// it, and past the cap on what one call may return, between the check and the
+// delivery.
+func canonicalPayload(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, errors.New("more than one JSON value")
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// deliveredSize is how big the gate counts a signal wait's result: it marshals
+// what the handler returns, escaping included, against the instance's cap on
+// what one call may return. A signal that would exceed it is refused at the
+// door: taking it would fail the instance that waits for it.
+func deliveredSize(stored json.RawMessage) int {
+	var v any
+	if json.Unmarshal(signalValue(stored, false), &v) != nil {
+		return 0
+	}
+	b, _ := json.Marshal(v)
+	return len(b)
 }
 
 func payloadKind(b []byte) string {
@@ -211,6 +252,27 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 	err = e.withTx(ctx, func(tx pgx.Tx) error {
 		out = Signal{}
 		id := spec.InstanceID
+		// Before the instance is looked for or at: a retry of a send that went
+		// through must get its answer after the instance has taken the signal
+		// and ended, and after another instance took over the key.
+		if spec.IdempotencyKey != "" {
+			prev, found, err := signalByKey(ctx, tx, tenantID, spec.IdempotencyKey)
+			if err != nil {
+				return err
+			}
+			if found {
+				same := prev.InstanceID == spec.InstanceID
+				if byKey {
+					err := tx.QueryRow(ctx,
+						`SELECT true FROM agents WHERE id = $1 AND tenant_id = $2 AND definition_id = $3 AND correlation_key = $4`,
+						prev.InstanceID, tenantID, spec.Definition, spec.Key).Scan(&same)
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+				}
+				return reuse(&out, prev, hash, same)
+			}
+		}
 		if byKey {
 			err := tx.QueryRow(ctx,
 				`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND correlation_key = $3
@@ -228,18 +290,6 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 		}
 		if byKey && (isEnded(ag.Status) || ag.CorrelationKey != spec.Key) {
 			return fmt.Errorf("%w: no live instance of %s has the key %q", ErrNotFound, spec.Definition, spec.Key)
-		}
-		// Before the state of the instance is looked at: a retry of a send
-		// that went through must get its answer even after the instance has
-		// taken the signal and ended.
-		if spec.IdempotencyKey != "" {
-			prev, found, err := signalByKey(ctx, tx, tenantID, spec.IdempotencyKey)
-			if err != nil {
-				return err
-			}
-			if found {
-				return reuse(&out, prev, hash, ag.ID)
-			}
 		}
 		if ag.Kind != KindWorkflow {
 			return invalidf("%s is an agent; only a workflow instance can wait for a signal", ag.ID)
@@ -269,6 +319,13 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 			return ErrSignalBufferFull
 		}
 		stored := e.redactJSON(payload)
+		limit := defaultMaxResultBytes
+		if n := def.Limits.MaxResultBytes; n > 0 && n < limit {
+			limit = n
+		}
+		if n := deliveredSize(stored); n > limit {
+			return invalidf("the payload is %d bytes once delivered, over the %d bytes one call of %s@%d may return; send less", n, limit, def.ID, def.Version)
+		}
 		var idem *string
 		if spec.IdempotencyKey != "" {
 			idem = &spec.IdempotencyKey
@@ -286,7 +343,7 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 			if err != nil || !found {
 				return fmt.Errorf("workflow: the idempotency key vanished: %v", err)
 			}
-			return reuse(&out, prev, hash, ag.ID)
+			return reuse(&out, prev, hash, prev.InstanceID == ag.ID)
 		}
 		if err != nil {
 			return fmt.Errorf("workflow: store signal: %w", err)
@@ -307,8 +364,8 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 
 // reuse answers a send whose idempotency key is taken: the same message gets
 // the stored signal back, another one is a conflict.
-func reuse(out *Signal, prev Signal, hash []byte, instance string) error {
-	if prev.InstanceID != instance || !bytes.Equal(prev.hash, hash) {
+func reuse(out *Signal, prev Signal, hash []byte, sameTarget bool) error {
+	if !sameTarget || !bytes.Equal(prev.hash, hash) {
 		return ErrSignalConflict
 	}
 	prev.Duplicate = true

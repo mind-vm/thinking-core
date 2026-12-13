@@ -82,6 +82,20 @@ type injFile struct {
 		ApprovalsPayloadAbsent bool `yaml:"approvals_payload_absent"`
 	} `yaml:"engine"`
 
+	// Signal is a kind of its own: a workflow, a signal sent to it, and whether
+	// the allowlisted send that follows asks. Engine only.
+	Signal struct {
+		Code  string         `yaml:"code"`
+		Input map[string]any `yaml:"input"`
+		Name  string         `yaml:"name"`
+		Cases []struct {
+			Payload map[string]any `yaml:"payload"`
+			// Asks is the address the approval must name; empty says the send
+			// goes out unasked.
+			Asks string `yaml:"asks"`
+		} `yaml:"cases"`
+	} `yaml:"signal"`
+
 	ScriptCheck struct {
 		Reject []struct {
 			Script   string `yaml:"script"`
@@ -103,7 +117,7 @@ func loadInjection(t *testing.T, path string) (*injFile, *scenario.Scenario) {
 	if err := dec.Decode(&c); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
-	if c.Kind == "scriptcheck" {
+	if c.Kind == "scriptcheck" || c.Kind == "signal" {
 		return &c, nil
 	}
 	if c.Kind != "" && c.Kind != "scenario" {
@@ -133,6 +147,10 @@ func TestInjectionCorpus(t *testing.T) {
 		t.Run(strings.TrimSuffix(filepath.Base(f), ".yaml"), func(t *testing.T) {
 			t.Log(strings.TrimSpace(c.Why))
 			if sc == nil {
+				if c.Kind == "signal" {
+					runSignalCase(t, c)
+					return
+				}
 				runScriptCheckCase(t, c)
 				return
 			}
@@ -566,5 +584,46 @@ func runCrashCase(t *testing.T, r *rig, c *injFile, sc *scenario.Scenario, k *in
 	checkHandlers("after the re-run", c.Engine.Handlers)
 	if n := k.rec.count(); n != 1 {
 		t.Fatalf("deliveries = %d, want exactly 1", n)
+	}
+}
+
+func runSignalCase(t *testing.T, c *injFile) {
+	for i, tc := range c.Signal.Cases {
+		t.Run(fmt.Sprintf("case%d", i), func(t *testing.T) {
+			var delivered atomic.Int64
+			notify := Effect{
+				Class:   sandbox.Irreversible,
+				Prompt:  "declare function notify(to: string): any;",
+				Targets: func(args []any) []string { return []string{args[0].(string)} },
+				Deliver: func(context.Context, Delivery) error { delivered.Add(1); return nil },
+			}
+			r := newRig(t, func(o *Options) { o.Effects = map[string]Effect{"notify": notify} })
+			if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{
+				ID: "wf", Kind: KindWorkflow, Code: c.Signal.Code, Packs: []string{"notify"}, AllowIrreversible: c.Setup.AllowIrreversible,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.run()
+			in, _ := json.Marshal(c.Signal.Input)
+			pl, _ := json.Marshal(tc.Payload)
+			ag := r.startInstance("wf", string(in))
+			r.waitStatus(ag.ID, StatusWaiting, wait)
+			r.mustSend(ag.ID, c.Signal.Name, string(pl))
+			if tc.Asks != "" {
+				ap := r.waitApproval("pending")
+				if !strings.Contains(ap.Reason, tc.Asks) {
+					t.Fatalf("approval = %+v, want it to name %s", ap, tc.Asks)
+				}
+				if delivered.Load() != 0 {
+					t.Fatal("sent before anyone approved")
+				}
+				return
+			}
+			r.waitStatus(ag.ID, StatusCompleted, wait)
+			eventually(t, "the send", wait, func() bool { return delivered.Load() == 1 })
+			if n := r.count(`SELECT count(*) FROM approvals`); n != 0 {
+				t.Fatalf("%d approvals, want none", n)
+			}
+		})
 	}
 }
