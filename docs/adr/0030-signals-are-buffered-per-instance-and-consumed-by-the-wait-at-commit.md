@@ -1,7 +1,7 @@
 # ADR-0030: Signals are buffered per instance and consumed by the wait at commit; triggers are rows
 
-- **Status:** Exploring
-- **Confidence:** Low — written before the implementation (Phase 2.4, PR0); nothing here has run, and the webhook endpoint is the first unauthenticated route the engine will have
+- **Status:** Working
+- **Confidence:** Medium — implemented (PR #111 to #119), exactly-once delivery is race-tested under the row lock, the simulator is parity-tested against the engine, and the webhook endpoint survived a security review with path, signature, replay and cross-tenant attacks over real HTTP; nothing has run under production load
 - **Decided:** 2026-12-13
 - **Last reviewed:** 2026-12-13
 - **Consumers:** `signal()` in workflow scripts, the signal API and CLI, cron
@@ -214,3 +214,4 @@ MAC are contracts with senders.
 ## Revisions
 
 - 2026-12-13 — Written before the implementation (Phase 2.4, PR0).
+- 2026-12-13 — Implemented (PR #111 to #119). Changes from the plan: payloads are refused at the door when their delivered form would exceed the per-call cap; JSON object keys are taint sources; redaction is value by value; fixed-hour cron schedules follow Vixie-cron daylight-saving rules; the tick runs in its own queue; a tenant id in the hook path is canonicalised before use.
