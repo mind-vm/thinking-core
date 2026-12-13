@@ -101,7 +101,9 @@ sie so ([Leitbeispiel](../../workflow/examples/rechnungsfreigabe/README.md)):
   Tabelle, die ein Signal vor dem Warten puffert, einen Korrelationsschlüssel
   und Fristen: genau die Auslöser von 2.4. Das Leitbeispiel schläft stattdessen
   (`sleep(input.mahnfrist ?? ms("30d"))`) und liest danach den Zahlungsstand
-  mit einer `Read`-Funktion. Die Absicht aus Abschnitt 16 bleibt.
+  mit einer `Read`-Funktion. Die Absicht aus Abschnitt 16 bleibt. Wie 2.4 es
+  löst, steht unter [Abweichungen und Entscheidungen (Stand Phase 2.4)](#abweichungen-und-entscheidungen-stand-phase-24)
+  und in ADR-0030.
 - **`when("Beschriftung", bedingung)` um jede Bedingung, `stage()` nur auf der
   obersten Ebene.** Damit bleibt jede veröffentlichte Version zeichenbar
   (Abschnitt 20). Folge: Eine Stufe lässt sich nicht innerhalb eines Zweigs
@@ -143,6 +145,51 @@ sie so ([Leitbeispiel](../../workflow/examples/rechnungsfreigabe/README.md)):
 - **Eigene Funktionen braucht der Host.** Der Standard-Befehl `workflow
   simulate` kennt `createInvoice`, `zahlungsstatus` und `notify` nicht; das
   Beispiel bringt einen Befehl mit, der sie anmeldet.
+
+## Abweichungen und Entscheidungen (Stand Phase 2.4)
+
+Grundlage ist [ADR-0030](../adr/0030-signals-are-buffered-per-instance-and-consumed-by-the-wait-at-commit.md).
+Was unten steht, gilt, bis die Phase ausgeliefert ist.
+
+**Signale**
+
+- **Ein Signal gehört einer Instanz.** Der Absender nennt die Instanz-ID oder
+  einen Geschäftsschlüssel (`key`). Der Schlüssel ist je Definition unter den
+  laufenden Instanzen eindeutig.
+- **Der Puffer liegt in einer Tabelle**, je Instanz, in Eingangsreihenfolge
+  (FIFO). Ein Signal, das vor dem Warten ankommt, geht nicht verloren. Höchstens
+  100 ungenutzte je Instanz; an eine beendete Instanz gibt es keins (409).
+- **Genau einmal verbraucht, beim Commit unter der Zeilensperre.** Absender und
+  Commit der Phase sperren dieselbe Instanzzeile. Wiederholt sich ein Aufruf,
+  bekommt er dasselbe Signal wieder (Schlüssel: Schritt und Aufrufnummer).
+- **Eine Frist liefert `null`**, sie wirft nicht. Ohne Frist wartet die Instanz,
+  bis jemand sie beendet; höchstens 365 Tage.
+- **Nutzlast:** ein JSON-Objekt bis 64 KiB. Sie gilt als fremde Daten: Adressen
+  daraus lösen eine Rückfrage aus.
+- **Namen werden bei der Veröffentlichung festgelegt** (Zeichen `A-Za-z0-9_.-`,
+  höchstens 64, als Zeichenkette im Code). Ein unbekannter Name ist ein 422.
+- **`signal()` nur auf der obersten Ebene**, nach den Regeln von `approve`.
+
+**Auslöser**
+
+- **Cron steht in einer Tabelle**, nicht im Speicher von River. Ein
+  periodischer Job prüft alle 30 Sekunden. Jeder Zeitpunkt startet höchstens
+  eine Instanz.
+- **Webhooks:** ein eigener signierter Umschlag, `POST /hooks/{tenant}`, mit
+  Wiederholungsschutz. Adapter für bestimmte Absender kommen später.
+- **Eingang von Dritten gilt als fremd.** Der Startinhalt eines Webhooks ist
+  keine Nutzereingabe; Adressen darin lösen eine Rückfrage aus. Das gilt auch
+  für die Kinder dieser Instanz.
+
+**Entschieden (Team-Leitung, bis der Product Owner anders entscheidet)**
+
+1. **Gepufferte Signale überleben `continueAsNew`:** ja, je Instanz.
+2. **Webhook-Format:** nur der eigene signierte Umschlag.
+3. **Skript einer wartenden Instanz umschreiben:** ja, aber erst nach einem
+   Trockenlauf, der es beweist, mit Ereignis `migrated` und ADR-0031. Das wird
+   vor PR 10 noch einmal geprüft.
+4. **Verpasste Cron-Zeitpunkte:** standardmäßig einmal nachholen, je Auslöser
+   auf „überspringen“ stellbar.
 
 ## Teil A: Simulation
 
@@ -402,8 +449,21 @@ Eine Instanz läuft bis zum Ende mit der Version, mit der sie gestartet wurde.
 Eine neue Version gilt nur für neue Instanzen. Für Korrekturen an laufenden
 Instanzen gibt es zwei Wege:
 - **ausdrücklicher Wechsel:** `workflow migrate-instances --to v3` mit einem
-  Trockenlauf aus Teil A, der Abweichungen vorher zeigt;
+  Trockenlauf, der Abweichungen vorher zeigt;
 - **Weichen im Code** (`if (version() >= 3)`), wie Temporals `patched()`.
+
+So ist es für 2.4 festgelegt:
+- **Der Trockenlauf spielt den bisherigen Lauf mit dem neuen Code ab.** Jeder
+  Aufruf vor der wartenden Stelle muss aus dem Aufruf-Cache kommen, und das
+  Skript muss an derselben Stelle mit denselben Angaben wieder warten. Sonst
+  gilt die Instanz als abweichend; der Bericht nennt Aufrufnummer, vorher,
+  nachher und die Zeile im neuen Code.
+- **Das gespeicherte Skript wird erst nach diesem Beweis umgeschrieben.** Eine
+  laufende Instanz führt ihr gespeichertes Skript aus; nur die Versionsnummer zu
+  ändern gäbe altes Skript mit neuen Packs. Das Umschreiben bricht bewusst die
+  Regel, dass Schritte unveränderlich sind (ADR-0031, später).
+- **`version()` liefert die Version, mit der der aktuelle Lauf begann.** Eine
+  Migration ändert sie nicht, `continueAsNew` schon.
 
 ### 14. Fehler und Kompensation
 
@@ -417,10 +477,20 @@ Instanzen gibt es zwei Wege:
 ### 15. Auslöser
 
 - **Manuell und per API:** wie heute beim Start eines Agents.
-- **Zeit:** Cron-Ausdrücke pro Workflow-Definition, als periodischer
-  River-Job.
-- **Eingehende Webhooks:** ein signierter Endpunkt pro Tenant, der eine
-  Instanz startet oder ein Signal an eine laufende liefert.
+- **Zeit:** Cron-Ausdrücke pro Workflow-Definition, gespeichert in einer
+  Tabelle und von einem periodischen River-Job alle 30 Sekunden geprüft.
+  Fünf Felder oder Kürzel, eine Zeitzone (Standard UTC), höchstens 10 je
+  Definition. Der Auslöser startet die Version, mit der er veröffentlicht wurde;
+  ist sie außer Dienst, wird der Zeitpunkt als „abgelehnt“ vermerkt. Überlappung:
+  überspringen (Standard) oder zulassen. Verpasste Zeitpunkte: einmal nachholen
+  (Standard) oder überspringen. Die Eingabe ist fest und vom Autor geschrieben.
+- **Eingehende Webhooks:** ein signierter Endpunkt pro Tenant
+  (`POST /hooks/{tenant}`), der eine Instanz startet oder ein Signal an eine
+  laufende liefert. Die Signatur deckt Zeitstempel, `Webhook-Id` und Inhalt ab
+  und gilt fünf Minuten; dieselbe Id liefert die gespeicherte Antwort, dieselbe
+  Id mit anderem Inhalt ist ein Konflikt. Ungültige Aufrufe bekommen alle
+  dieselbe 401-Antwort. Der Inhalt eines Webhooks gilt als fremde Eingabe.
+  Welche Workflows und Signale ein Webhook erreicht, legt die Definition fest.
 - **Ereignisse der Engine:** zum Beispiel „Agent X fertig“. Das braucht man
   erst, wenn Workflows einander starten; vorher reicht `agent()`.
 
