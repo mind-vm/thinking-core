@@ -72,7 +72,11 @@ func TestCheckTriggers_Refusals(t *testing.T) {
 			}
 		})
 	}
-	ok := Definition{ID: "w", Kind: KindWorkflow, Triggers: Triggers{Webhook: &WebhookTrigger{Start: true, Signals: []string{"paid"}}}}
+	notDeclared := Definition{ID: "w", Kind: KindWorkflow, Code: `return signal("paid");`, Triggers: Triggers{Webhook: &WebhookTrigger{Signals: []string{"paid", "refunded"}}}}
+	if err := checkTriggers(&notDeclared); err == nil || !strings.Contains(err.Error(), `"refunded"`) || !strings.Contains(err.Error(), "declared: paid") {
+		t.Errorf("a signal the code never waits for: %v", err)
+	}
+	ok := Definition{ID: "w", Kind: KindWorkflow, Code: `return signal("paid");`, Triggers: Triggers{Webhook: &WebhookTrigger{Start: true, Signals: []string{"paid"}}}}
 	if err := checkTriggers(&ok); err != nil {
 		t.Errorf("a webhook trigger is refused: %v", err)
 	}

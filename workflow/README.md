@@ -257,7 +257,7 @@ repeated hour; `triggers next` shows the times. `overlap: skip` with an instance
 that waits for days (a signal, an approval) blocks every slot until it ends; use
 `allow`, or end the instance. A trigger that was due and not yet ticked keeps its
 slot when a publish changes the schedule text. Decided slots are kept 90 days.
-Slots missed beyond 10000 start only the latest, with `missed` recorded as at
+A `triggers.webhook.signals` entry must be a name the code waits for with `signal()`; publishing refuses any other. Slots missed beyond 10000 start only the latest, with `missed` recorded as at
 least 10000. The tick runs in its own River queue (`triggers`).
 `GET /v1/definitions/{id}/triggers` shows each trigger's state and last 20
 runs. Migration 0020 adds the tables and `definitions.triggers`.

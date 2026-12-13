@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	// The zone database travels with the binary: a schedule in Europe/Berlin
@@ -17,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/robfig/cron/v3"
+
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // Limits on what a definition may declare. Each trigger is a row the tick
@@ -84,7 +87,6 @@ type WebhookTrigger struct {
 
 var (
 	triggerNameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
-	signalNameRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
 
 	// Seconds are not a field: a schedule finer than the tick could not be
 	// kept, and the refusal beats a promise the engine would break.
@@ -329,9 +331,24 @@ func checkTriggers(d *Definition) error {
 			}
 			names[s] = true
 		}
-		// TODO(PR1, #112): refuse a signal the code does not wait for, once
-		// definitions.signals (the names read from the code at publish)
-		// exists: signals must be a subset of the declared names.
+	}
+	if w := t.Webhook; w != nil && len(w.Signals) > 0 {
+		// The names the code waits for are read here, from the same text
+		// PutDefinition stores them from: a webhook allowed to send a signal
+		// that nothing waits for would be buffered and never taken.
+		declared, err := scriptcheck.Signals(d.Code)
+		if err != nil {
+			return err
+		}
+		for _, s := range w.Signals {
+			if !slices.Contains(declared, s) {
+				list := "none"
+				if len(declared) > 0 {
+					list = strings.Join(declared, ", ")
+				}
+				return fmt.Errorf("triggers: webhook signal %q is not one the code waits for with signal(); declared: %s", s, list)
+			}
+		}
 	}
 	return nil
 }
