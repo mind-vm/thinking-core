@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -29,6 +30,15 @@ type Actor struct {
 	// it may decide anything, whatever the approver rules say.
 	Admin bool
 }
+
+// MCPContentsRole and MCPOpsRole gate the MCP server's tiers that read what
+// production holds and that steer instances. The names are dotted so they are
+// unlikely to collide with a tenant's approver role, and they are reserved so
+// the catalog never offers them as one. The HTTP API does not honour them.
+const (
+	MCPContentsRole = "mcp.contents"
+	MCPOpsRole      = "mcp.ops"
+)
 
 // defaultApproverRole is who may decide a call no approver rule names.
 const defaultApproverRole = "approver"
@@ -97,6 +107,41 @@ func (e *Engine) RevokePrincipal(ctx context.Context, tenantID, name string) err
 	return nil
 }
 
+// Authenticate resolves a bearer token to its tenant and actor: the tenant's
+// own token is the admin (with no name; the caller adds whatever it knows
+// about who at the tenant acts), a principal's token its name and roles. An
+// unknown or revoked token is ErrNotFound. It lives in the engine so the API
+// and any other front door resolve a token by the same rule, and revocation
+// takes effect on the next call whoever asks.
+//
+// The lookup is by the token's SHA-256, which is what the tenants and
+// principals tables store. That makes the comparison an index lookup on a
+// hash of a 256-bit random token: how long it takes says nothing about how
+// close a guess was.
+func (e *Engine) Authenticate(ctx context.Context, token string) (string, Actor, error) {
+	sum := sha256.Sum256([]byte(token))
+	hash := sum[:]
+	var tenant string
+	err := e.pool.QueryRow(ctx, `SELECT id::text FROM tenants WHERE token_hash = $1`, hash).Scan(&tenant)
+	if err == nil {
+		return tenant, Actor{Admin: true}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", Actor{}, err
+	}
+	var name string
+	var roles []string
+	err = e.pool.QueryRow(ctx,
+		`SELECT tenant_id::text, name, roles FROM principals WHERE token_hash = $1 AND revoked_at IS NULL`, hash).Scan(&tenant, &name, &roles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", Actor{}, ErrNotFound
+	}
+	if err != nil {
+		return "", Actor{}, err
+	}
+	return tenant, Actor{Name: name, Roles: roles}, nil
+}
+
 // mayDecide reports whether the actor holds one of the roles.
 func (a Actor) mayDecide(roles []string) bool {
 	return a.Admin || slices.ContainsFunc(a.Roles, func(r string) bool { return slices.Contains(roles, r) })
@@ -115,6 +160,13 @@ func checkRoleCombination(roles []string) error {
 	for _, other := range []string{PublisherRole, ShadowRole, ReplayRole} {
 		if slices.Contains(roles, other) {
 			return invalidf("a principal cannot hold %s and %s: what one writes the other must judge", AuthorRole, other)
+		}
+	}
+	// The MCP tiers that read production contents or steer instances: the
+	// token that writes code must not also read or move what that code runs on.
+	for _, other := range []string{MCPContentsRole, MCPOpsRole} {
+		if slices.Contains(roles, other) {
+			return invalidf("a principal cannot hold %s and %s: the token that writes code must not read or steer production", AuthorRole, other)
 		}
 	}
 	return nil

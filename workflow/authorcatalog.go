@@ -92,7 +92,7 @@ const maxCatalogBytes = 32 << 10
 
 // reservedRoles are roles of the engine itself. They are not a role a
 // workflow's approve() may name, so the catalog does not offer them.
-var reservedRoles = []string{simulatorRole, ShadowRole, "signaler", ReplayRole, AuthorRole, PublisherRole}
+var reservedRoles = []string{simulatorRole, ShadowRole, "signaler", ReplayRole, AuthorRole, PublisherRole, MCPContentsRole, MCPOpsRole}
 
 const catalogBuiltins = `// The workflow vocabulary. There is no await; every call is synchronous.
 declare function agent(name: string, input: any): any;       // runs a child agent and returns its answer; name must be in "agents"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
@@ -63,13 +64,15 @@ func (e *Engine) ReplayCase(ctx context.Context, tenantID string, actor Actor, i
 		version = src.Version
 	}
 	c := scenario.Case{
-		Instance:  src.InstanceID,
-		Workflow:  fmt.Sprintf("%s@%d", rec.Definition.ID, version),
-		Draft:     rec.Definition.Draft,
-		Origin:    in.start.Origin,
-		Start:     src.CreatedAt,
-		Approvals: map[string]scenario.ApprovalAnswers{},
-		Children:  map[string][]scenario.Answer{},
+		Instance:   src.InstanceID,
+		Replay:     id,
+		ExportedAt: time.Now(),
+		Workflow:   fmt.Sprintf("%s@%d", rec.Definition.ID, version),
+		Draft:      rec.Definition.Draft,
+		Origin:     in.start.Origin,
+		Start:      src.CreatedAt,
+		Approvals:  map[string]scenario.ApprovalAnswers{},
+		Children:   map[string][]scenario.Answer{},
 	}
 	r := e.opts.Redactor
 	redact := func(raw []byte) (json.RawMessage, error) { return redactJSONValues(r, raw) }

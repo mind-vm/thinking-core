@@ -105,12 +105,27 @@ type Scenario struct {
 	// the input, origin, signals, approvals and children from the instance too.
 	// Which instances is the request's, so none of it lives here.
 	Replay *Replay `json:"replay,omitempty"`
-	Expect *Expect `json:"expect,omitempty"`
+	// Case says the file was exported from production (a replay's case): its
+	// answers are recorded production data. The engine's StartSimulation
+	// refuses such a scenario for a caller who may not read production, so a
+	// simulator-only token cannot turn a case file into a report it reads.
+	Case   *CaseOrigin `json:"case,omitempty"`
+	Expect *Expect     `json:"expect,omitempty"`
 	// Criteria are the acceptance criteria (K1, K2, ...) of an authoring case
 	// this scenario is evidence for. The runner ignores them: only the
 	// proposal check reads them, to see that every criterion has a passing
 	// scenario.
 	Criteria []string `json:"criteria,omitempty"`
+}
+
+// CaseOrigin marks a scenario written from a replay's record. It is an
+// accident guard, not a boundary: a person can delete the block.
+type CaseOrigin struct {
+	Instance string `json:"instance"`
+	Replay   string `json:"replay,omitempty"`
+	// ExportedAt is RFC 3339 text, not a time.Time, so the file round-trips
+	// byte for byte whatever the zone or precision.
+	ExportedAt string `json:"exported_at"`
 }
 
 // Replay is the scenario's part of a replay. It has no fields: everything a

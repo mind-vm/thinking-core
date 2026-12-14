@@ -23,6 +23,9 @@ const MaxCaseBytes = 1 << 20
 // engine, which alone can read the database and the redactor, only fills it.
 type Case struct {
 	Instance string
+	// Replay is the replay the case was exported from, ExportedAt when.
+	Replay     string
+	ExportedAt time.Time
 	// Workflow is id@version, the code the case is to run against.
 	Workflow string
 	// Draft says the replay ran a draft; Workflow then names the version the
@@ -70,6 +73,11 @@ func FromCase(c Case) *Scenario {
 		Input:    canonJSON(c.Input),
 		Origin:   c.Origin,
 		Start:    &start,
+		Case: &CaseOrigin{
+			Instance:   c.Instance,
+			Replay:     c.Replay,
+			ExportedAt: c.ExportedAt.UTC().Format(time.RFC3339),
+		},
 	}
 	if len(c.Calls) > 0 {
 		s.Functions = map[string]FuncAnswer{}

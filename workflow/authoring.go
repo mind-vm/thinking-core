@@ -753,6 +753,8 @@ func checkScenarioShape(sc *scenario.Scenario, workflowID string) error {
 		return invalidf("a shadow scenario reads production; it is not evidence a proposal may rest on")
 	case sc.Replay != nil:
 		return invalidf("a replay scenario reads recorded production; it is not evidence a proposal may rest on")
+	case sc.Case != nil:
+		return invalidf("a scenario exported from production (case:) carries recorded production answers; it is not evidence a proposal may rest on")
 	case sc.Model == scenario.ModelReal:
 		return invalidf("a scenario with a real model spends money and is not repeatable; script the model")
 	case workflowID != "" && sc.Workflow != workflowID:

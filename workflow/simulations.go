@@ -313,6 +313,14 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// this one must not become one by carrying a block.
 		return SimulationRecord{}, invalidf("scenario: shadow: a shadow run reads production systems; start it with POST /v1/shadow-runs")
 	}
+	if req.Scenario.Case != nil && !actor.mayReplay() {
+		// An exported case carries recorded production answers, and a
+		// simulation report is readable by the simulator role, which may not
+		// read production. This stops the accident; it is not a boundary,
+		// since whoever holds the file can delete the block. `workflow
+		// simulate` on the file is the person's own, local use.
+		return SimulationRecord{}, fmt.Errorf("%w: scenario: case: this scenario was exported from production (instance %s); run it with the %q or %q role, or locally with `workflow simulate`", ErrForbidden, req.Scenario.Case.Instance, ReplayRole, ShadowRole)
+	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return SimulationRecord{}, err

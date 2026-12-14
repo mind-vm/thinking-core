@@ -170,3 +170,35 @@ func TestMarshalCase_NothingHappenedIsAnExpectation(t *testing.T) {
 		t.Errorf("expect = %+v, want empty non-nil effects and approvals\n%s", got.Expect, b)
 	}
 }
+
+// The case block is what the engine's guard reads, so it must survive the file:
+// written by FromCase, in the YAML, and back, and absent from scenarios that
+// are not cases.
+func TestMarshalCase_CarriesTheCaseBlock(t *testing.T) {
+	c := richCase()
+	c.Replay = "11111111-2222-3333-4444-555555555555"
+	c.ExportedAt = time.Date(2026, 12, 14, 9, 30, 0, 0, time.FixedZone("x", 3600))
+	sc := FromCase(c)
+	want := &CaseOrigin{Instance: c.Instance, Replay: c.Replay, ExportedAt: "2026-12-14T08:30:00Z"}
+	if !reflect.DeepEqual(sc.Case, want) {
+		t.Fatalf("case = %+v, want %+v", sc.Case, want)
+	}
+	b, err := MarshalCase(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\ncase:\n  instance: "+c.Instance+"\n  replay: "+c.Replay+"\n  exported_at: ") {
+		t.Errorf("no case block in\n%s", b)
+	}
+	got, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Case, want) {
+		t.Errorf("parsed case = %+v", got.Case)
+	}
+	plain, err := json.Marshal(&Scenario{Name: "n", Workflow: "w"})
+	if err != nil || strings.Contains(string(plain), `"case"`) {
+		t.Errorf("a scenario that is not a case says %s (%v)", plain, err)
+	}
+}
