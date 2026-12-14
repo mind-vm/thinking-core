@@ -42,6 +42,7 @@ beside it).
 | --- | --- |
 | `migrate` | applies River's schema and this module's; idempotent, safe to run concurrently |
 | `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
+| `serve --mcp [--mcp-allowed-origins a,b]` | also serve the MCP tools at `/v1/mcp` for roles `all` and `server`, off by default (`WORKFLOW_MCP_HTTP=1`); one principal per bearer token, session bound to the token, tiers per session with `?tools=`; see [docs/cli/mcp.md](../docs/cli/mcp.md) |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
 | `tenant shadow-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's shadow runs may spend on a real model each month; unset, every shadow run is refused |
 | `shadow --tenant ID --scenario F [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F]` | replays real instances through a scenario with a `shadow:` block on the real model (needs a worker); report JSON on stdout, one line per run on stderr |
