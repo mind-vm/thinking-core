@@ -304,6 +304,12 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 	}
 	runs := max(req.Runs, 1)
 
+	if req.Scenario.Shadow != nil {
+		// A shadow run reads production and spends the tenant's model budget;
+		// it has its own route, role and budget, so a scenario run through
+		// this one must not become one by carrying a block.
+		return SimulationRecord{}, invalidf("scenario: shadow: a shadow run reads production systems; start it with POST /v1/shadow-runs")
+	}
 	// A copy: the draft below replaces fields, and the caller's scenario is
 	// theirs.
 	sc := *req.Scenario

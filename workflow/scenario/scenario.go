@@ -95,7 +95,20 @@ type Scenario struct {
 	// order they were listed: that order is the tie-break between two that
 	// arrive at the same instant, as the engine's by-id order is.
 	Signals []SignalAnswer `json:"signals,omitempty"`
-	Expect  *Expect        `json:"expect,omitempty"`
+	// Shadow makes the scenario a shadow run: the engine reads real systems
+	// for the functions that declare it safe, and the input, origin and start
+	// come from real instances the request names, not from this file. Which
+	// sources to replay is the request's, so none of it lives here.
+	Shadow *Shadow `json:"shadow,omitempty"`
+	Expect *Expect `json:"expect,omitempty"`
+}
+
+// Shadow is the scenario's part of a shadow run.
+type Shadow struct {
+	// Hosts are the hosts an External call may really reach (fetch). They are
+	// listed in the file so the author sees what the run may touch; the engine
+	// also requires each to be one the tenant allows.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // IsWorkflow says whether the scenario runs a workflow: it names one, or its
@@ -141,9 +154,13 @@ func (s *Scenario) SeedValue() int64 {
 	return *s.Seed
 }
 
-// ModelKind is Model with its default applied.
+// ModelKind is Model with its default applied. A shadow run of an agent asks
+// the real model: replaying real inputs through a script would test the script.
 func (s *Scenario) ModelKind() string {
 	if s.Model == "" {
+		if s.Shadow != nil && !s.IsWorkflow() {
+			return ModelReal
+		}
 		return ModelScripted
 	}
 	return s.Model

@@ -10,6 +10,7 @@ import (
 	mrand "math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -51,7 +52,18 @@ type SimulationInput struct {
 	// here; one that only stubs a child needs it for the output schema, and
 	// without it a stub is delivered as the plain text it is.
 	Agents map[string]Definition
+
+	// shadowRun is set only by the engine's shadow path, never by a caller of
+	// Simulate: what a shadow run may read for real is a decision about a
+	// tenant and its money, and a field a scenario file could reach would let
+	// a file make it.
+	shadowRun *shadowRun
 }
+
+// ErrShadowScenario is the refusal of a scenario with a shadow block by
+// Simulate, which has no sources, no tenant and no budget to read for real
+// with.
+var ErrShadowScenario = errors.New("workflow: a shadow run reads production systems; start it with POST /v1/shadow-runs or `workflow shadow`")
 
 // Simulate runs a scenario with nothing real behind it: no database, no
 // worker, and the engine's own loop, policy, taint check and script check. The
@@ -66,6 +78,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	}
 	if err := in.Scenario.Validate(); err != nil {
 		return nil, fmt.Errorf("workflow: scenario: %w", err)
+	}
+	if in.Scenario.Shadow != nil {
+		return nil, ErrShadowScenario
 	}
 	// A scenario that says workflow: and a definition that is an agent (or the
 	// reverse) would run one thing and check the expectations of another.
@@ -215,6 +230,26 @@ func simReal(sp sandbox.FuncSpec) bool {
 	return sp.Name != "ai" && sp.Name != "aiJSON"
 }
 
+// shadowReal is simReal for a shadow run. Compute is as in any simulation, and
+// ai/aiJSON join it when the run has a real model: they spend money, so only a
+// run that metered a client may free them. Read and External are left to the
+// core, which frees one only when its pack declared it safe; Write and
+// Irreversible stay false so no predicate here can free them.
+func shadowReal(realModel bool) func(sandbox.FuncSpec) bool {
+	return func(sp sandbox.FuncSpec) bool {
+		switch sp.Class {
+		case sandbox.Read, sandbox.External:
+			return true
+		case sandbox.Compute:
+			if sp.Name == "ai" || sp.Name == "aiJSON" {
+				return realModel
+			}
+			return simReal(sp)
+		}
+		return false
+	}
+}
+
 func parseTenantPolicy(raw json.RawMessage) (tenantPolicy, error) {
 	var p tenantPolicy
 	if len(raw) == 0 {
@@ -272,11 +307,16 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	sc := in.Scenario
 	def := in.Definition
 
-	clock := scenario.NewClock(sc.StartTime())
+	clock := scenario.NewClock(simStart(in))
 	answers := scenario.NewAnswerer(sc)
 	model := scenario.NewScriptedLLM(sc.LLM)
+	var shadowClient *countingClient
+	if in.shadowRun != nil && in.shadowRun.Client != nil {
+		shadowClient = &countingClient{Client: in.shadowRun.Client}
+	}
 	steps := agentloopmem.NewStepStore()
 	rec := newSimRecorder(steps)
+	rec.shadow = in.shadowRun != nil
 
 	res := scenario.Result{Run: runNo, Status: scenario.StatusError}
 	var (
@@ -312,6 +352,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			ag.RunVersion = h.runVersion
 		}
 		var client llm.Client = model
+		if shadowClient != nil {
+			client = shadowClient
+		}
 		if h.wrapClient != nil {
 			client = h.wrapClient(client)
 		}
@@ -319,27 +362,23 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		wfStage = stage
 		run = &simRun{
 			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
-			sessions: sessions, steps: steps, rec: rec,
+			sessions: sessions, steps: steps, rec: rec, shadowClient: shadowClient,
 		}
 		if run.sigs, err = newSimSignals(o, sc, def); err != nil {
 			fail("%v", err)
 			return
 		}
 		l := buildLoop(o, ag, def, loopEnv{
-			client:   client,
-			sessions: sessions,
-			steps:    steps,
-			calls:    sandbox.NewMemoryCallCache(),
-			grants:   sandbox.NewMemoryGrants(),
-			history:  rec,
-			rules:    func(context.Context) (tenantPolicy, error) { return pol, nil },
-			stage:    stage,
-			observer: rec,
-			simulation: &sandbox.Simulation{
-				Scenario: answers,
-				State:    st,
-				Real:     simReal,
-			},
+			client:      client,
+			sessions:    sessions,
+			steps:       steps,
+			calls:       sandbox.NewMemoryCallCache(),
+			grants:      sandbox.NewMemoryGrants(),
+			history:     rec,
+			rules:       func(context.Context) (tenantPolicy, error) { return pol, nil },
+			stage:       stage,
+			observer:    rec,
+			simulation:  simulationFor(in, answers, st, shadowClient != nil),
 			wrapBuilder: rec.wrapBuilder,
 			wrapPolicy:  rec.wrapPolicy,
 			now:         clock.Now,
@@ -350,7 +389,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		defer cancel()
 
 		req := agentloop.StepRequest{
-			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simSession},
+			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simScope(in)},
 			OnEvent: rec.onEvent,
 		}
 		if sc.Origin == scenario.OriginWebhook {
@@ -412,7 +451,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 
 	if run != nil && len(run.sigs) > 0 && res.Status != scenario.StatusError {
 		// Signals that arrive after the last signal() still reach the door.
-		if err := run.admit(clock.Now().Sub(sc.StartTime()), nil); err != nil {
+		if err := run.admit(clock.Now().Sub(simStart(in)), nil); err != nil {
 			fail("%v", err)
 		}
 	}
@@ -423,6 +462,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	isEffect := func(name string) bool { _, ok := o.Effects[name]; return ok }
 	res.Calls, res.Effects, res.Gaps = rec.report(isEffect)
 	modelCalls := model.Calls()
+	if shadowClient != nil {
+		modelCalls += int(shadowClient.calls.Load())
+	}
 	if run != nil {
 		modelCalls += run.merge(&res, isEffect)
 	}
@@ -440,7 +482,12 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		res.Unused = run.unusedAgents(res.Unused)
 	}
 	res.Model = scenario.ModelUsage{Calls: modelCalls}
-	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(sc.StartTime()).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
+	if shadowClient != nil {
+		// Tokens of the real model; the engine fills CostMicros from its meter,
+		// which prices them, so a shadow run reports one cost field.
+		res.Model.InputTokens, res.Model.OutputTokens = int(shadowClient.inTokens.Load()), int(shadowClient.outTokens.Load())
+	}
+	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(simStart(in)).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
 	res.World = clipWorld(world)
 	res.Transcript = transcript(steps)
 
@@ -455,6 +502,91 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	}
 	res.Expect = &ex
 	return res
+}
+
+// shadowRun is what makes a simulation a shadow run: where it may reach, whose
+// tenant it is, which model it asks and when its source instance began.
+type shadowRun struct {
+	// TenantID is the Scope of every call, top-level and child, as production
+	// uses: a real read is keyed to what the tenant owns, and a made-up
+	// workspace would read (or write a cache entry for) nothing it has.
+	TenantID string
+	// Hosts are the hosts an External call may reach; each must already be one
+	// the tenant allows, which the engine checks before the run is queued.
+	Hosts []string
+	// Client is the real model, metered by the caller. Nil leaves the agent on
+	// the scenario's scripted replies, which a workflow's own script never
+	// needs.
+	Client llm.Client
+	// Start is when the source instance was created. The virtual clock begins
+	// there, so Date.now() answers what it would have the day it ran and a
+	// "due within 30 days" test reads the same.
+	Start time.Time
+}
+
+// simStart is the virtual clock's start: the source instance's creation in a
+// shadow run, else the scenario's.
+func simStart(in SimulationInput) time.Time {
+	if in.shadowRun != nil && !in.shadowRun.Start.IsZero() {
+		return in.shadowRun.Start.UTC()
+	}
+	return in.Scenario.StartTime()
+}
+
+// simScope is the workspace every call is keyed to.
+func simScope(in SimulationInput) string {
+	if in.shadowRun != nil && in.shadowRun.TenantID != "" {
+		return in.shadowRun.TenantID
+	}
+	return simSession
+}
+
+// simulationFor is the gate's simulation for a run and for each child of it.
+func simulationFor(in SimulationInput, answers *scenario.Answerer, st *sandbox.SimState, realModel bool) *sandbox.Simulation {
+	sim := &sandbox.Simulation{Scenario: answers, State: st, Real: simReal}
+	if in.shadowRun != nil {
+		sim.Real = shadowReal(realModel)
+		sim.Shadow = &sandbox.Shadow{Reach: hostIn(in.shadowRun.Hosts)}
+	}
+	return sim
+}
+
+// hostIn is the Reach of a shadow run: a target passes only when its URL's host
+// is, exactly, one the run names. It parses and compares the host and never
+// searches the text, so https://ok.com@evil.com (host evil.com),
+// https://ok.com.evil.com and https://evil.com/ok.com all fail. It is the
+// comparison the tenant's allow_hosts rule makes, so a host the tenant would
+// ask about is one the run does not reach.
+func hostIn(hosts []string) func(string) bool {
+	return func(target string) bool { return allHostsAllowed([]string{target}, hosts) }
+}
+
+// countingClient counts the model calls and tokens of a shadow run, top-level and
+// children alike, so the report says how many the real model was asked.
+type countingClient struct {
+	llm.Client
+	calls     atomic.Int64
+	inTokens  atomic.Int64
+	outTokens atomic.Int64
+}
+
+func (c *countingClient) record(r llm.CompletionResponse) {
+	c.inTokens.Add(int64(r.InputTokens))
+	c.outTokens.Add(int64(r.OutputTokens))
+}
+
+func (c *countingClient) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+	c.calls.Add(1)
+	r, err := c.Client.Complete(ctx, req)
+	c.record(r)
+	return r, err
+}
+
+func (c *countingClient) Stream(ctx context.Context, req llm.CompletionRequest, f func(string)) (llm.CompletionResponse, error) {
+	c.calls.Add(1)
+	r, err := c.Client.Stream(ctx, req, f)
+	c.record(r)
+	return r, err
 }
 
 func cmpErr(errs ...error) error {

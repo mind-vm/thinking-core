@@ -122,6 +122,10 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		if err := sc.Validate(); err != nil {
 			return usageErr("%s: %v", f, err)
 		}
+		if sc.Shadow != nil {
+			// Caught here so it is a usage error, not a run that fails later.
+			return usageErr("%s: %v", f, workflow.ErrShadowScenario)
+		}
 		def, err := resolveDefinition(sc, fileDef, dirDefs)
 		if err != nil {
 			return usageErr("%s: %v", f, err)

@@ -80,7 +80,7 @@ func (r *simRun) resolveSignal(s *sandbox.Suspension) (*agentloop.Resume, *drive
 	if err := json.Unmarshal(s.Payload, &p); err != nil {
 		return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the run stopped at a signal wait the simulator cannot read: %v", err)}
 	}
-	start := r.sc.StartTime()
+	start := simStart(r.in)
 	now := r.clock.Now().Sub(start)
 	var pick *simSignal
 	for _, g := range r.sigs {

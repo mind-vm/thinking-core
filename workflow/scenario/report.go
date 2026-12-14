@@ -1,6 +1,9 @@
 package scenario
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // ReportVersion is the shape of Report. Changes are additive only: a consumer
 // written against 1 keeps working, and the golden test fails when a field is
@@ -40,7 +43,10 @@ type Summary struct {
 // Result is one run. Status is completed, waiting, failed, paused, or error
 // for a run the driver itself could not carry out.
 type Result struct {
-	Run        int             `json:"run"`
+	Run int `json:"run"`
+	// Source is the real instance a shadow run replayed; absent for a scenario
+	// run, so its report is the one it always was.
+	Source     *SourceRef      `json:"source,omitempty"`
 	Status     string          `json:"status"`
 	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
 	Answer     string          `json:"answer"`
@@ -67,17 +73,27 @@ type Result struct {
 	// which way a branch went, since when() is not a gated call. Positions
 	// are the "(" of the call in the author's code, like a call's. Absent for
 	// an agent and for a report made before the log existed.
-	Branches   []BranchEntry              `json:"branches,omitempty"`
-	Approvals  []ApprovalEntry            `json:"approvals"`
-	Inputs     []InputEntry               `json:"inputs"`
-	Effects    []EffectEntry              `json:"effects"`
-	Gaps       []Gap                      `json:"gaps"`
-	Unused     []string                   `json:"unused"`
-	Model      ModelUsage                 `json:"model"`
+	Branches  []BranchEntry   `json:"branches,omitempty"`
+	Approvals []ApprovalEntry `json:"approvals"`
+	Inputs    []InputEntry    `json:"inputs"`
+	Effects   []EffectEntry   `json:"effects"`
+	Gaps      []Gap           `json:"gaps"`
+	Unused    []string        `json:"unused"`
+	Model     ModelUsage      `json:"model"`
+	// CostMicros is what the run's real model calls cost, in millionths of
+	// the tenant's currency; zero (and absent) for a run that spent nothing.
+	CostMicros int64                      `json:"cost_micros,omitempty"`
 	Duration   Duration                   `json:"duration"`
 	World      map[string]json.RawMessage `json:"world"`
 	Transcript []TranscriptEntry          `json:"transcript"`
 	Expect     *ExpectResult              `json:"expect,omitempty"`
+}
+
+// SourceRef names the real instance a shadow run replayed.
+type SourceRef struct {
+	InstanceID string    `json:"instance_id"`
+	Version    int       `json:"version"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // WaitingForInfo says what a waiting run is blocked on: Kind is approval, ask,
