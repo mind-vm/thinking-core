@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -398,3 +399,26 @@ func TestMigrate_RefusesWhatCannotBePlanned(t *testing.T) {
 // instance that started at version 2, because the guarded call is not made
 // for it. That test needs version() in the script and the simulator, and is
 // added when PR8 lands.
+
+// The divergence is one type shared with replay (scenario.Divergence); this
+// pins the migration plan's JSON so moving it cannot change what a client of
+// `workflow migrate` reads.
+func TestMigrate_DivergenceJSONIsPinned(t *testing.T) {
+	m := newMigRig(t)
+	m.define("wf", migBase)
+	m.run()
+	ag := m.waiting("wf", StatusWaiting)
+	m.define("wf", `count("a");
+count("new");
+const paid = signal("paid");
+return paid;`)
+	got := m.planOne(ag, 1, 2)
+	b, err := json.Marshal(got.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"index":1,"was":"wf.signal","now":"count","line":2,"col":6}`
+	if string(b) != want {
+		t.Fatalf("divergence JSON = %s\nwant %s", b, want)
+	}
+}

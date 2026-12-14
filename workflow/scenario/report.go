@@ -49,7 +49,10 @@ type Result struct {
 	Source *SourceRef `json:"source,omitempty"`
 	// Diff is where a shadow run parted from the real instance it replayed;
 	// absent for a scenario run, so its report is the one it always was.
-	Diff       *ShadowDiff     `json:"diff,omitempty"`
+	Diff *ShadowDiff `json:"diff,omitempty"`
+	// Replay is how a replay's run related to the record it was answered
+	// from; absent for every other run, so their reports are unchanged.
+	Replay     *ReplayInfo     `json:"replay,omitempty"`
 	Status     string          `json:"status"`
 	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
 	Answer     string          `json:"answer"`
@@ -87,6 +90,38 @@ type Result struct {
 	World      map[string]json.RawMessage `json:"world"`
 	Transcript []TranscriptEntry          `json:"transcript"`
 	Expect     *ExpectResult              `json:"expect,omitempty"`
+}
+
+// Divergence is the first place new code leaves a recorded run. A migration
+// dry run and a replay both report it, so it lives here and not in either.
+type Divergence struct {
+	// Index is the call's position in the script's calls.
+	Index int `json:"index"`
+	// Was is what the recorded run had there, Now what the new code does.
+	Was string `json:"was"`
+	Now string `json:"now"`
+	// Line and Col are the call's position in the new code as its author
+	// wrote it; zero when the new code never reached a call there.
+	Line int `json:"line,omitempty"`
+	Col  int `json:"col,omitempty"`
+}
+
+// ReplayInfo says how far a replay followed the record of the instance it
+// replayed.
+type ReplayInfo struct {
+	// Recorded is how many calls the record holds, Answered how many of them
+	// answered a call of the new code.
+	Recorded int `json:"recorded"`
+	Answered int `json:"answered"`
+	// Divergence is the first call where the new code left the record; nil
+	// when it followed it to the end.
+	Divergence *Divergence `json:"divergence,omitempty"`
+	Reason     string      `json:"reason,omitempty"`
+	// Unrecorded names calls the record cannot hold (a sensitive read leaves
+	// no row), answered by the scenario or the pack instead. Limited lists
+	// what the comparison could not check.
+	Unrecorded []string `json:"unrecorded,omitempty"`
+	Limited    []string `json:"limited,omitempty"`
 }
 
 // SourceRef names the real instance a shadow run replayed.
@@ -143,17 +178,20 @@ type AgentEntry struct {
 // cache. Args and Result are absent for a sensitive call, and Result is
 // clipped (ResultTruncated).
 type CallEntry struct {
-	Seq             int               `json:"seq"`
-	Index           int               `json:"index"`
-	Name            string            `json:"name"`
-	Class           string            `json:"class"`
-	Args            []json.RawMessage `json:"args,omitempty"`
-	Targets         []string          `json:"targets"`
-	Verdict         string            `json:"verdict"`
-	Source          string            `json:"source"`
-	Result          json.RawMessage   `json:"result,omitempty"`
-	Error           string            `json:"error"`
-	ResultTruncated bool              `json:"result_truncated"`
+	Seq     int               `json:"seq"`
+	Index   int               `json:"index"`
+	Name    string            `json:"name"`
+	Class   string            `json:"class"`
+	Args    []json.RawMessage `json:"args,omitempty"`
+	Targets []string          `json:"targets"`
+	Verdict string            `json:"verdict"`
+	// Source says what answered the call: scenario, pack, real (a shadow
+	// run's read of a real system), recorded (a replay's answer from the
+	// source instance's record) or missing (a gap).
+	Source          string          `json:"source"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	Error           string          `json:"error"`
+	ResultTruncated bool            `json:"result_truncated"`
 	// Line and Col say where in the script the call was made, and Sites the
 	// chain of open calls that led there (innermost first, Line and Col are
 	// Sites[0]), as [line, col] pairs from 1. A workflow's are in the author's

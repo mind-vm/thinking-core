@@ -56,18 +56,9 @@ const (
 	MigrationSkipped = "skipped"
 )
 
-// Divergence is the first place the new code leaves the recorded run.
-type Divergence struct {
-	// Index is the call's position in the script's calls.
-	Index int `json:"index"`
-	// Was is what the recorded run had there, Now what the new code does.
-	Was string `json:"was"`
-	Now string `json:"now"`
-	// Line and Col are the call's position in the new code as its author
-	// wrote it; zero when the new code never reached a call there.
-	Line int `json:"line,omitempty"`
-	Col  int `json:"col,omitempty"`
-}
+// Divergence is shared with replay, which reports the same first-difference
+// shape; the alias keeps the migration JSON and the Go name unchanged.
+type Divergence = scenario.Divergence
 
 // MigrationResult is the plan for one instance.
 type MigrationResult struct {

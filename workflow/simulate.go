@@ -60,6 +60,11 @@ type SimulationInput struct {
 	shadowRun *shadowRun
 }
 
+// ErrReplayScenario is the refusal of a scenario with a replay block by
+// Simulate: a replay needs the record of an ended instance, which only the
+// engine's replay path can read.
+var ErrReplayScenario = errors.New("workflow: a replay answers from an ended instance's record; start it with POST /v1/replays or `workflow replay`")
+
 // ErrShadowScenario is the refusal of a scenario with a shadow block by
 // Simulate, which has no sources, no tenant and no budget to read for real
 // with.
@@ -81,6 +86,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	}
 	if in.Scenario.Shadow != nil {
 		return nil, ErrShadowScenario
+	}
+	if in.Scenario.Replay != nil {
+		return nil, ErrReplayScenario
 	}
 	// A scenario that says workflow: and a definition that is an agent (or the
 	// reverse) would run one thing and check the expectations of another.

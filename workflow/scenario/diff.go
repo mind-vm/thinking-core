@@ -224,7 +224,7 @@ func Diff(real RealSide, res Result) ShadowDiff {
 
 func callRecorded(c CallEntry) bool {
 	switch c.Source {
-	case "real", "pack", "scenario":
+	case "real", "pack", "scenario", "recorded":
 	default:
 		return false
 	}

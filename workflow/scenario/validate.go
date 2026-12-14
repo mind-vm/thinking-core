@@ -47,6 +47,8 @@ func (s *Scenario) Validate() error {
 	}
 	wf := s.IsWorkflow()
 	switch {
+	case s.Replay != nil:
+		// The source instance's input is the input; validateReplay refuses one.
 	case len(s.Input) == 0:
 		add("input", "is required")
 	case wf && !json.Valid(s.Input):
@@ -80,6 +82,9 @@ func (s *Scenario) Validate() error {
 	if s.Shadow != nil {
 		validateShadow(s, wf, add)
 	}
+	if s.Replay != nil {
+		validateReplay(s, wf, add)
+	}
 	switch s.ModelKind() {
 	case ModelScripted:
 		// A workflow's script is its author's: the model is never asked, so a
@@ -88,7 +93,7 @@ func (s *Scenario) Validate() error {
 			add("llm", "model scripted needs at least one reply")
 		}
 	case ModelReal:
-		if s.Shadow == nil {
+		if s.Shadow == nil && s.Replay == nil {
 			add("model", "%s", modelProbeMsg)
 		}
 	default:
@@ -236,11 +241,22 @@ func validateAgents(m map[string]AgentAnswer, add func(string, string, ...any)) 
 		if len(a.LLM) > 0 {
 			forms++
 		}
+		if a.Sequence != nil {
+			forms++
+			if len(a.Sequence) == 0 {
+				add(p+".sequence", "is empty, so every spawn would be a gap")
+			}
+		}
 		switch {
 		case forms == 0:
-			add(p, "needs one of returns, error or llm")
+			add(p, "needs one of returns, error, llm or sequence")
 		case forms > 1:
-			add(p, "returns, error and llm are exclusive: give exactly one")
+			add(p, "returns, error, llm and sequence are exclusive: give exactly one")
+		}
+		for i, one := range a.Sequence {
+			if one.set() != 1 {
+				add(p+".sequence["+strconv.Itoa(i)+"]", "needs exactly one of returns or error")
+			}
 		}
 		for i, r := range a.LLM {
 			switch {
@@ -425,5 +441,51 @@ func validateShadow(s *Scenario, wf bool, add func(path, format string, args ...
 		if h == "" || strings.ContainsAny(h, "/:@ \\\t\n?#") {
 			add("shadow.hosts["+strconv.Itoa(i)+"]", "%q is not a bare host name (no scheme, port, path or user)", h)
 		}
+	}
+}
+
+// validateReplay is what a replay scenario may not say. The record supplies
+// the input, the people's answers and the children, and a file that also set
+// them would run something other than what the instance did while reading as
+// though it replayed it. A replay never asks a model, so llm and a real model
+// have nothing to answer.
+func validateReplay(s *Scenario, wf bool, add func(path, format string, args ...any)) {
+	if !wf {
+		add("replay", "a replay runs an ended workflow's record; an agent's calls follow what its model wrote, so check an agent with a shadow run or the model probe")
+		return
+	}
+	if s.Shadow != nil {
+		add("replay", "replay and shadow are exclusive: a replay answers from the record, a shadow run reads real systems")
+	}
+	const from = "a replay takes this from its source instance; remove "
+	if len(s.Input) > 0 {
+		add("input", "%sinput", from)
+	}
+	if s.Origin != "" {
+		add("origin", "%sorigin", from)
+	}
+	if len(s.State) > 0 {
+		add("state", "%sstate", from)
+	}
+	if s.Start != nil {
+		add("start", "%sstart", from)
+	}
+	if s.Seed != nil {
+		add("seed", "%sseed", from)
+	}
+	if len(s.Signals) > 0 {
+		add("signals", "%ssignals", from)
+	}
+	if len(s.Agents) > 0 {
+		add("agents", "%sagents", from)
+	}
+	if len(s.Answers.Approvals) > 0 || len(s.Answers.Ask) > 0 {
+		add("answers", "%sanswers", from)
+	}
+	if len(s.LLM) > 0 {
+		add("llm", "a replay never asks a model; remove llm")
+	}
+	if s.Model == ModelReal {
+		add("model", "a replay never asks a model; remove model")
 	}
 }

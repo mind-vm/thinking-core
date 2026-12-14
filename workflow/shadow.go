@@ -115,6 +115,9 @@ func (e *Engine) StartShadowRun(ctx context.Context, tenantID string, actor Acto
 	if req.Scenario == nil {
 		return ShadowRecord{}, invalidf("scenario is required")
 	}
+	if req.Scenario.Replay != nil {
+		return ShadowRecord{}, invalidf("scenario: replay: a replay answers from an ended instance's record; start it with POST /v1/replays or `workflow replay`")
+	}
 	if req.Scenario.Shadow == nil {
 		return ShadowRecord{}, invalidf("scenario: shadow: add a shadow block (shadow: {hosts: [...]}) to make this a shadow run")
 	}
