@@ -1,0 +1,647 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
+)
+
+// ShadowRole is the role that may start, read, list and delete shadow runs
+// (besides the tenant's admin). It is a production-data role: a shadow report
+// carries what real instances were told and what real systems answered, so it
+// is never one to hand to an authoring assistant, which holds the simulator
+// role and must not be able to read one.
+const ShadowRole = "shadow"
+
+// MaxShadowSources caps the real instances one shadow run replays. Each is a
+// run against production reads and a paid model, so the bound is small.
+const MaxShadowSources = 20
+
+// ShadowWindow selects the newest top-level instances of the definition
+// created in [Since, Until), at most Limit of them (default and cap
+// MaxShadowSources).
+type ShadowWindow struct {
+	Since, Until time.Time
+	Limit        int
+}
+
+// ShadowRequest is what StartShadowRun takes: a scenario with a shadow block,
+// optionally a draft definition (as in a simulation), and which real instances
+// to replay: Instances by id, or a Window, or neither, when the scenario's own
+// input is the one run.
+type ShadowRequest struct {
+	Scenario   *scenario.Scenario
+	Definition *Definition
+	Instances  []string
+	Window     *ShadowWindow
+}
+
+// ShadowRecord is a shadow run as the API shows it.
+type ShadowRecord struct {
+	SimulationRecord
+	Hosts      []string
+	Sources    int
+	CostMicros int64
+	ExpiresAt  *time.Time
+}
+
+// shadowSource is one real instance as it was when the run was queued, redacted.
+// An object and not the bare input so that more (the instance's own outcome,
+// for a diff) can be added without a migration.
+type shadowSource struct {
+	InstanceID string    `json:"instance_id"`
+	Version    int       `json:"version"`
+	CreatedAt  time.Time `json:"created_at"`
+	// Origin is webhook for an instance a third party started: its input is
+	// foreign text, and a replay that forgot that would hand it to the model
+	// as something a person typed.
+	Origin  string          `json:"origin,omitempty"`
+	Input   json.RawMessage `json:"input"`
+	State   json.RawMessage `json:"state,omitempty"`
+	Signals []shadowSignal  `json:"signals,omitempty"`
+	// IgnoredSignals are names the replayed definition no longer waits for.
+	IgnoredSignals []string `json:"ignored_signals,omitempty"`
+}
+
+type shadowSignal struct {
+	Name    string          `json:"name"`
+	Payload json.RawMessage `json:"payload"`
+	AtMs    int64           `json:"at_ms"`
+}
+
+func (a Actor) mayShadow() bool {
+	return a.Admin || slices.Contains(a.Roles, ShadowRole)
+}
+
+func requireShadow(actor Actor) error {
+	if !actor.mayShadow() {
+		return fmt.Errorf("%w: shadow runs read production data; they need the %q role", ErrForbidden, ShadowRole)
+	}
+	return nil
+}
+
+// StartShadowRun queues a shadow run: the scenario run once per real instance,
+// with the instance's input, origin and signals, on the real model, reading
+// real systems for the functions that declared that safe. Like a simulation it
+// snapshots everything it depends on here, and it writes only its own rows.
+//
+// It refuses what it could not carry out safely: hosts the tenant does not
+// allow, a tenant with no shadow budget (fail closed: an unset budget is not an
+// unlimited one), and sources that are not a plain top-level instance of the
+// same definition.
+func (e *Engine) StartShadowRun(ctx context.Context, tenantID string, actor Actor, req ShadowRequest) (ShadowRecord, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return ShadowRecord{}, err
+	}
+	if err := requireShadow(actor); err != nil {
+		return ShadowRecord{}, err
+	}
+	if req.Scenario == nil {
+		return ShadowRecord{}, invalidf("scenario is required")
+	}
+	if req.Scenario.Shadow == nil {
+		return ShadowRecord{}, invalidf("scenario: shadow: add a shadow block (shadow: {hosts: [...]}) to make this a shadow run")
+	}
+	if len(req.Instances) > 0 && req.Window != nil {
+		return ShadowRecord{}, invalidf("name instances or a window, not both")
+	}
+	if len(req.Instances) > MaxShadowSources {
+		return ShadowRecord{}, invalidf("a shadow run replays at most %d instances, not %d", MaxShadowSources, len(req.Instances))
+	}
+	if w := req.Window; w != nil {
+		if w.Since.IsZero() || w.Until.IsZero() || !w.Since.Before(w.Until) {
+			return ShadowRecord{}, invalidf("window: since must be before until")
+		}
+		if w.Limit < 0 || w.Limit > MaxShadowSources {
+			return ShadowRecord{}, invalidf("window: limit must be between 1 and %d", MaxShadowSources)
+		}
+	}
+	sourced := len(req.Instances) > 0 || req.Window != nil
+
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return ShadowRecord{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+
+	prep, err := e.prepareSim(ctx, tx, tenantID, req.Scenario, req.Definition, sourced)
+	if err != nil {
+		return ShadowRecord{}, err
+	}
+	// Fail closed on money: with no price a call costs nothing, so the ledger
+	// and the run cap would never bind and the run could spend without limit.
+	// The caller may supply a draft, so this is checked on what will run, the
+	// definition and every agent it may call (they run on the real client).
+	if err := requirePriced(prep.def); err != nil {
+		return ShadowRecord{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(prep.agents)) {
+		if err := requirePriced(prep.agents[name]); err != nil {
+			return ShadowRecord{}, err
+		}
+	}
+	var policy string
+	var budget *int64
+	if err := tx.QueryRow(ctx, `SELECT policy::text, shadow_budget_micros_month FROM tenants WHERE id = $1`, tenantID).Scan(&policy, &budget); errors.Is(err, pgx.ErrNoRows) {
+		return ShadowRecord{}, ErrNotFound
+	} else if err != nil {
+		return ShadowRecord{}, err
+	}
+	pol, err := parseTenantPolicy(json.RawMessage(policy))
+	if err != nil {
+		return ShadowRecord{}, err
+	}
+	if budget == nil {
+		return ShadowRecord{}, invalidf("this tenant has no shadow budget: set tenants.shadow_budget_micros_month (workflow tenant shadow-budget) before a shadow run may spend on a real model")
+	}
+	hosts := prep.sc.Shadow.Hosts
+	for _, h := range hosts {
+		// The tenant's own rule for what may be reached unasked: a shadow run
+		// is a way to reach a host without a person approving each call, so it
+		// may name only hosts a person already allowed.
+		if !slices.ContainsFunc(pol.AllowHosts, func(a string) bool { return strings.EqualFold(a, h) }) {
+			return ShadowRecord{}, invalidf("scenario: shadow.hosts: %q is not in this tenant's allow_hosts; a shadow run may reach only hosts the tenant allows", h)
+		}
+	}
+
+	var sources []shadowSource
+	if sourced {
+		if sources, err = e.resolveShadowSources(ctx, tx, tenantID, prep.def, req); err != nil {
+			return ShadowRecord{}, err
+		}
+	}
+	runs := max(len(sources), 1)
+	var srcJSON *string
+	if sources != nil {
+		b, err := json.Marshal(sources)
+		if err != nil {
+			return ShadowRecord{}, err
+		}
+		s := string(b)
+		srcJSON = &s
+	}
+
+	// The count and the insert are one decision, as in a simulation; the lock
+	// is the same one, so the two kinds share the quota.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "simulations/"+tenantID); err != nil {
+		return ShadowRecord{}, err
+	}
+	var active int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*) FROM simulations WHERE tenant_id = $1 AND status IN ('queued', 'running')`, tenantID).Scan(&active); err != nil {
+		return ShadowRecord{}, err
+	}
+	if active >= e.opts.MaxActiveSimulations {
+		return ShadowRecord{}, fmt.Errorf("%w: this tenant already has %d queued or running; wait for one to finish", ErrQuota, active)
+	}
+	var id string
+	if err := tx.QueryRow(ctx,
+		`INSERT INTO simulations (tenant_id, created_by, scenario, definition, policy, runs, status, kind, sources, hosts, expires_at)
+		 VALUES ($1, $2, $3::json, $4::json, $5::json, $6, 'queued', 'shadow', $7::json, $8, $9) RETURNING id::text`,
+		tenantID, actor.Name, string(prep.scenarioJSON), string(prep.definitionJSON), policy, runs, srcJSON, nonNil(hosts),
+		e.now().Add(e.opts.ShadowRetention)).Scan(&id); err != nil {
+		return ShadowRecord{}, fmt.Errorf("workflow: insert shadow run: %w", err)
+	}
+	for run := 1; run <= runs; run++ {
+		if _, err := e.river.InsertTx(ctx, tx, SimulationRunArgs{SimulationID: id, Run: run}, nil); err != nil {
+			return ShadowRecord{}, fmt.Errorf("workflow: enqueue shadow run: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ShadowRecord{}, err
+	}
+	return e.readShadow(ctx, tenantID, id)
+}
+
+func requirePriced(d Definition) error {
+	p, err := parsePricing(d.Pricing)
+	if err != nil || (p.InputMicrosPerMTok <= 0 && p.OutputMicrosPerMTok <= 0) {
+		return invalidf("definition %s has no pricing: a shadow run spends real money; give the definition pricing (input_micros_per_mtok, output_micros_per_mtok)", d.ID)
+	}
+	return nil
+}
+
+// resolveShadowSources reads the real instances to replay and snapshots each,
+// redacted. Every refusal names the instance and what to do instead.
+func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, req ShadowRequest) ([]shadowSource, error) {
+	ids := req.Instances
+	if w := req.Window; w != nil {
+		limit := w.Limit
+		if limit == 0 {
+			limit = MaxShadowSources
+		}
+		rows, err := tx.Query(ctx,
+			`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND parent_id IS NULL
+			   AND created_at >= $3 AND created_at < $4 ORDER BY created_at DESC, id LIMIT $5`,
+			tenantID, def.ID, w.Since, w.Until, limit)
+		if err != nil {
+			return nil, err
+		}
+		if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return nil, invalidf("window: no instance of %s was created in it; widen since/until", def.ID)
+		}
+	}
+	signalNames := def.Signals
+	if def.Kind == KindWorkflow && signalNames == nil {
+		// A draft has recorded no names: read them from the code, as publishing does.
+		var err error
+		if signalNames, err = scriptcheck.Signals(def.Code); err != nil {
+			return nil, invalidf("definition %s: %v", def.ID, err)
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]shadowSource, 0, len(ids))
+	for _, id := range ids {
+		if err := notFoundIfNotUUID(id); err != nil {
+			return nil, err
+		}
+		if seen[id] {
+			return nil, invalidf("instances: %s is listed twice", id)
+		}
+		seen[id] = true
+		src, err := e.shadowSourceOf(ctx, tx, tenantID, def, id, signalNames)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, nil
+}
+
+func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, id string, signalNames []string) (shadowSource, error) {
+	var (
+		defID                     string
+		version                   int
+		child                     bool
+		created                   time.Time
+		foreign, body, state, knd *string
+	)
+	err := tx.QueryRow(ctx,
+		`SELECT a.definition_id, a.definition_version, a.parent_id IS NOT NULL, a.created_at, a.foreign_input::text,
+		        (SELECT i.body FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
+		        (SELECT i.initial_state::text FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
+		        (SELECT d.kind FROM definitions d WHERE d.tenant_id = a.tenant_id AND d.id = a.definition_id AND d.version = a.definition_version)
+		 FROM agents a WHERE a.id = $1 AND a.tenant_id = $2`, id, tenantID).
+		Scan(&defID, &version, &child, &created, &foreign, &body, &state, &knd)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Another tenant's instance is not found, as everywhere: its existence
+		// is not the caller's to know.
+		return shadowSource{}, ErrNotFound
+	}
+	if err != nil {
+		return shadowSource{}, err
+	}
+	switch {
+	case child:
+		// A child's first message is its parent's text; as a top-level input
+		// it would turn a parent's foreign data into what a person typed.
+		return shadowSource{}, invalidf("instances: %s is a child of another instance; replay the top-level instance that started it", id)
+	case defID != def.ID:
+		return shadowSource{}, invalidf("instances: %s is an instance of %s, not of %s", id, defID, def.ID)
+	case (knd != nil && *knd == KindWorkflow) != (def.Kind == KindWorkflow):
+		return shadowSource{}, invalidf("instances: %s ran as a different kind than the definition being replayed", id)
+	}
+	src := shadowSource{InstanceID: id, Version: version, CreatedAt: created.UTC()}
+	redact := func(raw []byte) (json.RawMessage, error) {
+		out, err := redactJSONValues(e.opts.Redactor, raw)
+		if err != nil {
+			return nil, invalidf("instances: %s cannot be stored redacted: %v", id, err)
+		}
+		return out, nil
+	}
+	switch {
+	case foreign != nil:
+		// The webhook's body, not the constant message the run started with,
+		// and the origin that keeps the taint check treating it as foreign.
+		src.Origin = scenario.OriginWebhook
+		if src.Input, err = redact([]byte(*foreign)); err != nil {
+			return shadowSource{}, err
+		}
+	case body == nil:
+		return shadowSource{}, invalidf("instances: %s has no first message to replay", id)
+	case def.Kind == KindWorkflow:
+		if !json.Valid([]byte(*body)) {
+			return shadowSource{}, invalidf("instances: %s has an input that is not JSON", id)
+		}
+		if src.Input, err = redact([]byte(*body)); err != nil {
+			return shadowSource{}, err
+		}
+	default:
+		b, _ := json.Marshal(*body)
+		if src.Input, err = redact(b); err != nil {
+			return shadowSource{}, err
+		}
+		if state != nil {
+			if src.State, err = redact([]byte(*state)); err != nil {
+				return shadowSource{}, err
+			}
+		}
+	}
+	if def.Kind != KindWorkflow {
+		return src, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT name, payload::text, created_at FROM signals WHERE agent_id = $1 ORDER BY id`, id)
+	if err != nil {
+		return shadowSource{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, payload string
+		var at time.Time
+		if err := rows.Scan(&name, &payload, &at); err != nil {
+			return shadowSource{}, err
+		}
+		if !slices.Contains(signalNames, name) {
+			if !slices.Contains(src.IgnoredSignals, name) {
+				src.IgnoredSignals = append(src.IgnoredSignals, name)
+			}
+			continue
+		}
+		p, err := redact([]byte(payload))
+		if err != nil {
+			return shadowSource{}, err
+		}
+		// Offsets from the instance's start; one that arrived "before" it
+		// (clock skew between two writers) is at the start.
+		src.Signals = append(src.Signals, shadowSignal{Name: name, Payload: p, AtMs: max(at.Sub(created).Milliseconds(), 0)})
+	}
+	return src, rows.Err()
+}
+
+// shadowRunScenario is the stored scenario for one source: its input, origin,
+// state and signals replace whatever the file carried, which Validate forbids
+// a shadow scenario to say but the placeholder input would otherwise leave.
+func shadowRunScenario(sc *scenario.Scenario, src shadowSource) (*scenario.Scenario, error) {
+	c := *sc
+	c.Input, c.Origin, c.State = src.Input, src.Origin, nil
+	if len(src.State) > 0 {
+		if err := json.Unmarshal(src.State, &c.State); err != nil {
+			return nil, fmt.Errorf("stored source state: %w", err)
+		}
+	}
+	c.Signals = nil
+	for _, g := range src.Signals {
+		at := g.AtMs
+		if limit := maxSimSignalAt.Milliseconds(); at > limit {
+			at = limit
+		}
+		c.Signals = append(c.Signals, scenario.SignalAnswer{Name: g.Name, Payload: g.Payload, At: fmt.Sprintf("%dms", at)})
+	}
+	return &c, nil
+}
+
+// maxSimSignalAt mirrors the scenario's 365-day reach for a signal() timeout.
+const maxSimSignalAt = 365 * 24 * time.Hour
+
+const shadowCols = simCols + `, s.cost_micros, s.hosts, s.expires_at, coalesce(json_array_length(s.sources), 0)`
+
+func scanShadow(row pgx.Row) (ShadowRecord, error) {
+	var r ShadowRecord
+	err := row.Scan(&r.ID, &r.Status, &r.Scenario, &r.CreatedBy, &r.Failure, &r.Runs, &r.FinishedRuns, &r.Passed,
+		&r.Definition.ID, &r.Definition.Version, &r.Definition.Draft, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
+		&r.CostMicros, &r.Hosts, &r.ExpiresAt, &r.Sources)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ShadowRecord{}, ErrNotFound
+	}
+	if r.Hosts == nil {
+		r.Hosts = []string{}
+	}
+	return r, err
+}
+
+func (e *Engine) readShadow(ctx context.Context, tenantID, id string) (ShadowRecord, error) {
+	rec, err := scanShadow(e.pool.QueryRow(ctx,
+		`SELECT `+shadowCols+` FROM simulations s WHERE s.id = $1 AND s.tenant_id = $2 AND s.kind = 'shadow'`, id, tenantID))
+	if err != nil {
+		return ShadowRecord{}, err
+	}
+	err = e.loadReport(ctx, &rec.SimulationRecord)
+	return rec, err
+}
+
+// ShadowRun returns a shadow run of the tenant, with its report once done.
+func (e *Engine) ShadowRun(ctx context.Context, tenantID string, actor Actor, id string) (ShadowRecord, error) {
+	if err := requireShadow(actor); err != nil {
+		return ShadowRecord{}, err
+	}
+	if err := notFoundIfNotUUID(tenantID, id); err != nil {
+		return ShadowRecord{}, err
+	}
+	return e.readShadow(ctx, tenantID, id)
+}
+
+// ShadowRuns lists the tenant's shadow runs, newest first, without reports.
+func (e *Engine) ShadowRuns(ctx context.Context, tenantID string, actor Actor, limit int) ([]ShadowRecord, error) {
+	if err := requireShadow(actor); err != nil {
+		return nil, err
+	}
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT `+shadowCols+` FROM simulations s WHERE s.tenant_id = $1 AND s.kind = 'shadow' ORDER BY s.created_at DESC, s.id LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ShadowRecord{}
+	for rows.Next() {
+		r, err := scanShadow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteShadowRun deletes a shadow run and its report now, not at expiry. What
+// it spent stays in the month's ledger.
+func (e *Engine) DeleteShadowRun(ctx context.Context, tenantID string, actor Actor, id string) error {
+	if err := requireShadow(actor); err != nil {
+		return err
+	}
+	if err := notFoundIfNotUUID(tenantID, id); err != nil {
+		return err
+	}
+	tag, err := e.pool.Exec(ctx, `DELETE FROM simulations WHERE id = $1 AND tenant_id = $2 AND kind = 'shadow'`, id, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// purgeShadowRuns deletes the shadow runs whose retention has passed, reports
+// included. The ledger is a table of its own, so what they spent still counts
+// against the month.
+func (e *Engine) purgeShadowRuns(ctx context.Context) (int, error) {
+	tag, err := e.pool.Exec(ctx, `DELETE FROM simulations WHERE kind = 'shadow' AND expires_at < $1`, e.now())
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// errShadowGone ends a run whose shadow run was deleted.
+var errShadowGone = errors.New("workflow: the shadow run was deleted")
+
+// watchShadow cancels the run when its row is gone, so a script that makes no
+// model calls (and so never meets the meter) stops reading production too.
+func (e *Engine) watchShadow(ctx context.Context, simID string, cancel context.CancelFunc) {
+	t := time.NewTicker(shadowWatchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			var live bool
+			if err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM simulations WHERE id = $1)`, simID).Scan(&live); err == nil && !live {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+const shadowWatchEvery = time.Second
+
+// shadowMeter is the real model of one definition in a shadow run: it refuses a
+// call once the month's shadow budget or the definition's own cap is spent, and
+// records what each call cost. The agent's meter cannot be reused, because it
+// writes agents.budget_used_micros and tenant_usage, and a shadow run has no
+// agent row and must not touch the money production runs on.
+//
+// Like the agent's meter the check comes before the call and the record after
+// it, so concurrent runs can overshoot by the calls in flight. The record is
+// its own transaction, made as the call returns and not with the job's result:
+// the provider bills a call whether or not the attempt that made it is kept, so
+// a retry that repeats the run must find what the first attempt spent.
+type shadowMeter struct {
+	llm.Client
+	e          *Engine
+	tenant     string
+	simID      string
+	pricing    Pricing
+	pricingErr error
+	// cap is the definition's Limits.BudgetMicros: what one run of it may spend.
+	// Per attempt, not per run: this meter sees only its attempt's calls, and a
+	// simulation job is retried up to 3 times, so a run may spend up to 3x the
+	// cap in the worst case. The monthly ledger is the bound that holds.
+	cap   *int64
+	spent atomic.Int64
+	// total is what every meter of the run spent, for the report.
+	total *atomic.Int64
+}
+
+func (e *Engine) newShadowMeter(tenant, simID string, def Definition, inner llm.Client, total *atomic.Int64) *shadowMeter {
+	m := &shadowMeter{Client: inner, e: e, tenant: tenant, simID: simID, cap: def.Limits.BudgetMicros, total: total}
+	m.pricing, m.pricingErr = parsePricing(def.Pricing)
+	return m
+}
+
+func (m *shadowMeter) check(ctx context.Context) error {
+	if m.pricingErr != nil {
+		return fmt.Errorf("%w: %v", ErrPricingUnreadable, m.pricingErr)
+	}
+	if m.cap != nil && m.spent.Load() >= *m.cap {
+		return fmt.Errorf("%w: this run has spent %d of the %d micros its definition allows", ErrBudgetExhausted, m.spent.Load(), *m.cap)
+	}
+	var budget *int64
+	var used int64
+	var live bool
+	err := m.e.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM simulations s WHERE s.id = $3), t.shadow_budget_micros_month,
+		        coalesce((SELECT u.used_micros FROM simulation_usage u WHERE u.tenant_id = t.id AND u.period_start = $2), 0)
+		 FROM tenants t WHERE t.id = $1`, m.tenant, periodStart(m.e.now()), m.simID).Scan(&live, &budget, &used)
+	if err != nil {
+		return fmt.Errorf("workflow: read shadow budget: %w", err)
+	}
+	if !live {
+		// Deleted while it ran: nobody will read its result, and every further
+		// call would spend money and read production for nothing.
+		return errShadowGone
+	}
+	if budget == nil {
+		// Cleared after the run was queued: fail closed, as the POST does.
+		return fmt.Errorf("%w: this tenant has no shadow budget", ErrBudgetExhausted)
+	}
+	if used >= *budget {
+		return fmt.Errorf("%w: the tenant has spent %d of %d micros of its shadow budget this month", ErrBudgetExhausted, used, *budget)
+	}
+	return nil
+}
+
+func (m *shadowMeter) record(ctx context.Context, r llm.CompletionResponse) {
+	c := m.pricing.cost(r.InputTokens, r.OutputTokens)
+	if c == 0 {
+		return
+	}
+	m.spent.Add(c)
+	m.total.Add(c)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	tx, err := m.e.pool.Begin(ctx)
+	if err != nil {
+		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	if _, err := tx.Exec(ctx, `UPDATE simulations SET cost_micros = cost_micros + $2 WHERE id = $1`, m.simID, c); err != nil {
+		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		return
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO simulation_usage (tenant_id, period_start, used_micros) VALUES ($1, $2, $3)
+		 ON CONFLICT (tenant_id, period_start) DO UPDATE SET used_micros = simulation_usage.used_micros + $3, updated_at = now()`,
+		m.tenant, periodStart(m.e.now()), c); err != nil {
+		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+	}
+}
+
+func (m *shadowMeter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+	if err := m.check(ctx); err != nil {
+		return llm.CompletionResponse{}, err
+	}
+	r, err := m.Client.Complete(ctx, req)
+	if err == nil {
+		m.record(ctx, r)
+	}
+	return r, err
+}
+
+func (m *shadowMeter) Stream(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
+	if err := m.check(ctx); err != nil {
+		return llm.CompletionResponse{}, err
+	}
+	r, err := m.Client.Stream(ctx, req, onChunk)
+	if err == nil {
+		m.record(ctx, r)
+	}
+	return r, err
+}

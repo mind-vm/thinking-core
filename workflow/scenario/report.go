@@ -73,16 +73,13 @@ type Result struct {
 	// which way a branch went, since when() is not a gated call. Positions
 	// are the "(" of the call in the author's code, like a call's. Absent for
 	// an agent and for a report made before the log existed.
-	Branches  []BranchEntry   `json:"branches,omitempty"`
-	Approvals []ApprovalEntry `json:"approvals"`
-	Inputs    []InputEntry    `json:"inputs"`
-	Effects   []EffectEntry   `json:"effects"`
-	Gaps      []Gap           `json:"gaps"`
-	Unused    []string        `json:"unused"`
-	Model     ModelUsage      `json:"model"`
-	// CostMicros is what the run's real model calls cost, in millionths of
-	// the tenant's currency; zero (and absent) for a run that spent nothing.
-	CostMicros int64                      `json:"cost_micros,omitempty"`
+	Branches   []BranchEntry              `json:"branches,omitempty"`
+	Approvals  []ApprovalEntry            `json:"approvals"`
+	Inputs     []InputEntry               `json:"inputs"`
+	Effects    []EffectEntry              `json:"effects"`
+	Gaps       []Gap                      `json:"gaps"`
+	Unused     []string                   `json:"unused"`
+	Model      ModelUsage                 `json:"model"`
 	Duration   Duration                   `json:"duration"`
 	World      map[string]json.RawMessage `json:"world"`
 	Transcript []TranscriptEntry          `json:"transcript"`

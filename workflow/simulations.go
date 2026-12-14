@@ -310,104 +310,17 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// this one must not become one by carrying a block.
 		return SimulationRecord{}, invalidf("scenario: shadow: a shadow run reads production systems; start it with POST /v1/shadow-runs")
 	}
-	// A copy: the draft below replaces fields, and the caller's scenario is
-	// theirs.
-	sc := *req.Scenario
-	var def Definition
-	if req.Definition != nil {
-		// Held as a Definition and not pushed back through ParseDraft: the
-		// stored form carries fields (version, draft) the scenario's inline
-		// form refuses.
-		def = *req.Definition
-		if def.Kind != KindWorkflow && def.Model == "" {
-			return SimulationRecord{}, invalidf("definition: model is required")
-		}
-		if _, err := parsePricing(def.Pricing); err != nil {
-			return SimulationRecord{}, invalidf("definition: %v", err)
-		}
-		if def.ID == "" {
-			def.ID = draftID
-		}
-		def.Version = 0
-		// The stored scenario says what ran: Validate wants exactly one of
-		// agent and definition, and the draft replaces the agent.
-		inline, err := inlineDraft(def)
-		if err != nil {
-			return SimulationRecord{}, err
-		}
-		sc.Definition, sc.Agent, sc.Workflow = inline, "", ""
-	}
-	if err := sc.Validate(); err != nil {
-		return SimulationRecord{}, invalidf("scenario: %v", err)
-	}
-	scJSON, err := json.Marshal(&sc)
-	if err != nil {
-		return SimulationRecord{}, err
-	}
-
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return SimulationRecord{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 
-	draft := len(sc.Definition) > 0
-	switch {
-	case req.Definition != nil:
-	case draft:
-		if def, err = ParseDraft(sc.Definition); err != nil {
-			return SimulationRecord{}, err
-		}
-	default:
-		ref, field := sc.Agent, "agent"
-		if sc.Workflow != "" {
-			ref, field = sc.Workflow, "workflow"
-		}
-		id, version, err := splitAgent(ref)
-		if err != nil {
-			return SimulationRecord{}, err
-		}
-		if def, err = loadDefinition(ctx, tx, tenantID, id, version); errors.Is(err, ErrNotFound) {
-			return SimulationRecord{}, invalidf("%s: no definition %q for this tenant", field, ref)
-		} else if err != nil {
-			return SimulationRecord{}, err
-		}
-	}
-	// After every way a definition is resolved. The scenario's kind must match
-	// what it resolved to: a workflow run as an agent would use an agent's
-	// policy with a scripted model, and the reverse would ask no model at all.
-	if wf := def.Kind == KindWorkflow; wf != sc.IsWorkflow() {
-		return SimulationRecord{}, invalidf("scenario %q runs a %s, but %s is a %s; use %s: for it",
-			sc.Name, kindName(sc.IsWorkflow()), def.ID, kindName(wf), kindName(wf))
-	}
-	if def.Kind == KindWorkflow {
-		// What publishing checks: a script that could never run is refused
-		// with its reason, not queued to fail in a worker.
-		if err := checkWorkflowDefinition(def); err != nil {
-			return SimulationRecord{}, invalidf("definition %s: %v", def.ID, err)
-		}
-	}
-	// Refused here, as Simulate refuses it, because the engine ignores a pack
-	// nobody provides: a typo would otherwise be a gap in a finished report.
-	if err := checkPacks(e.opts, def.Packs); err != nil {
-		return SimulationRecord{}, invalidf("definition: %v", err)
-	}
-	var agentDefs map[string]Definition
-	if def.Kind == KindWorkflow {
-		if agentDefs, err = simAgentDefs(ctx, tx, tenantID, def); err != nil {
-			return SimulationRecord{}, err
-		}
-		// Refused here for the reason Simulate refuses it: a scenario that
-		// names an agent the workflow does not declare would not fail in the
-		// worker, it would be a gap in a finished report.
-		if err := checkSimAgents(&sc, def, agentDefs); err != nil {
-			return SimulationRecord{}, invalidf("scenario: %v", err)
-		}
-	}
-	defJSON, err := snapshotJSON(def, draft, agentDefs)
+	prep, err := e.prepareSim(ctx, tx, tenantID, req.Scenario, req.Definition, false)
 	if err != nil {
 		return SimulationRecord{}, err
 	}
+	scJSON, defJSON := prep.scenarioJSON, prep.definitionJSON
 
 	var policy string
 	if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); errors.Is(err, pgx.ErrNoRows) {
@@ -453,6 +366,125 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 	return e.Simulation(ctx, tenantID, id)
 }
 
+// preparedSim is a scenario and the definition it runs, resolved and checked,
+// in the form both kinds of simulation store them.
+type preparedSim struct {
+	scenarioJSON   []byte
+	definitionJSON []byte
+	sc             scenario.Scenario
+	def            Definition
+	agents         map[string]Definition
+}
+
+// prepareSim is everything a simulation (of either kind) needs settled before
+// it is queued: the definition resolved, the scenario valid for it and the
+// packs real. Shared so a shadow run cannot be accepted on weaker checks than
+// a simulation. sourced says the input will come from real instances, so the
+// scenario need not carry one.
+func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in *scenario.Scenario, given *Definition, sourced bool) (preparedSim, error) {
+	// A copy: the draft below replaces fields, and the caller's scenario is
+	// theirs.
+	sc := *in
+	var def Definition
+	if given != nil {
+		// Held as a Definition and not pushed back through ParseDraft: the
+		// stored form carries fields (version, draft) the scenario's inline
+		// form refuses.
+		def = *given
+		if def.Kind != KindWorkflow && def.Model == "" {
+			return preparedSim{}, invalidf("definition: model is required")
+		}
+		if _, err := parsePricing(def.Pricing); err != nil {
+			return preparedSim{}, invalidf("definition: %v", err)
+		}
+		if def.ID == "" {
+			def.ID = draftID
+		}
+		def.Version = 0
+		// The stored scenario says what ran: Validate wants exactly one of
+		// agent and definition, and the draft replaces the agent.
+		inline, err := inlineDraft(def)
+		if err != nil {
+			return preparedSim{}, err
+		}
+		sc.Definition, sc.Agent, sc.Workflow = inline, "", ""
+	}
+	if sourced && len(sc.Input) == 0 {
+		// Validate wants an input, and a shadow run's comes from the real
+		// instances it replays; each run overwrites this one.
+		sc.Input = json.RawMessage(`"(replayed from a real instance)"`)
+		if sc.IsWorkflow() {
+			sc.Input = json.RawMessage(`null`)
+		}
+	}
+	if err := sc.Validate(); err != nil {
+		return preparedSim{}, invalidf("scenario: %v", err)
+	}
+	scJSON, err := json.Marshal(&sc)
+	if err != nil {
+		return preparedSim{}, err
+	}
+
+	draft := len(sc.Definition) > 0
+	switch {
+	case given != nil:
+	case draft:
+		if def, err = ParseDraft(sc.Definition); err != nil {
+			return preparedSim{}, err
+		}
+	default:
+		ref, field := sc.Agent, "agent"
+		if sc.Workflow != "" {
+			ref, field = sc.Workflow, "workflow"
+		}
+		id, version, err := splitAgent(ref)
+		if err != nil {
+			return preparedSim{}, err
+		}
+		if def, err = loadDefinition(ctx, tx, tenantID, id, version); errors.Is(err, ErrNotFound) {
+			return preparedSim{}, invalidf("%s: no definition %q for this tenant", field, ref)
+		} else if err != nil {
+			return preparedSim{}, err
+		}
+	}
+	// After every way a definition is resolved. The scenario's kind must match
+	// what it resolved to: a workflow run as an agent would use an agent's
+	// policy with a scripted model, and the reverse would ask no model at all.
+	if wf := def.Kind == KindWorkflow; wf != sc.IsWorkflow() {
+		return preparedSim{}, invalidf("scenario %q runs a %s, but %s is a %s; use %s: for it",
+			sc.Name, kindName(sc.IsWorkflow()), def.ID, kindName(wf), kindName(wf))
+	}
+	if def.Kind == KindWorkflow {
+		// What publishing checks: a script that could never run is refused
+		// with its reason, not queued to fail in a worker.
+		if err := checkWorkflowDefinition(def); err != nil {
+			return preparedSim{}, invalidf("definition %s: %v", def.ID, err)
+		}
+	}
+	// Refused here, as Simulate refuses it, because the engine ignores a pack
+	// nobody provides: a typo would otherwise be a gap in a finished report.
+	if err := checkPacks(e.opts, def.Packs); err != nil {
+		return preparedSim{}, invalidf("definition: %v", err)
+	}
+	var agentDefs map[string]Definition
+	if def.Kind == KindWorkflow {
+		if agentDefs, err = simAgentDefs(ctx, tx, tenantID, def); err != nil {
+			return preparedSim{}, err
+		}
+		// Refused here for the reason Simulate refuses it: a scenario that
+		// names an agent the workflow does not declare would not fail in the
+		// worker, it would be a gap in a finished report.
+		if err := checkSimAgents(&sc, def, agentDefs); err != nil {
+			return preparedSim{}, invalidf("scenario: %v", err)
+		}
+	}
+	defJSON, err := snapshotJSON(def, draft, agentDefs)
+	if err != nil {
+		return preparedSim{}, err
+	}
+	return preparedSim{scenarioJSON: scJSON, definitionJSON: defJSON, sc: sc, def: def, agents: agentDefs}, nil
+}
+
 const simCols = `s.id::text, s.status, s.scenario->>'name', s.created_by, coalesce(s.failure, ''), s.runs,
 	(SELECT count(*) FROM simulation_runs r WHERE r.simulation_id = s.id),
 	s.passed, coalesce(s.definition->'workflow'->>'id', s.definition->>'id'),
@@ -477,36 +509,46 @@ func (e *Engine) Simulation(ctx context.Context, tenantID, id string) (Simulatio
 	if err := notFoundIfNotUUID(tenantID, id); err != nil {
 		return SimulationRecord{}, err
 	}
+	// Kind scenario only: a shadow report holds production data and belongs to
+	// the shadow role, so to a simulator it does not exist. This is the one
+	// read every route (the report, the coverage) goes through.
 	rec, err := scanSimulation(e.pool.QueryRow(ctx,
-		`SELECT `+simCols+` FROM simulations s WHERE s.id = $1 AND s.tenant_id = $2`, id, tenantID))
+		`SELECT `+simCols+` FROM simulations s WHERE s.id = $1 AND s.tenant_id = $2 AND s.kind = 'scenario'`, id, tenantID))
 	if err != nil {
 		return SimulationRecord{}, err
 	}
+	err = e.loadReport(ctx, &rec)
+	return rec, err
+}
+
+// loadReport sets the report of a finished simulation from its runs.
+func (e *Engine) loadReport(ctx context.Context, rec *SimulationRecord) error {
 	if rec.Status != SimDone {
-		return rec, nil
+		return nil
 	}
+	id := rec.ID
 	rows, err := e.pool.Query(ctx, `SELECT report::text FROM simulation_runs WHERE simulation_id = $1 ORDER BY run`, id)
 	if err != nil {
-		return SimulationRecord{}, err
+		return err
 	}
 	defer rows.Close()
 	var results []scenario.Result
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
-			return SimulationRecord{}, err
+			return err
 		}
 		var res scenario.Result
 		if err := json.Unmarshal([]byte(raw), &res); err != nil {
-			return SimulationRecord{}, fmt.Errorf("workflow: simulation %s has an unreadable run: %w", id, err)
+			return fmt.Errorf("workflow: simulation %s has an unreadable run: %w", id, err)
 		}
 		results = append(results, res)
 	}
 	if err := rows.Err(); err != nil {
-		return SimulationRecord{}, err
+		return err
 	}
 	rec.Result = scenario.NewReport(rec.Scenario, rec.Definition, results)
-	return rec, nil
+	return nil
 }
 
 // Simulations lists the tenant's simulations, newest first, without reports:
@@ -519,7 +561,7 @@ func (e *Engine) Simulations(ctx context.Context, tenantID string, limit int) ([
 		limit = 50
 	}
 	rows, err := e.pool.Query(ctx,
-		`SELECT `+simCols+` FROM simulations s WHERE s.tenant_id = $1 ORDER BY s.created_at DESC, s.id LIMIT $2`, tenantID, limit)
+		`SELECT `+simCols+` FROM simulations s WHERE s.tenant_id = $1 AND s.kind = 'scenario' ORDER BY s.created_at DESC, s.id LIMIT $2`, tenantID, limit)
 	if err != nil {
 		return nil, err
 	}

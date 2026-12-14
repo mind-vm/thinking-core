@@ -312,7 +312,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	model := scenario.NewScriptedLLM(sc.LLM)
 	var shadowClient *countingClient
 	if in.shadowRun != nil && in.shadowRun.Client != nil {
-		shadowClient = &countingClient{Client: in.shadowRun.Client}
+		shadowClient = &countingClient{Client: in.shadowRun.Client, usage: &usage{}, forDef: in.shadowRun.ClientFor}
 	}
 	steps := agentloopmem.NewStepStore()
 	rec := newSimRecorder(steps)
@@ -518,6 +518,11 @@ type shadowRun struct {
 	// the scenario's scripted replies, which a workflow's own script never
 	// needs.
 	Client llm.Client
+	// ClientFor, when set, is the real model of one child: the engine's meter
+	// prices a call by the definition that makes it, and a child has its own
+	// pricing and its own cap, which the top-level definition's must not stand
+	// in for (a workflow with no pricing would make every child free).
+	ClientFor func(Definition) llm.Client
 	// Start is when the source instance was created. The virtual clock begins
 	// there, so Date.now() answers what it would have the day it ran and a
 	// "due within 30 days" test reads the same.
@@ -565,9 +570,25 @@ func hostIn(hosts []string) func(string) bool {
 // children alike, so the report says how many the real model was asked.
 type countingClient struct {
 	llm.Client
+	*usage
+	forDef func(Definition) llm.Client
+}
+
+// usage is shared by the run's client and its children's, so the report adds
+// them up.
+type usage struct {
 	calls     atomic.Int64
 	inTokens  atomic.Int64
 	outTokens atomic.Int64
+}
+
+// forChild is the client a child runs on: the run's own unless the host
+// gave each definition one, counted into the same totals either way.
+func (c *countingClient) forChild(def Definition) llm.Client {
+	if c.forDef == nil {
+		return c
+	}
+	return &countingClient{Client: c.forDef(def), usage: c.usage}
 }
 
 func (c *countingClient) record(r llm.CompletionResponse) {

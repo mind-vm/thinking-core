@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -35,11 +37,14 @@ func (w *simulationWorker) NextRetry(job *river.Job[SimulationRunArgs]) time.Tim
 
 func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRunArgs]) error {
 	e, args := w.e, job.Args
-	var scJSON, defJSON, polJSON string
+	var scJSON, defJSON, polJSON, kind, tenant string
+	var srcJSON *string
+	var hosts []string
 	var runs int
 	err := e.pool.QueryRow(ctx,
-		`SELECT scenario::text, definition::text, policy::text, runs FROM simulations WHERE id = $1`, args.SimulationID).
-		Scan(&scJSON, &defJSON, &polJSON, &runs)
+		`SELECT scenario::text, definition::text, policy::text, runs, kind, sources::text, hosts, tenant_id::text
+		 FROM simulations WHERE id = $1`, args.SimulationID).
+		Scan(&scJSON, &defJSON, &polJSON, &runs, &kind, &srcJSON, &hosts, &tenant)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The tenant (and with it the simulation) was deleted: nothing will
 		// ever read this run.
@@ -66,7 +71,19 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 		return err
 	}
 
-	res, err := e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
+	var res scenario.Result
+	if kind == "shadow" {
+		var sources []shadowSource
+		if srcJSON != nil {
+			if err := json.Unmarshal([]byte(*srcJSON), &sources); err != nil {
+				err = fmt.Errorf("stored sources: %w", err)
+				return e.failSimulationRun(ctx, job, err)
+			}
+		}
+		res, err = e.shadowJob(ctx, args, scJSON, defJSON, polJSON, tenant, hosts, sources)
+	} else {
+		res, err = e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
+	}
 	if err == nil && ctx.Err() != nil {
 		// The job was cancelled (shutdown) and the run with it: what it
 		// reports is "stopped", which is not what the scenario does. Hand the
@@ -84,6 +101,79 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 		e.log.Error("workflow: simulation run failed and will not be retried", "simulation", args.SimulationID, "run", args.Run, "error", err)
 	}
 	return e.storeSimulationRun(ctx, job, &res)
+}
+
+// failSimulationRun is the give-up path for a run that cannot even be set up.
+func (e *Engine) failSimulationRun(ctx context.Context, job *river.Job[SimulationRunArgs], err error) error {
+	if ctx.Err() != nil || job.Attempt < job.MaxAttempts {
+		return err
+	}
+	res := scenario.Result{Run: job.Args.Run, Status: scenario.StatusError, Failure: fmt.Sprintf("the run could not be carried out: %v", err)}
+	return e.storeSimulationRun(ctx, job, &res)
+}
+
+// shadowJob runs one run of a shadow run: the stored scenario with the
+// instance it replays, on the real model through the shadow meter. Like
+// simulateJob a panic costs one run.
+func (e *Engine) shadowJob(ctx context.Context, args SimulationRunArgs, scJSON, defJSON, polJSON, tenant string, hosts []string, sources []shadowSource) (res scenario.Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if e.hooks.beforeSimulate != nil {
+		e.hooks.beforeSimulate(args.SimulationID, args.Run)
+	}
+	if e.opts.LLM == nil {
+		return res, errors.New("this engine has no model client (Options.LLM), which a shadow run needs")
+	}
+	sc, err := scenario.Parse([]byte(scJSON))
+	if err != nil {
+		return res, fmt.Errorf("stored scenario: %w", err)
+	}
+	doc, agents, err := readSnapshot(defJSON)
+	if err != nil {
+		return res, fmt.Errorf("stored definition: %w", err)
+	}
+	if _, err := parseTenantPolicy(json.RawMessage(polJSON)); err != nil {
+		return res, err
+	}
+	sr := &shadowRun{TenantID: tenant, Hosts: hosts}
+	var src *shadowSource
+	if len(sources) > 0 {
+		if args.Run < 1 || args.Run > len(sources) {
+			return res, fmt.Errorf("run %d has no source (%d stored)", args.Run, len(sources))
+		}
+		src = &sources[args.Run-1]
+		if sc, err = shadowRunScenario(sc, *src); err != nil {
+			return res, err
+		}
+		sr.Start = src.CreatedAt
+	}
+	var total atomic.Int64
+	meterFor := func(def Definition) llm.Client {
+		return e.newShadowMeter(tenant, args.SimulationID, def, e.opts.LLM, &total)
+	}
+	def := doc.definition()
+	sr.Client, sr.ClientFor = meterFor(def), meterFor
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go e.watchShadow(ctx, args.SimulationID, cancel)
+
+	o := withSimDefaults(e.opts)
+	in := SimulationInput{Scenario: sc, Definition: def, Policy: json.RawMessage(polJSON), Agents: agents, shadowRun: sr}
+	res = simulateRun(ctx, o, in, args.Run)
+	if src != nil {
+		res.Source = &scenario.SourceRef{InstanceID: src.InstanceID, Version: src.Version, CreatedAt: src.CreatedAt}
+	}
+	res.Model.CostMicros = total.Load()
+
+	rep, err := redactReport(o, scenario.NewReport(sc.Name, scenario.DefinitionRef{}, []scenario.Result{res}))
+	if err != nil {
+		return res, err
+	}
+	return rep.Runs[0], nil
 }
 
 // simulateJob runs the stored scenario once. A panic is an error, not a dead

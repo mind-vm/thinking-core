@@ -106,12 +106,14 @@ read would be keyed to nothing the tenant owns.
   run expires (`ShadowRetention`, default 14 days) and a sweep deletes it.
 - **Money is capped by a ledger the report does not feed.** A tenant has a
   monthly shadow budget, unset means every shadow start is refused (fail
-  closed). Each model call is checked against the ledger and the definition's
-  per-run limit before it is made and recorded after, outside the job's
+  closed), and so is a definition (or an agent it may call) without pricing,
+  because an unpriced call would never meet any cap. Each model call is checked against the ledger and the definition's
+  per-run limit (per attempt, so up to three times over
+  with retries; the ledger is the bound that holds) before it is made and recorded after, outside the job's
   transaction: a job retries up to three times and each attempt spends. The
   ledger is its own table, because summing the runs' own cost would shrink the
   month's spend when retention purges a run. Agent budgets and tenant usage are
-  never touched. No pricing configured counts as free, which is documented.
+  never touched.
 - **The real instance is the baseline.** Per source the engine snapshots what
   the real instance did (status, output, the call names in order, effects,
   approvals, children, whether it ended) and the report says where the shadow
