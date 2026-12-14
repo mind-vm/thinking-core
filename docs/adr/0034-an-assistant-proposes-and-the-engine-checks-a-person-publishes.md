@@ -184,3 +184,11 @@ could publish against `@2`.
   [ADR-0035](0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)
   (Phase 2.7): the tool list has no publish, confirm or decline, and the
   scenario writer's tier cannot be combined with one that shows code.
+
+- 2026-12-14 — Phase 2.8 ([ADR-0036](0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)),
+  decided before the build. The "Härtung" step that was deferred in 2.6 comes
+  as information, not as a tool: the assistant gets no probe tool, because a
+  probe costs money and the agents it pins are not its own text. The proposal
+  view shows each pinned agent version's latest finished probe, or none, and
+  the publisher decides. The proposal check stays deterministic and refuses
+  probe scenarios.

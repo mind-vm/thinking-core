@@ -442,6 +442,118 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0035](../adr/0035-the-engine-is-rea
   Lauf erlaubt, die Datei liegt beim Betreiber.
 - **Kein Core-Release.** Release `workflow/v0.10.0`.
 
+## Abweichungen und Entscheidungen (Stand Phase 2.8)
+
+Entschieden am 14.12.2026, vor dem Bau ([ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)).
+Phase 2.8 setzt die offenen Punkte um, die 2.2a bis 2.7 liegen gelassen haben.
+Sie ändert keinen Prompt und braucht keinen Core-Release.
+
+**Modell-Probe (2.2a)**
+
+- **Die Schwelle steht in der Szenario-Datei.** `model: real` und ein Block
+  `probe: {runs: 20, pass: 19}`. Die Datei ist die einzige Quelle. So
+  entscheidet die CI nach dem, was geprüft wurde, nicht nach einem Flag, das
+  jemand senken kann. Ein abweichendes `--runs` wird abgelehnt. `model: real`
+  ohne `probe` bleibt abgelehnt, mit einer Meldung, die den Block nennt. Die
+  Läufe sind auf 50 begrenzt.
+- **Nichts kostet Geld aus Versehen.** `Simulate` lehnt `model: real` ab, wenn
+  der Aufrufer nicht ausdrücklich einen Client und eine Kostengrenze übergibt.
+  Die Optionen der Engine nutzt es dafür nie. Der Assistent und die
+  Vorschlagsprüfung rufen `Simulate` mit den Optionen des Workers auf, und die
+  tragen einen Client. Ohne diese Regel gäbe der Assistent das Geld des Mandanten
+  aus.
+- **Die Rollen prüft die Engine.** Ein Probe-Lauf auf dem Server braucht Admin
+  oder `simulator`. Akteure mit dem Namen `agent:…` werden abgelehnt. Die
+  Sperre für Simulatoren sitzt sonst nur in der API. Die Probe ist die erste
+  Simulation, die Geld kostet.
+- **Eigenes Monatsbudget, ein gemeinsames Konto.** `probe_budget_micros_month`
+  je Mandant, NULL heißt abgelehnt. Das Konto `simulation_usage` bekommt eine
+  Art (Schatten oder Probe) im Schlüssel. Zwei Budgets, damit eine Schleife von
+  Proben in der CI nicht das Schattenbudget für Prüfungen vor dem Go-live
+  aufbraucht. Ein Konto, weil Messung und Periode gleich sind. Die Engine hat
+  keinen Standardbetrag. Der Betreiber setzt ihn, die Doku nennt 10 USD im Monat
+  für günstige Modelle. Die Definition braucht Preise, denn gemessen wird nur
+  mit ihnen.
+- **Drei Ausgänge statt zwei.** `met` und `missed` betreffen das Modell.
+  `incomplete` heißt: Ein Lauf endete mit Fehler (Budget, Anbieter) und die
+  Schwelle ist nicht erreicht. Die CI muss „der Prompt wurde schlechter“ von
+  „das Geld ist alle“ unterscheiden können. Der Bericht zählt auch, wie oft
+  jede Erwartung verfehlt wurde.
+- **Ohne `--probe` listet die CLI Proben nur auf.** Der Offline-Lauf bleibt
+  geskriptet und kostenlos, und der Exit-Code zählt die übersprungenen Dateien
+  nicht. Der Preis: Ein vergessener CI-Job verdeckt eine Regression. Darum nennt
+  die Zeile die Zahl.
+- **Der Assistent bekommt kein Probe-Werkzeug.** Eine Probe kostet Geld, ein
+  Workflow urteilt nicht selbst, und die Agents, die er festlegt, sind nicht
+  sein eigener Text. Die Vorlage zeigt dem Veröffentlichenden die letzte
+  fertige Probe jedes festgelegten Agents oder „keine“. Das ist Information,
+  keine Sperre. Die Vorschlagsprüfung bleibt deterministisch und lehnt
+  Probe-Szenarien ab.
+- **Die Probe schickt dem Modell genau, was die Produktion schickt.** Ein Test
+  vergleicht die aufgezeichneten Anfragen mit dem Prompt-Golden. Frei werden
+  nur Compute-Funktionen, nie `Read` oder `External`.
+- **`ai` wird nach dem Bauer freigegeben, nicht nach dem Namen.** Frei ist es nur,
+  wenn die Engine das `ai`-Pack selbst gebaut hat. Ersetzt ein Host es unter
+  dem Namen oder liefert er eine Funktion `ai` aus einem anderen Baustein,
+  wäre sonst ein Backend ohne Messung frei. Das ist eine
+  Verhaltensänderung für Hosts, die `ai` überschreiben, und Voraussetzung der
+  Probe.
+- **Wiederholung von Agents mit Modell ist abgeschlossen.** Der Schattenlauf
+  führt echte Eingaben schon mit dem echten Modell aus, die Probe misst
+  Häufigkeiten. Eine Wiederholung weicht beim ersten anderen Aufruf ab und
+  würde die Abweichung messen, nicht das Modell.
+
+**Weitere Punkte, die umgesetzt werden**
+
+- **MCP über HTTP.** Entscheidung steht in ADR-0035 (Revisions). `serve --mcp`,
+  Sitzung am Token, Prüfung von Origin und Host.
+- **Signale über die 1000 hinaus.** Eine Seite mit Cursor `after` und
+  `limit`, in API und MCP. Bisher bricht die Liste bei 1000 ab.
+- **Abdeckung über mehrere Simulationen.** Die API und das MCP-Werkzeug nehmen
+  bis zu 50 Ids. Alle müssen fertig sein und denselben Stand haben, sonst wäre
+  die Summe bedeutungslos.
+- **Bench neu laufen lassen.** Seit Phase 0 steht „Bench für v0.10.x
+  ausstehend“. Der Loop wurde seitdem umgebaut. Obergrenze 3 USD.
+
+**Zurückgestellt, jeweils mit Grund und Auslöser**
+
+- **`race()` gegen ein Signal.** Es ändert die Warte-Semantik aus ADR-0028 und
+  ADR-0030: Ein Warten hielte Kinder und ein Signal, das beim Commit unter der
+  Sperre der Instanz verbraucht wird. Es berührt Skript-Prüfung, Diagramm,
+  Simulation und Trockenläufe der Migration. Es braucht eine eigene Revision.
+  Auslöser: ein echter Workflow, der „Ergebnis des Agents oder Abbruchsignal“
+  braucht.
+- **Sensible Aufrufe vor einem Warten blockieren eine Migration.** Die Lösung
+  braucht eine Änderung im Core (ein Hash der Argumente mit Schlüssel an den
+  markierten Aufrufen) und ändert, wie wartende Instanzen über ein Upgrade
+  hinweg neu laufen. Alte Marken haben keinen Hash. Dazu kommt
+  Schlüsselverwaltung in der Engine, und sensible Lesezugriffe hinterlassen
+  keine Zeile. Bis dahin: Instanzen auslaufen lassen oder `kill --version`.
+  Auslöser: ein Mandant, den das in einer echten Migration blockiert. Dann
+  zuerst Core `v0.17.0`.
+- **Webhook-Adapter (Stripe, GitHub).** Jeder Anbieter hat ein eigenes
+  Signaturverfahren, GitHub ohne Zeitstempel. Es braucht ein vom Anbieter
+  erzeugtes Geheimnis zum Import, und die Engine kann Geheimnisse nur selbst
+  erzeugen. Dazu kommt eine Zuordnung von Ereignis zu Start oder Signal je
+  Mandant. Kein Kunde hat ein Format verlangt. Auslöser: der erste Kunde, der
+  eines nennt.
+- **Live-Strom faltet je Verbindung neu.** Es gibt keine gemessene Last, und die
+  Lösung (die Faltung je Instanz im Hub teilen) ist heikel bei Nebenläufigkeit.
+  Auslöser: ein Profil oder mehr als etwa 50 gleichzeitige Ströme je Instanz.
+- **Mutanten, die in `all()`/`race()`-Thunks „approve“ erzwingen.** Die
+  Abdeckung findet die Lücke schon. Die Lösung wäre eine neue Art Mutant und
+  würde die Ausgabe der Prüfung verschieben. Der Gewinn ist klein. Auslöser:
+  eine Lücke, die die Abdeckung nicht zeigt.
+- **Worker im Netz eines Kunden.** ADR-0020 nennt es selbst günstig zu
+  verschieben, bis jemand fragt. Auslöser: eine Anfrage.
+
+**Nicht Teil der Phase.** Eine Probe gegen ein anderes Modell als das der
+Definition (dafür einen Entwurf proben), Proben in der Vorschlagsprüfung, ein
+MCP-Werkzeug für Proben, MCP-Ressourcen und -Prompts, OAuth auf `/v1/mcp` und
+das automatische Löschen von Simulationen.
+
+- **Kein Core-Release.** Release `workflow/v0.11.0`.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -564,8 +676,8 @@ nur die fremde Welt.
      Seiteneffekten. Lesebestätigungen, Rate-Limits und Audit-Einträge zählen
      auch als Seiteneffekte.
 4. **Wiederholung eines echten Laufs** (entschieden am 14.12.2026, Phase
-   2.2b, nur für beendete Workflow-Instanzen; Agents und das Modell gehören zu
-   2.2a):
+   2.2b, nur für beendete Workflow-Instanzen; Agents mit Modell sind durch
+   Schattenlauf und Probe abgedeckt, siehe 2.8):
    - Die Engine speichert jedes Aufrufergebnis in `pack_calls`, geschlüsselt
      nach Schritt und Index.
    - Ein Produktionslauf lässt sich mit geändertem Prompt, Modell oder
@@ -601,6 +713,22 @@ expect:
   status: completed
 ```
 
+Eine Modell-Probe trägt ihre Schwelle in derselben Datei:
+
+```yaml
+name: klassifizieren-probe
+agent: klassifizieren
+input: "Rechnung 4711, Müller GmbH, 12 500 EUR, Lieferung Pumpen"
+model: real                 # echtes Modell, simulierte Welt
+probe: { runs: 20, pass: 19 }   # mindestens 19 von 20
+expect:
+  answer: { json: { kategorie: "wareneinkauf" } }
+  status: completed
+```
+
+Der Bericht einer Probe nennt Läufe, bestandene, geforderte, den Ausgang
+(`met`, `missed`, `incomplete`), die Fehlschläge je Erwartung und die Kosten.
+
 Der Bericht eines Laufs enthält:
 - jeden Aufruf mit Argumenten, Klasse, Entscheidung (erlaubt, abgelehnt,
   Freigabe nötig, keine Simulation) und Ergebnis;
@@ -610,7 +738,8 @@ Der Bericht eines Laufs enthält:
 - bei `expect`: welche Erwartungen erfüllt sind.
 
 Aufrufbar ist das so:
-- **CLI:** `workflow simulate --scenario f.yaml [--runs 20]`.
+- **CLI:** `workflow simulate --scenario f.yaml [--runs 20]`. Proben laufen
+  nur mit `--probe` und `--max-cost-micros`.
 - **API:** `POST /v1/simulations`, Ergebnis als Bericht. Simulationen laufen
   auf denselben Workern, aber mit eigenen Budgets.
 
@@ -775,10 +904,12 @@ geht er live:
 4. **Prüfschleife:** AST- und Determinismus-Check, dann alle Szenarien
    (Modus 1). Schlägt etwas fehl, liest der Assistent den Bericht, korrigiert
    und lässt erneut laufen, bis alles grün ist oder sein Budget erschöpft ist.
-5. **Härtung:** Modell-Probe der beteiligten Agents (Modus 2). Wenn vorhanden,
-   kommen Wiederholungen echter vergangener Fälle hinzu (Modus 4).
-   *Zurückgestellt: nicht Teil von Phase 2.6, siehe „Abweichungen und
-   Entscheidungen (Stand Phase 2.6)“.*
+5. **Härtung:** Der Assistent startet keine Modell-Probe. Sie kostet Geld, und
+   die Agents, die er festlegt, sind nicht sein eigener Text. Die Vorlage
+   zeigt stattdessen die letzte fertige Probe jedes festgelegten Agents oder
+   „keine“, und der Veröffentlichende entscheidet. Wiederholungen echter Fälle
+   (Modus 4) laufen auf Wunsch des Menschen, nicht durch den Assistenten. Siehe
+   „Abweichungen und Entscheidungen (Stand Phase 2.8)“.
 6. **Vorlage:** Der Mensch sieht drei Dinge: den Code als Diff zur
    Vorversion, den Bericht aller Läufe und die Abdeckung (welcher Zweig und
    welche Stufe in welchem Szenario lief).
@@ -861,8 +992,8 @@ Vier Schichten, jede als Datei im Repository der Anwendung versioniert:
 So wird ausgerollt:
 - Eine Änderung wird in der CI geprüft: Schema, AST-Check und alle Szenarien
   der betroffenen Agents und Workflows (Modus 1).
-- Bei Änderungen an Prompts oder Modellen läuft zusätzlich eine Modell-Probe
-  mit Schwelle.
+- Bei Änderungen an Prompts oder Modellen läuft zusätzlich eine Modell-Probe.
+  Die Schwelle steht in der Datei (`probe.pass`), nicht im CI-Aufruf.
 - Erst dann veröffentlicht `workflow definition put` (bald auch
   `workflow workflow put`) die neue Version.
 - Ein Schattenlauf vor dem Go-live ist optional.
@@ -1077,7 +1208,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | --- | --- | --- |
 | **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
 | **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
-| **2.2a Modell-Probe** (offen, braucht API-Schlüssel) | N-fache Läufe mit echtem Modell und Auswertung; dazu die Wiederholung von Agents, die ein Modell braucht | 2.1, API-Zugang für das Modell |
+| **2.2a Modell-Probe** (**erledigt mit 2.8**; [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | N-fache Läufe mit echtem Modell und Auswertung. Die Wiederholung von Agents ist durch Schattenlauf und Probe abgedeckt und entfällt | 2.1, API-Zugang für das Modell |
 | **2.2b Wiederholung beendeter Workflow-Instanzen** (**erledigt**, PR #134 bis #136, #139, #141, #143, #146; kommt mit 2.6 als `workflow/v0.9.0`; [ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md); [Bericht](bericht-phase-2-2b.md)) | Wiederholung aus `pack_calls` mit Abweichungsbericht, Rolle `replay`, Export eines Falls als Szenario; kein Modell | 2.1, 2.5 |
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
@@ -1085,6 +1216,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.6 Assistent als Autor** (**erledigt**, PR #137 bis #148; `workflow/v0.9.0` zusammen mit 2.2b; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); [Bericht](bericht-phase-2-6.md)) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 | **2.7 Herkunft und MCP-Server** (**erledigt**, PR #150 bis #156; `workflow/v0.10.0`; [Bericht](bericht-phase-2-7.md); [ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)) | Herkunft jeder Instanz (`origin`, `origin_ref`, `started_by`, Ereignis `started`); `workflow mcp` über stdio mit Stufen `read`, `author`, `scenarios`, `contents`, `ops`; Marke `case` an exportierten Fällen | 2.6 |
+| **2.8 Modell-Probe und offene Punkte** (in Arbeit; Release `workflow/v0.11.0`; [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
@@ -1111,8 +1243,9 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
    Standard-Simulation (`NoSimulation`); das Szenario beantwortet sie, aufgezeichnete
    Antworten kommen in 2.2b über den Export eines wiederholten Falls als
    Szenario.
-4. ~~Kosten der Modell-Probe~~ — entschieden, siehe unten. Offen bleibt nur
-   die Höhe eines Monatsbudgets pro Tenant für Simulationen; es kommt mit 2.2.
+4. ~~Kosten der Modell-Probe~~ — entschieden am 14.12.2026: eigenes
+   Monatsbudget je Mandant, ohne Standardbetrag (NULL lehnt ab), im gemeinsamen
+   Konto mit dem Schattenlauf. Die Höhe setzt der Betreiber (Phase 2.8).
 5. ~~Schattenlauf in der Produktion~~ — entschieden am 14.12.2026: ja
    (Product Owner). Die Wiederholung aufgezeichneter Läufe (2.2b) bleibt
    daneben bestehen.
