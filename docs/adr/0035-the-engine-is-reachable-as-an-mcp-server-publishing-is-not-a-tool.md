@@ -181,3 +181,17 @@ resume and kill. A layer that calls the engine in process gets none of them.
   MCP)"; tool arguments are decoded from the bytes as sent, so large numbers
   and `null` arrive exactly (the SDK's typed registration rounds them); a
   panic in a tool is an internal error, not the end of the session.
+- 2026-12-14 — Revised before the build (Phase 2.8 PR0): HTTP is decided, no
+  longer deferred. `serve --mcp` mounts `/v1/mcp` on the API's listener, off by
+  default. The bearer token is resolved by the same code as the API, and the
+  admin token is refused with the same reason as over stdio. The SDK binds the
+  session to the token, so a second principal presenting the first one's
+  session id gets 403, and the token is still resolved on every tool call, so
+  revocation is immediate. A verifier error is never returned raw (the SDK
+  would put it in a 500 body, and a database error could carry SQL). Tiers are
+  chosen per session on the initialize request, with the same exclusivity
+  rules, and cannot change later. Origin is checked against an allow-list and
+  the loopback Host check stays on, as the MCP specification asks of a server
+  that listens on a local address. This closes the caveat that the database URL
+  outranks the token for remote clients: they hold only a token. stdio stays as
+  it is. Status stays Working until the HTTP build ships.

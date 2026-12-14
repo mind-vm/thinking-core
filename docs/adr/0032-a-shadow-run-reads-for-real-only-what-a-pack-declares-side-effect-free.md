@@ -180,3 +180,11 @@ read would be keyed to nothing the tenant owns.
   instance the real calls came out empty and the diff compared the shadow run
   against nothing. The rows are evidence, not superseded ones; the filter is
   removed. Reports already stored are unchanged.
+
+- 2026-12-14 — Phase 2.8 ([ADR-0036](0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)),
+  decided before the build. Shadow spend and model-probe spend share one
+  ledger, `simulation_usage`, told apart by a `kind` in its key. Each has its
+  own monthly budget, so a loop of probes cannot use up the shadow budget kept
+  for checks before go-live. `ai` and `aiJSON` are freed in a shadow run only
+  when the engine built the `ai` pack itself, not by function name, because a
+  host that replaced it by name would otherwise reach an unmetered backend.

@@ -152,6 +152,7 @@ it bears on.
 | [0033](0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md) | A replay answers a new version from an ended instance's record and reports where it leaves it | Working | Medium |
 | [0034](0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md) | An assistant proposes, the engine checks, a person publishes | Working | Medium |
 | [0035](0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md) | The engine is reachable as an MCP server; publishing is not a tool | Working | Medium |
+| [0036](0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md) | A model probe runs a scenario N times on the real model, against its own budget | Exploring | Low |
 
 ## Lineage
 
