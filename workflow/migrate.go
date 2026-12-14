@@ -455,6 +455,9 @@ type dryCall struct {
 	// answers: the record at this index is the account of this very call.
 	answers   bool
 	sensitive bool
+	// marked is a Sensitive Write or Irreversible call, the only sensitive
+	// kind that leaves a row.
+	marked bool
 }
 
 type dryEvent struct {
@@ -492,7 +495,7 @@ func (d *dryRun) wrapPolicy(inner sandbox.Policy) sandbox.Policy {
 	return sandbox.PolicyFunc(func(ctx context.Context, c sandbox.Call) sandbox.Decision {
 		rec, found := d.recorded[c.Index]
 		d.mu.Lock()
-		d.seen[c.Index] = dryCall{name: c.Name, answers: found && rec.Answers(c), sensitive: c.Sensitive}
+		d.seen[c.Index] = dryCall{name: c.Name, answers: found && rec.Answers(c), sensitive: c.Sensitive, marked: c.Sensitive && (c.Class == sandbox.Write || c.Class == sandbox.Irreversible)}
 		d.mu.Unlock()
 		return inner.Decide(ctx, c)
 	})
@@ -560,49 +563,76 @@ func (d *dryRun) position(line, col int) (int, int) {
 // check says whether the script was given at index i what the instance was
 // given there, and if not, how it differs.
 func (d *dryRun) check(i int, ev dryEvent) (div *Divergence, reason string) {
-	s := d.seen[i]
-	rec, found := d.recorded[i]
-	at := func(was, now string) *Divergence {
-		dv := &Divergence{Index: i, Was: was, Now: now}
-		dv.Line, dv.Col = d.position(ev.line, ev.col)
-		return dv
+	div, reason, _ = judgeCall(i, d.seen[i], ev, d.recorded, d.old, true)
+	if div != nil {
+		div.Line, div.Col = d.position(ev.line, ev.col)
 	}
-	if s.sensitive {
+	return div, reason
+}
+
+// Notes judgeCall adds to a call that matched, for a replay to report.
+const (
+	// noteLimited: a marked Sensitive Write matched by name only, because its
+	// arguments are never stored.
+	noteLimited = "limited"
+	// noteUnrecorded: a Sensitive call that leaves no row, so the record can
+	// neither confirm nor deny it.
+	noteUnrecorded = "unrecorded"
+)
+
+// judgeCall is the one verdict on a call, shared by the migration's proof and
+// by replay so that "the same call as the record's" cannot mean two things.
+// strictSensitive is what separates them: a migration cannot prove a
+// sensitive call and says so, while a replay of an ended instance has nothing
+// to protect by refusing, and reports what it could not check instead. The
+// divergence has no Line or Col; they are positions in the caller's code.
+func judgeCall(i int, s dryCall, ev dryEvent, recorded map[int]sandbox.CallRecord, olds map[int]oldCall, strictSensitive bool) (div *Divergence, reason, note string) {
+	rec, found := recorded[i]
+	at := func(was, now string) *Divergence { return &Divergence{Index: i, Was: was, Now: now} }
+	if s.sensitive && strictSensitive {
 		// A sensitive call's arguments are not stored (only that it ran), so
 		// a changed amount is as recorded as the same one.
-		return at(ev.name+" (marked)", ev.name), fmt.Sprintf("cannot be proven: %s is marked and stores no arguments, so the record cannot tell the call the instance made from the one the new code makes", ev.name)
+		return at(ev.name+" (marked)", ev.name), fmt.Sprintf("cannot be proven: %s is marked and stores no arguments, so the record cannot tell the call the instance made from the one the new code makes", ev.name), ""
 	}
 	if found {
 		switch {
 		case rec.Name != ev.name:
-			return at(rec.Name, ev.name), fmt.Sprintf("call #%d was %s and the new code makes %s there, so the calls the instance already made no longer match", i, rec.Name, ev.name)
+			return at(rec.Name, ev.name), fmt.Sprintf("call #%d was %s and the new code makes %s there, so the calls the instance already made no longer match", i, rec.Name, ev.name), ""
 		case s.name == "" || (s.answers && !ev.cached):
 			// Refused before the policy (Validate) or after it (the policy,
 			// approval, a cap): the script is given an error where the
 			// instance was given an answer.
 			return at(rec.Name+" (answered)", fmt.Sprintf("%s (%s: %s)", ev.name, ev.verdict, ev.err)),
-				fmt.Sprintf("the new definition would not let call #%d through (%s: %s); the script would get an error where the instance got an answer", i, ev.verdict, ev.err)
+				fmt.Sprintf("the new definition would not let call #%d through (%s: %s); the script would get an error where the instance got an answer", i, ev.verdict, ev.err), ""
 		case !s.answers:
-			return at(rec.Name+" with other arguments", ev.name), fmt.Sprintf("call #%d is %s with other arguments than the instance made it with", i, ev.name)
+			return at(rec.Name+" with other arguments", ev.name), fmt.Sprintf("call #%d is %s with other arguments than the instance made it with", i, ev.name), ""
 		case ev.err != rec.Err:
 			return at(rec.Name+" (answered)", fmt.Sprintf("%s (%s)", ev.name, ev.err)),
-				fmt.Sprintf("the recorded answer of call #%d does not reach the script under the new definition (%s)", i, ev.err)
+				fmt.Sprintf("the recorded answer of call #%d does not reach the script under the new definition (%s)", i, ev.err), ""
 		}
-		return nil, ""
+		if s.marked {
+			return nil, "", noteLimited
+		}
+		return nil, "", ""
 	}
 	// No record: fine only for a call that was refused then and is refused the
 	// same way now (a declined approval, a call its Validate rejected), because
 	// refusing again is what the instance saw.
-	old, has := d.old[i]
+	old, has := olds[i]
 	if has && old.name == ev.name && isRefusal(old.verdict) && ev.verdict == old.verdict && !ev.cached {
-		return nil, ""
+		return nil, "", ""
+	}
+	if s.sensitive && !s.marked && !isRefusal(ev.verdict) {
+		// A Sensitive read or external call is never stored, so a missing row
+		// is what a faithful run looks like; the scenario or the pack answers it.
+		return nil, "", noteUnrecorded
 	}
 	was := "(no call recorded)"
 	if has {
 		was = fmt.Sprintf("%s (%s)", old.name, old.verdict)
 	}
 	return at(was, fmt.Sprintf("%s (%s)", ev.name, ev.verdict)),
-		fmt.Sprintf("call #%d has no record to answer it and is not a refusal the instance saw", i)
+		fmt.Sprintf("call #%d has no record to answer it and is not a refusal the instance saw", i), ""
 }
 
 // judge turns what the dry run did into the plan's verdict.
