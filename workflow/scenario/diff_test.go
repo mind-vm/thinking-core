@@ -9,7 +9,7 @@ import (
 func calls(names ...string) []CallEntry {
 	var out []CallEntry
 	for i, n := range names {
-		out = append(out, CallEntry{Index: i, Name: n})
+		out = append(out, CallEntry{Index: i, Name: n, Source: "pack", Verdict: VerdictAllow})
 	}
 	return out
 }
@@ -138,5 +138,37 @@ func TestDiff_ApprovalsAndAgentCounts(t *testing.T) {
 	want := []CountDifference{{"a", 2, 1}, {"b", 0, 1}}
 	if !reflect.DeepEqual(d.Agents, want) {
 		t.Errorf("agents = %+v", d.Agents)
+	}
+}
+
+func TestDiff_TruncatedRealEffectsAndApprovalsComparePrefixOnly(t *testing.T) {
+	real := RealSide{
+		Effects: []RealEffect{{Name: "m", Args: mail("a")}}, EffectsTruncated: true,
+		Approvals: []RealApproval{{Func: "p", Status: "approved"}}, ApprovalsTruncated: true,
+	}
+	res := Result{
+		Effects:   []EffectEntry{{Name: "m", Outbox: true, Args: []json.RawMessage{json.RawMessage(`"a"`)}}, {Name: "m", Outbox: true, Args: []json.RawMessage{json.RawMessage(`"later"`)}}},
+		Approvals: []ApprovalEntry{{Call: "p"}, {Call: "q"}},
+	}
+	d := Diff(real, res)
+	if len(d.Effects.OnlyShadow) != 0 || len(d.Effects.OnlyReal) != 0 {
+		t.Errorf("effects past the clip were compared: %+v", d.Effects)
+	}
+	if len(d.Approvals.Shadow) != 1 {
+		t.Errorf("approvals = %+v", d.Approvals)
+	}
+}
+
+func TestDiff_OnlyRecordedCallsCount(t *testing.T) {
+	res := Result{Calls: []CallEntry{
+		{Name: "ok", Source: "pack", Verdict: VerdictAllow},
+		{Name: "denied", Source: "pack", Verdict: "deny"},
+		{Name: "gap", Source: "missing", Verdict: "gap"},
+		{Name: "secret", Source: "pack", Verdict: VerdictAllow, Class: "read", Sensitive: true},
+		{Name: "secretWrite", Source: "pack", Verdict: VerdictAllow, Class: "write", Sensitive: true},
+	}}
+	d := Diff(RealSide{Calls: []string{"ok", "secretWrite"}}, res)
+	if !d.CallsSame {
+		t.Errorf("calls differ: %+v", d.FirstCallDifference)
 	}
 }

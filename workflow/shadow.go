@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -406,6 +407,23 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		real.Incomplete = true
 	}
 
+	// An agent that was messaged again after its first answer has later turns
+	// whose steps, calls and effects a one-turn replay never makes, so the real
+	// side stops at the first answer and says so.
+	limit := int64(math.MaxInt64)
+	if kind != KindWorkflow {
+		var first *int64
+		var messages int
+		if err := tx.QueryRow(ctx,
+			`SELECT (SELECT min(seq) FROM steps WHERE session_id = $1 AND step_type = 'response'),
+			        (SELECT count(*) FROM agent_inbox WHERE agent_id = $1)`, id).Scan(&first, &messages); err != nil {
+			return nil, err
+		}
+		if first != nil && messages > 1 {
+			limit, real.LaterTurnsIgnored = *first, true
+		}
+	}
+
 	var raw []byte
 	switch {
 	case kind == KindWorkflow && output != nil:
@@ -415,10 +433,10 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		}
 	case kind != KindWorkflow:
 		var answer *string
-		// The agent's answer is its last response step, as the loop reports it.
-		if err := tx.QueryRow(ctx,
-			`SELECT content FROM steps WHERE session_id = $1 AND step_type = 'response' ORDER BY seq DESC LIMIT 1`, id).
-			Scan(&answer); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// The agent's answer is a response step, as the loop reports it: the
+		// last one, or the first when later turns are ignored.
+		q := `SELECT content FROM steps WHERE session_id = $1 AND step_type = 'response' AND seq <= $2 ORDER BY seq DESC LIMIT 1`
+		if err := tx.QueryRow(ctx, q, id, limit).Scan(&answer); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		if answer != nil {
@@ -436,11 +454,14 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		}
 	}
 
-	// A call recorded as forgotten belongs to a script run that was replaced;
-	// the diff wants the calls of the run that counted.
+	// pack_calls is the call cache: a call is in it once it reached an answer
+	// source, so a denied or still-waiting call is not, and a Sensitive call
+	// that is not a Write or Irreversible one is never stored. The shadow side
+	// of the diff applies the same rule (scenario.Diff). A call recorded as
+	// forgotten belongs to a script run that was replaced.
 	rows, err := tx.Query(ctx,
-		`SELECT name FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NULL ORDER BY script_seq, call_index LIMIT $2`,
-		id, scenario.MaxRealCalls+1)
+		`SELECT name FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NULL AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealCalls+1)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +472,8 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		real.Calls, real.CallsTruncated = real.Calls[:scenario.MaxRealCalls], true
 	}
 
-	rows, err = tx.Query(ctx, `SELECT name, args::text FROM outbox WHERE agent_id = $1 ORDER BY script_seq, call_index LIMIT $2`, id, scenario.MaxRealEffects)
+	rows, err = tx.Query(ctx, `SELECT name, args::text FROM outbox WHERE agent_id = $1 AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealEffects+1)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +483,7 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 			rows.Close()
 			return nil, err
 		}
-		a, err := redact([]byte(args))
+		a, err := clipRedactArgs(args, redact)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -472,8 +494,12 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(real.Effects) > scenario.MaxRealEffects {
+		real.Effects, real.EffectsTruncated = real.Effects[:scenario.MaxRealEffects], true
+	}
 
-	rows, err = tx.Query(ctx, `SELECT func, status FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index LIMIT $2`, id, scenario.MaxRealApprovals)
+	rows, err = tx.Query(ctx, `SELECT func, status FROM approvals WHERE agent_id = $1 AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealApprovals+1)
 	if err != nil {
 		return nil, err
 	}
@@ -482,6 +508,9 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		return a, r.Scan(&a.Func, &a.Status)
 	}); err != nil {
 		return nil, err
+	}
+	if len(real.Approvals) > scenario.MaxRealApprovals {
+		real.Approvals, real.ApprovalsTruncated = real.Approvals[:scenario.MaxRealApprovals], true
 	}
 
 	rows, err = tx.Query(ctx, `SELECT definition_id, count(*) FROM agents WHERE parent_id = $1 GROUP BY definition_id`, id)
@@ -498,6 +527,23 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 		real.Agents[def] = n
 	}
 	return real, rows.Err()
+}
+
+// clipRedactArgs makes an outbox args array what the shadow report's effect
+// args are: each argument clipped as the report clips it, then redacted (the
+// report is clipped before it is redacted too). Without the clip, a large body
+// the report keeps only the start of would never equal its real counterpart,
+// and the stored side would be as large as the body.
+func clipRedactArgs(args string, redact func([]byte) (json.RawMessage, error)) (json.RawMessage, error) {
+	var parts []json.RawMessage
+	if err := json.Unmarshal([]byte(args), &parts); err != nil {
+		return redact([]byte(args))
+	}
+	b, err := json.Marshal(clipArgs(parts))
+	if err != nil {
+		return nil, err
+	}
+	return redact(b)
 }
 
 // shadowRunScenario is the stored scenario for one source: its input, origin,

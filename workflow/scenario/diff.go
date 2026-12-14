@@ -32,10 +32,20 @@ type RealSide struct {
 	// string. Absent when there is none or it was too large to keep.
 	Output          json.RawMessage `json:"output,omitempty"`
 	OutputTruncated bool            `json:"output_truncated,omitempty"`
-	Calls           []string        `json:"calls"`
-	CallsTruncated  bool            `json:"calls_truncated,omitempty"`
-	Effects         []RealEffect    `json:"effects"`
-	Approvals       []RealApproval  `json:"approvals"`
+	// Calls are the calls that reached an answer source, which is what the
+	// call cache records: denied, invalid and waiting calls are not in it, and
+	// a Sensitive call that is not a Write or Irreversible one is never stored.
+	Calls            []string       `json:"calls"`
+	CallsTruncated   bool           `json:"calls_truncated,omitempty"`
+	Effects          []RealEffect   `json:"effects"`
+	EffectsTruncated bool           `json:"effects_truncated,omitempty"`
+	Approvals        []RealApproval `json:"approvals"`
+	// ApprovalsTruncated, like the others, makes Diff compare only as many
+	// shadow entries as the clipped real list holds.
+	ApprovalsTruncated bool `json:"approvals_truncated,omitempty"`
+	// LaterTurnsIgnored: an agent instance that was messaged again after its
+	// first answer. The replay is one turn, so only the first is snapshotted.
+	LaterTurnsIgnored bool `json:"later_turns_ignored,omitempty"`
 	// Agents counts the children it started by definition id.
 	Agents map[string]int `json:"agents"`
 }
@@ -124,9 +134,14 @@ func Diff(real RealSide, res Result) ShadowDiff {
 		d.OutputSame = &same
 	}
 
+	// The same rule as the real side's: a call counts when it reached an answer
+	// source. A denied, invalid, waiting or unanswered (gap) call never reached
+	// the call cache on the real side, and a Sensitive call that is not a Write
+	// or Irreversible one is never recorded there, so counting either here
+	// would report a difference the engine itself does not see.
 	var shadowCalls []string
 	for _, c := range res.Calls {
-		if c.Agent == "" {
+		if c.Agent == "" && callRecorded(c) {
 			shadowCalls = append(shadowCalls, c.Name)
 		}
 	}
@@ -166,6 +181,9 @@ func Diff(real RealSide, res Result) ShadowDiff {
 		}
 		shadowEffects = append(shadowEffects, RealEffect{Name: e.Name, Args: args})
 	}
+	if real.EffectsTruncated && len(shadowEffects) > len(real.Effects) {
+		shadowEffects = shadowEffects[:len(real.Effects)]
+	}
 	d.Effects.OnlyReal, d.Effects.OnlyShadow = effectDiff(real.Effects, shadowEffects)
 
 	d.Approvals.Real = append(d.Approvals.Real, real.Approvals...)
@@ -174,6 +192,9 @@ func Diff(real RealSide, res Result) ShadowDiff {
 			d.Approvals.Shadow = append(d.Approvals.Shadow, RealApproval{Func: a.Call, Status: a.Answer})
 		}
 	}
+	if real.ApprovalsTruncated && len(d.Approvals.Shadow) > len(d.Approvals.Real) {
+		d.Approvals.Shadow = d.Approvals.Shadow[:len(d.Approvals.Real)]
+	}
 
 	shadowAgents := map[string]int{}
 	for _, a := range res.Agents {
@@ -181,6 +202,20 @@ func Diff(real RealSide, res Result) ShadowDiff {
 	}
 	d.Agents = countDiff(real.Agents, shadowAgents)
 	return d
+}
+
+func callRecorded(c CallEntry) bool {
+	switch c.Source {
+	case "real", "pack", "scenario":
+	default:
+		return false
+	}
+	switch c.Verdict {
+	case VerdictAllow, "approved", "granted":
+	default:
+		return false
+	}
+	return !c.Sensitive || c.Class == "write" || c.Class == "irreversible"
 }
 
 func shadowOutput(res Result) json.RawMessage {

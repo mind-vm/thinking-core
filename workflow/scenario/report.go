@@ -165,6 +165,9 @@ type CallEntry struct {
 	Sites [][2]int `json:"sites,omitempty"`
 	// Agent is the child that made the call; empty for the run's own.
 	Agent string `json:"agent,omitempty"`
+	// Sensitive marks a call whose arguments and result the report withholds;
+	// a shadow diff needs it to mirror what the call cache records.
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // BranchEntry is one outcome a when() reached: where, under what label, and

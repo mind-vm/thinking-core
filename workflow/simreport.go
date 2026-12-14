@@ -63,6 +63,8 @@ type simRecorder struct {
 	events map[callID]callEvent
 	order  []callID
 	seen   map[callID]*callSeen
+	// sensitive marks the calls whose arguments are never kept.
+	sensitive map[callID]bool
 	// taint is every non-sensitive result of an executed call, in execution
 	// order, which is what pack_calls holds for the engine.
 	taint []pgstore.CallResult
@@ -89,11 +91,12 @@ var (
 
 func newSimRecorder(steps *agentloopmem.StepStore) *simRecorder {
 	return &simRecorder{
-		steps:  steps,
-		events: map[callID]callEvent{},
-		seen:   map[callID]*callSeen{},
-		specs:  map[string]sandbox.FuncSpec{},
-		known:  map[string]bool{},
+		steps:     steps,
+		events:    map[callID]callEvent{},
+		seen:      map[callID]*callSeen{},
+		sensitive: map[callID]bool{},
+		specs:     map[string]sandbox.FuncSpec{},
+		known:     map[string]bool{},
 	}
 }
 
@@ -158,6 +161,10 @@ func (r *simRecorder) wrapPolicy(inner sandbox.Policy) sandbox.Policy {
 		if !c.Sensitive {
 			r.mu.Lock()
 			r.slot(callID{c.Session.Seq, c.Index}).args = rawArgs(c.Args)
+			r.mu.Unlock()
+		} else {
+			r.mu.Lock()
+			r.sensitive[callID{c.Session.Seq, c.Index}] = true
 			r.mu.Unlock()
 		}
 		return inner.Decide(ctx, c)
@@ -287,6 +294,7 @@ func (r *simRecorder) report(isEffect func(string) bool) (calls []scenario.CallE
 		if len(sites) > 0 {
 			e.Line, e.Col, e.Sites = sites[0][0], sites[0][1], sites
 		}
+		e.Sensitive = r.sensitive[id]
 		if s := r.seen[id]; s != nil {
 			e.Args = clipArgs(s.args)
 			if s.hasResult && ev.errText == "" {
