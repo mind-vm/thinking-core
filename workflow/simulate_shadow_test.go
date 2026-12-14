@@ -363,7 +363,7 @@ func TestShadow_ValidateMatrix(t *testing.T) {
 		{"agent defaults to the real model", base + "shadow: {}\n", ""},
 		{"explicit real model", base + "model: real\nshadow: {}\n", ""},
 		{"hosts", base + "shadow: { hosts: [api.example.com] }\n", ""},
-		{"real without shadow is refused", base + "model: real\n", "model probes arrive"},
+		{"real without shadow is refused", base + "model: real\n", "a model probe needs probe"},
 		{"scripted model for an agent", base + "model: scripted\nshadow: {}\n", "real model"},
 		{"llm list", base + "llm: [ { text: hi } ]\nshadow: {}\n", "asks the real model"},
 		{"start", base + "start: 2026-03-02T00:00:00Z\nshadow: {}\n", "start"},

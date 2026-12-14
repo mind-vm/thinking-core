@@ -37,6 +37,10 @@ const (
 	ModelReal     = "real"
 )
 
+// MaxProbeRuns caps probe.runs so one file cannot be an open-ended bill: a
+// probe spends real money on every run.
+const MaxProbeRuns = 50
+
 // Run statuses an expectation may name. The report adds StatusError for a run
 // the driver itself could not carry out; a scenario cannot ask for it.
 const (
@@ -109,14 +113,39 @@ type Scenario struct {
 	// answers are recorded production data. The engine's StartSimulation
 	// refuses such a scenario for a caller who may not read production, so a
 	// simulator-only token cannot turn a case file into a report it reads.
-	Case   *CaseOrigin `json:"case,omitempty"`
-	Expect *Expect     `json:"expect,omitempty"`
+	Case *CaseOrigin `json:"case,omitempty"`
+	// Probe makes the scenario a model probe: it runs Runs times on the real
+	// model and the file says how many must pass. The threshold lives here and
+	// not in a flag so CI decides by what was reviewed.
+	Probe  *Probe  `json:"probe,omitempty"`
+	Expect *Expect `json:"expect,omitempty"`
 	// Criteria are the acceptance criteria (K1, K2, ...) of an authoring case
 	// this scenario is evidence for. The runner ignores them: only the
 	// proposal check reads them, to see that every criterion has a passing
 	// scenario.
 	Criteria []string `json:"criteria,omitempty"`
 }
+
+// Probe is the threshold of a model probe. Pass is a pointer so that an
+// absent value (all runs must pass) differs from a deliberate zero.
+type Probe struct {
+	Runs int  `json:"runs"`
+	Pass *int `json:"pass,omitempty"`
+	// MaxCostMicros caps the whole probe, over every run and child; zero is
+	// no cap of its own (the caller's cap and each definition's still hold).
+	MaxCostMicros int64 `json:"max_cost_micros,omitempty"`
+}
+
+// Required is how many runs must pass for the probe to be met.
+func (p *Probe) Required() int {
+	if p.Pass == nil {
+		return p.Runs
+	}
+	return *p.Pass
+}
+
+// IsProbe reports whether the scenario asks the real model N times.
+func (s *Scenario) IsProbe() bool { return s.Probe != nil }
 
 // CaseOrigin marks a scenario written from a replay's record. It is an
 // accident guard, not a boundary: a person can delete the block.

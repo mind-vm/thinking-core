@@ -258,7 +258,7 @@ func (e *Engine) SetShadowBudget(ctx context.Context, tenantID string, micros *i
 func requirePriced(d Definition) error {
 	p, err := parsePricing(d.Pricing)
 	if err != nil || (p.InputMicrosPerMTok <= 0 && p.OutputMicrosPerMTok <= 0) {
-		return invalidf("definition %s has no pricing: a shadow run spends real money; give the definition pricing (input_micros_per_mtok, output_micros_per_mtok)", d.ID)
+		return invalidf("definition %s has no pricing: a run on the real model spends money; give the definition pricing (input_micros_per_mtok, output_micros_per_mtok)", d.ID)
 	}
 	return nil
 }

@@ -78,7 +78,7 @@ commands:
                                    print a workflow's diagram, derived from its code
                                    (offline with --file, or the stored version)
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
-          [--coverage FILE]
+          [--coverage FILE] [--probe --max-cost-micros N [--parallel N]]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
   propose-check --file DEF.json --scenarios DIR --criteria FILE [--definitions DIR] [--policy FILE]

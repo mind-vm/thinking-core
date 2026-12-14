@@ -313,6 +313,12 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// this one must not become one by carrying a block.
 		return SimulationRecord{}, invalidf("scenario: shadow: a shadow run reads production systems; start it with POST /v1/shadow-runs")
 	}
+	if req.Scenario.Probe != nil {
+		// A probe spends money, and the server's ledger, budget and role check
+		// for it do not exist yet: queued here it would fail in the worker
+		// after taking a slot, or worse, be the first path that spends.
+		return SimulationRecord{}, invalidf("scenario: probe: a model probe spends money; run it with `workflow simulate --probe`")
+	}
 	if req.Scenario.Case != nil {
 		// Refused for everyone, admin and replay included: the stored report
 		// is read through Simulation(), which takes no actor, so any

@@ -103,6 +103,32 @@ func TestShadow_AIFunctionOfAnotherCapabilityIsNotFreed(t *testing.T) {
 	}
 }
 
+// (e) The case the flag's argument rests on: the engine's ai pack and a host
+// capability exposing ai (or aiJSON) enabled together are two bindings of one
+// name. The sandbox refuses to build, so no run gets a name that is both the
+// engine's and a host's, and nothing reaches either backend.
+func TestShadow_EngineAIAndAHostAINamedTheSameFailTheBuild(t *testing.T) {
+	for _, name := range []string{"ai", "aiJSON"} {
+		t.Run(name, func(t *testing.T) {
+			r := newSimRig(t)
+			r.caps.add("mytools", sandbox.FuncSpec{Name: name, Class: sandbox.Compute, NoSimulation: "host backend, unmetered",
+				Handler: func(sandbox.Call) (any, error) { return "from-host-backend", nil }})
+			client, reqs := modelServer(t, fakellm.Script(aiScript))
+			sc := shadowScenario(t, "name: s\nagent: sh\ninput: go\nshadow: {}\n")
+			res := r.shadow(sc, shadowDef("ai", "mytools"), "", &shadowRun{Client: client})
+			if res.Status == scenario.StatusCompleted || !strings.Contains(res.Failure, errBoundTwice.Error()) {
+				t.Fatalf("status %s failure %q: want the build to fail with %q", res.Status, res.Failure, errBoundTwice)
+			}
+			if n := r.caps.real["mytools"].Load(); n != 0 {
+				t.Errorf("host backend called %d times", n)
+			}
+			if n := int(reqs.Load()); n != 0 {
+				t.Errorf("the real client saw %d requests from a run that could not be built", n)
+			}
+		})
+	}
+}
+
 // (d) The ordering pin: Simulation.Real is consulted while the sandbox binds
 // a pack's functions, after the capability's Build set the flag, and every
 // sandbox has its own flag. A child agent of a workflow gets its own sandbox,

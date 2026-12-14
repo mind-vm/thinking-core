@@ -38,6 +38,82 @@ type DefinitionRef struct {
 type Summary struct {
 	Runs   int `json:"runs"`
 	Passed int `json:"passed"`
+	// Probe is the verdict of a model probe; absent for every other report, so
+	// theirs are the ones they always were.
+	Probe *ProbeSummary `json:"probe,omitempty"`
+}
+
+// Probe verdicts. Incomplete says the threshold was not met and at least one
+// run ended in error, so the result is about the budget or the provider and
+// says nothing about the model: CI must tell the two apart.
+const (
+	ProbeMet        = "met"
+	ProbeMissed     = "missed"
+	ProbeIncomplete = "incomplete"
+)
+
+// ProbeSummary is what a model probe found.
+type ProbeSummary struct {
+	Runs     int          `json:"runs"`
+	Passed   int          `json:"passed"`
+	Required int          `json:"required"`
+	Verdict  string       `json:"verdict"`
+	Errors   int          `json:"errors"`
+	Checks   []ProbeCheck `json:"checks"`
+	// Model is the definition's model; the cost is what the meter priced.
+	Model        string `json:"model"`
+	CostMicros   int64  `json:"cost_micros"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}
+
+// ProbeCheck says how often one expectation failed over the probe's runs. A
+// 17 of 20 that always misses the same check is a different finding from one
+// that misses at random.
+type ProbeCheck struct {
+	Check  string `json:"check"`
+	Failed int    `json:"failed"`
+}
+
+// NewProbeReport is NewReport plus the probe's verdict. Required counts passes
+// only: an errored run is never a pass, or a provider outage would meet a
+// threshold.
+func NewProbeReport(scenario string, def DefinitionRef, runs []Result, p *Probe, model string) *Report {
+	r := NewReport(scenario, def, runs)
+	ps := &ProbeSummary{Runs: r.Summary.Runs, Passed: r.Summary.Passed, Required: p.Required(), Model: model, Checks: []ProbeCheck{}}
+	idx := map[string]int{}
+	for _, run := range r.Runs {
+		if run.Status == StatusError {
+			ps.Errors++
+		}
+		ps.CostMicros += run.Model.CostMicros
+		ps.InputTokens += run.Model.InputTokens
+		ps.OutputTokens += run.Model.OutputTokens
+		if run.Expect == nil {
+			continue
+		}
+		for _, c := range run.Expect.Checks {
+			i, ok := idx[c.Check]
+			if !ok {
+				i = len(ps.Checks)
+				idx[c.Check] = i
+				ps.Checks = append(ps.Checks, ProbeCheck{Check: c.Check})
+			}
+			if !c.Passed {
+				ps.Checks[i].Failed++
+			}
+		}
+	}
+	switch {
+	case ps.Passed >= ps.Required:
+		ps.Verdict = ProbeMet
+	case ps.Errors > 0:
+		ps.Verdict = ProbeIncomplete
+	default:
+		ps.Verdict = ProbeMissed
+	}
+	r.Summary.Probe = ps
+	return r
 }
 
 // Result is one run. Status is completed, waiting, failed, paused, or error

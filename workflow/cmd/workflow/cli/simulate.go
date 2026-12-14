@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
@@ -32,8 +33,15 @@ Runs scenarios against a definition with nothing real behind them: no
 database, no model, no network. The report is JSON on stdout (an array for a
 directory); one line per run goes to stderr.
 
-exit codes: 0 every run passed, 1 an expectation failed, 2 usage or a file
-that does not parse, 3 the simulator could not carry a run out.
+A scenario with model: real and a probe: block is a model probe: it asks the
+real model N times and the file says how many must pass. It runs only with
+--probe, which needs OPENAI_API_KEY (and OPENAI_BASE_URL) in the environment
+and --max-cost-micros; without it the probe is listed on stderr and not run.
+
+exit codes: 0 every run passed (a probe: its threshold was met), 1 an
+expectation failed (a probe: its threshold was missed), 2 usage or a file
+that does not parse, 3 the simulator could not carry a run out (a probe: a run
+ended in error, such as the cost cap, and the threshold was not met).
 
 flags:
 `
@@ -48,6 +56,9 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	polFile := fs.String("policy", "", "tenant policy JSON (tenants.policy); default {}")
 	runs := fs.Int("runs", 1, "times each scenario runs")
 	out := fs.String("out", "", "write the JSON report here instead of stdout")
+	probe := fs.Bool("probe", false, "run the model probes (scenarios with probe:) on the real model; spends money")
+	maxCost := fs.Int64("max-cost-micros", 0, "with --probe: the most the whole command may spend, in millionths of the pricing's currency (required)")
+	parallel := fs.Int("parallel", 4, "with --probe: runs of one probe that ask the model at once (1 to 8)")
 	coverage := fs.String("coverage", "", "write what the runs covered of the workflow's diagram here, as Flowit status JSON (every scenario must run one workflow)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -67,6 +78,14 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	}
 	if *runs < 1 {
 		return usageErr("--runs must be at least 1")
+	}
+	runsGiven := false
+	fs.Visit(func(f *flag.Flag) { runsGiven = runsGiven || f.Name == "runs" })
+	if *probe && *maxCost <= 0 {
+		return usageErr("--probe spends money: give --max-cost-micros, the most the command may spend")
+	}
+	if *parallel < 1 || *parallel > 8 {
+		return usageErr("--parallel must be between 1 and 8")
 	}
 
 	files, isDir, err := scenarioFiles(*scen)
@@ -109,6 +128,8 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		agents map[string]workflow.Definition
 	}
 	jobs := make([]job, 0, len(files))
+	var skipped []string
+	probes := 0
 	var covDef *workflow.Definition
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
@@ -128,6 +149,16 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		if sc.Shadow != nil {
 			// Caught here so it is a usage error, not a run that fails later.
 			return usageErr("%s: %v", f, workflow.ErrShadowScenario)
+		}
+		if sc.IsProbe() {
+			if !*probe {
+				// Listed, not run, and not counted by the exit code: an offline
+				// run stays scripted and free, and a CI job that forgot --probe
+				// sees the count below.
+				skipped = append(skipped, f)
+				continue
+			}
+			probes++
 		}
 		def, err := resolveDefinition(sc, fileDef, dirDefs)
 		if err != nil {
@@ -150,19 +181,72 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		}
 	}
 
+	if len(skipped) > 0 {
+		fmt.Fprintf(stderr, "workflow simulate: %d model probe(s) not run: model probe (pass --probe): %s\n", len(skipped), strings.Join(skipped, ", "))
+	}
+	var probeClient llm.Client
+	if probes > 0 {
+		var err error
+		if probeClient, err = llm.NewOpenAI(llm.ConfigFromEnv()); err != nil {
+			return usageErr("--probe: %v", err)
+		}
+	}
+
 	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	mkInput := func(j job, runsSet bool) workflow.SimulationInput {
+		in := workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Agents: j.agents, Policy: policy}
+		if runsSet || !j.sc.IsProbe() {
+			// A probe's runs are the file's; a --runs that differs is refused by
+			// Simulate, and one that is absent is the file's own.
+			in.Runs = *runs
+		}
+		return in
+	}
+	// Every refusal that needs no model comes before the first probe spends:
+	// a mistake in the last file must not cost the first ones' money.
+	for _, j := range jobs {
+		if !j.sc.IsProbe() {
+			continue
+		}
+		in := mkInput(j, runsGiven)
+		in.Probe = &workflow.Probe{Client: probeClient, MaxCostMicros: *maxCost, Parallel: *parallel}
+		if err := workflow.CheckProbe(opt, in); err != nil {
+			return usageErr("%s: %v", j.file, err)
+		}
+	}
 	reports := make([]*scenario.Report, 0, len(jobs))
 	code := 0
+	left := *maxCost
+	failed := false
 	for _, j := range jobs {
-		rep, err := workflow.Simulate(ctx, opt, workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Agents: j.agents, Policy: policy, Runs: *runs})
+		in := mkInput(j, runsGiven)
+		if j.sc.IsProbe() {
+			if left <= 0 {
+				fmt.Fprintf(stderr, "%s: not run: the --max-cost-micros of %d is spent\n", j.sc.Name, *maxCost)
+				code = exitSimInfra
+				continue
+			}
+			in.Probe = &workflow.Probe{Client: probeClient, MaxCostMicros: left, Parallel: *parallel}
+		}
+		rep, err := workflow.Simulate(ctx, opt, in)
 		if err != nil {
 			fmt.Fprintf(stderr, "workflow simulate: %s: %v\n", j.file, err)
-			if errors.Is(err, workflow.ErrUnknownPack) || errors.Is(err, workflow.ErrInvalidDefinition) {
-				return exitSimUsage
+			// What was gathered is still written below: a probe that already
+			// ran has been paid for.
+			if errors.Is(err, workflow.ErrUnknownPack) || errors.Is(err, workflow.ErrInvalidDefinition) || errors.Is(err, workflow.ErrProbeInput) {
+				code = exitSimUsage
+			} else {
+				code = exitSimInfra
 			}
-			return exitSimInfra
+			failed = true
+			break
 		}
 		reports = append(reports, rep)
+		if p := rep.Summary.Probe; p != nil {
+			left -= p.CostMicros
+			code = max(code, reportProbe(stderr, rep, p))
+			continue
+		}
 		for _, r := range rep.Runs {
 			fmt.Fprintln(stderr, runLine(rep.Scenario, r))
 			switch {
@@ -174,7 +258,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		}
 	}
 
-	if *coverage != "" {
+	if *coverage != "" && len(jobs) > 0 && !failed {
 		st, err := workflow.CoverageOf(opt, *covDef, jobs[0].agents, reports)
 		if err != nil {
 			fmt.Fprintf(stderr, "workflow simulate: --coverage: %v\n", err)
@@ -190,9 +274,12 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		}
 	}
 
-	var v any = reports[0]
-	if isDir {
-		v = reports
+	if failed && len(reports) == 0 {
+		return code
+	}
+	var v any = reports
+	if len(reports) == 1 && !isDir {
+		v = reports[0]
 	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -376,4 +463,30 @@ func runLine(name string, r scenario.Result) string {
 		}
 	}
 	return line
+}
+
+// reportProbe prints a probe's quote and the runs that did not pass, and
+// returns the exit code its verdict asks for. A run that missed is not a
+// failure of the command: the file said how many may.
+func reportProbe(stderr io.Writer, rep *scenario.Report, p *scenario.ProbeSummary) int {
+	for _, r := range rep.Runs {
+		if !r.Passed() {
+			fmt.Fprintln(stderr, runLine(rep.Scenario, r))
+		}
+	}
+	fmt.Fprintf(stderr, "%s: %d of %d passed (needs %d): %s, %.4f USD, model %s\n",
+		rep.Scenario, p.Passed, p.Runs, p.Required, p.Verdict, float64(p.CostMicros)/1e6, p.Model)
+	for _, c := range p.Checks {
+		if c.Failed > 0 {
+			fmt.Fprintf(stderr, "  %s failed in %d of %d runs\n", c.Check, c.Failed, p.Runs)
+		}
+	}
+	switch p.Verdict {
+	case scenario.ProbeMissed:
+		return exitSimFailed
+	case scenario.ProbeIncomplete:
+		fmt.Fprintf(stderr, "  %d run(s) ended in error, so this says nothing about the model\n", p.Errors)
+		return exitSimInfra
+	}
+	return 0
 }

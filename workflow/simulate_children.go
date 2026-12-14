@@ -46,8 +46,8 @@ type simRun struct {
 	called map[string]bool
 	// seqUsed counts, per agent name, the spawns that took a `sequence` entry.
 	seqUsed map[string]int
-	// shadowClient is the real model of a shadow run; nil otherwise.
-	shadowClient *countingClient
+	// realClient is the real model of a shadow run; nil otherwise.
+	realClient *countingClient
 	// sigs are the scenario's signals and what became of each.
 	sigs []*simSignal
 }
@@ -474,7 +474,7 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 // shadowOwnModel says a child runs on the shadow run's real model: it has its
 // definition, nobody stubbed it, and the scenario gave it no replies of its own.
 func shadowOwnModel(r *simRun, haveDef, answered bool, ans scenario.AgentAnswer) bool {
-	return r.shadowClient != nil && haveDef && !(answered && (ans.Error != nil || ans.Returns != nil || len(ans.LLM) > 0 || ans.Sequence != nil))
+	return r.realClient != nil && haveDef && !(answered && (ans.Error != nil || ans.Returns != nil || len(ans.LLM) > 0 || ans.Sequence != nil))
 }
 
 // stubText is the answer a stub stands for. A child's answer is text, so a
@@ -511,9 +511,9 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 	var model llm.Client
 	// ai() is freed only for a child whose model really is the real client:
 	// freed on a scripted child it would spend that child's scripted replies.
-	childOnRealClient := len(ans.LLM) == 0 && r.shadowClient != nil
+	childOnRealClient := len(ans.LLM) == 0 && r.realClient != nil
 	if childOnRealClient {
-		model = r.shadowClient.forChild(def)
+		model = r.realClient.forChild(def)
 	} else {
 		scripted := r.models[sp.Name]
 		if scripted == nil {

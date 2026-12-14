@@ -226,6 +226,23 @@ one decision and delivery code for `all`/`race`/timeouts; a parity test holds
 them together, and `TestRechnungsfreigabeE2E` holds the engine to the
 example's scenario files.
 
+**Modell-Probe.** A scripted scenario answers "does the code around the model
+behave?", not "does the model still do the right thing after a prompt or model
+change?". A scenario with `model: real` and `probe: {runs: 20, pass: 18}` runs
+20 times on the real model with a made-up world and says how many runs passed
+against the threshold the file holds, so CI decides by what was reviewed. The
+verdict is `met`, `missed`, or `incomplete` (a run ended in error, such as the
+cost cap, and the threshold was not met; that says nothing about the model).
+`workflow simulate --probe --max-cost-micros N` runs it offline, with
+`OPENAI_API_KEY` and `OPENAI_BASE_URL` in the environment; without `--probe` a
+probe file is listed and not run. The definition must carry `pricing`, because
+the cost is counted from it. `Simulate` runs a probe only when the caller
+passes `SimulationInput.Probe`; `Options.LLM` is never used for one. See
+[docs/cli/simulate.md](../docs/cli/simulate.md) and
+[ADR-0036](../docs/adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md).
+The server side (budget, roles, API) is a later step; `POST /v1/simulations`
+refuses a probe.
+
 **CLI.** `workflow check --file def.json` (offline), `definition put`,
 `definition unwatch`, `kill --version`, `simulate --definitions DIR --scenario
 FILE|DIR`. A host that registers functions builds its own command with
