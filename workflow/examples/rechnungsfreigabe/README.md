@@ -151,6 +151,7 @@ flowchart TD
 | `klassifizieren.json`, `anschreiben.json` | die Agent-Definitionen, mit Ausgabe-Schema |
 | `scenarios/` | acht Szenarien, siehe unten |
 | `host/` | die zwei Funktionen, die der Workflow aufrufen darf: `createInvoice` (schreibt) und `notify` (verschickt nach dem Festschreiben) |
+| `autor/` | der Assistent ändert den Workflow: zwei Agents, ein Ablauf, ein Durchgang mit Prüfung durch die Engine ([README](autor/README.md)) |
 | `cmd/rechnungsfreigabe/` | der `workflow`-Befehl mit diesen Funktionen, gestützt auf eine Textausgabe |
 
 Die Funktionen in `host/` sind Platzhalter. Eine Installation setzt ihre

@@ -40,6 +40,12 @@ type Options struct {
 	// committed (workflow.Effect). A definition names them in packs, like a
 	// capability.
 	Effects map[string]workflow.Effect
+
+	// Authoring opts the served engine into the assistant of ADR-0034: its
+	// packs `author` and `author.scenarios` become known names, and a proposal
+	// may name only the packs listed here. Nil in the stock binary, so that a
+	// database row cannot switch the assistant on.
+	Authoring *workflow.Authoring
 }
 
 // EnvDatabaseURL names the Postgres connection string every command reads.
@@ -448,7 +454,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 	}
 
-	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects,
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: opts.Authoring,
 		PhaseTimeout: *phaseTimeout, PhaseWindow: *phaseWindow, JobTimeout: *jobTimeout, RescueStuckJobsAfter: *rescueAfter}
 	if work {
 		client, err := llm.NewOpenAI(llm.ConfigFromEnv())

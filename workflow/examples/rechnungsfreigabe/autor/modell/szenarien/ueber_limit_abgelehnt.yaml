@@ -1,0 +1,16 @@
+# Lehnt die Buchhaltung ab, wird nichts gebucht und nichts verschickt.
+name: ueber_limit_abgelehnt
+workflow: rechnungsfreigabe
+input:
+  auftrag: "Müller GmbH bestellt ein Rechenzentrum für 12500 EUR, Rechnung an buchhaltung@mueller.example"
+agents:
+  klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 12500, email: "buchhaltung@mueller.example" } }
+answers:
+  approvals: { "approve:finance": deny }
+criteria: [K1, K4]
+expect:
+  status: completed
+  stages: [prüfung]
+  output: { status: abgelehnt }
+  never: [createInvoice, notify, deleteInvoice]
+  effects: []
