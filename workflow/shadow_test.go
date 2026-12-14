@@ -212,7 +212,7 @@ func TestShadowRun_RefusedSources(t *testing.T) {
 	other := s.instance("mailer", "task")
 
 	child := s.instance("thinker", "child task")
-	if _, err := s.pool.Exec(ctx, `UPDATE agents SET parent_id = $2, parent_seq = 1, parent_index = 0 WHERE id = $1`, child, plain); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE agents SET origin = 'child', parent_id = $2, parent_seq = 1, parent_index = 0 WHERE id = $1`, child, plain); err != nil {
 		t.Fatal(err)
 	}
 	wf := Definition{ID: "wflow", Kind: KindWorkflow, Code: "return 1;"}
@@ -281,7 +281,7 @@ func TestShadowRun_WindowTakesTheNewestUpToTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := s.instance("thinker", "child")
-	if _, err := s.pool.Exec(ctx, `UPDATE agents SET created_at = $2, parent_id = $3, parent_seq = 1, parent_index = 0 WHERE id = $1`,
+	if _, err := s.pool.Exec(ctx, `UPDATE agents SET origin = 'child', created_at = $2, parent_id = $3, parent_seq = 1, parent_index = 0 WHERE id = $1`,
 		child, base.Add(5*time.Hour), ids[0]); err != nil {
 		t.Fatal(err)
 	}

@@ -28,6 +28,9 @@ type agentJSON struct {
 	Failure           string              `json:"failure,omitempty"`
 	Kind              string              `json:"kind"`
 	ParentID          string              `json:"parent_id,omitempty"`
+	Origin            string              `json:"origin,omitempty"`
+	OriginRef         string              `json:"origin_ref,omitempty"`
+	StartedBy         string              `json:"started_by,omitempty"`
 	Stage             string              `json:"stage,omitempty"`
 	Output            *string             `json:"output,omitempty"`
 	Watched           bool                `json:"watched"`
@@ -40,7 +43,7 @@ type agentJSON struct {
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
 		WaitingReason: a.WaitingReason, CorrelationKey: a.CorrelationKey, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
-		Kind: a.Kind, ParentID: a.ParentID, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
+		Kind: a.Kind, ParentID: a.ParentID, Origin: a.Origin, OriginRef: a.OriginRef, StartedBy: a.StartedBy, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
 		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
@@ -109,7 +112,9 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, err := s.eng.Start(r.Context(), tenantOf(r), workflow.StartSpec{
-		Definition: req.Definition, Version: req.Version, Message: req.Message, Input: req.Input, InitialState: req.InitialState, Key: req.Key})
+		Definition: req.Definition, Version: req.Version, Message: req.Message, Input: req.Input, InitialState: req.InitialState, Key: req.Key,
+		// From the authenticated actor, never from the body: a client cannot name its own origin.
+		StartedBy: actorOf(r).Name})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -120,20 +125,24 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	var list []workflow.Agent
 	var err error
+	origin := r.URL.Query().Get("origin")
+	if !workflow.ValidOrigin(origin) {
+		writeError(w, http.StatusBadRequest, "origin is api, cron, webhook, child, mcp or unknown")
+		return
+	}
 	if parent := r.URL.Query().Get("parent"); parent != "" {
 		// The agents a workflow instance started: what its feed names by id.
 		list, err = s.eng.Children(r.Context(), tenantOf(r), parent)
 		if err == nil && r.URL.Query().Get("status") != "" {
-			kept := list[:0]
-			for _, a := range list {
-				if string(a.Status) == r.URL.Query().Get("status") {
-					kept = append(kept, a)
-				}
-			}
-			list = kept
+			list = keepAgents(list, func(a workflow.Agent) bool { return string(a.Status) == r.URL.Query().Get("status") })
+		}
+		if err == nil && origin != "" {
+			list = keepAgents(list, func(a workflow.Agent) bool {
+				return a.Origin == origin || (origin == workflow.OriginUnknown && a.Origin == "")
+			})
 		}
 	} else {
-		list, err = s.eng.Agents(r.Context(), tenantOf(r), workflow.Status(r.URL.Query().Get("status")))
+		list, err = s.eng.ListAgents(r.Context(), tenantOf(r), workflow.AgentFilter{Status: workflow.Status(r.URL.Query().Get("status")), Origin: origin})
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -144,6 +153,16 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		out[i] = agentOf(a)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+}
+
+func keepAgents(list []workflow.Agent, keep func(workflow.Agent) bool) []workflow.Agent {
+	kept := list[:0]
+	for _, a := range list {
+		if keep(a) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
 }
 
 func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {

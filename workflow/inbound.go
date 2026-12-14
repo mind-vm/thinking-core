@@ -361,7 +361,7 @@ func (e *Engine) inboundStart(ctx context.Context, tenantID, messageID string, e
 	if len(bytes.TrimSpace(input)) == 0 {
 		input = json.RawMessage("null")
 	}
-	ag, err := e.Start(ctx, tenantID, StartSpec{Definition: def.ID, Version: def.Version, Input: input, Foreign: true, Key: env.Key,
+	ag, err := e.Start(ctx, tenantID, StartSpec{Definition: def.ID, Version: def.Version, Input: input, Foreign: true, Key: env.Key, Origin: OriginWebhook, OriginRef: messageID,
 		fixedID: inboundFixedID(tenantID, messageID)})
 	if err != nil {
 		return inboundFailure(err)

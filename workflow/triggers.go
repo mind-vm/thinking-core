@@ -579,7 +579,7 @@ func (e *Engine) fireTrigger(ctx context.Context, tx pgx.Tx, t dueTrigger, now t
 	started := false
 	if tag.RowsAffected() == 1 && status == RunStarted {
 		var refusal string
-		started, refusal, err = e.startFromTrigger(ctx, tx, t, instance)
+		started, refusal, err = e.startFromTrigger(ctx, tx, t, instance, slot)
 		if err != nil {
 			return err
 		}
@@ -618,12 +618,13 @@ func runInstance(status, instance string, last *string) any {
 // definition that is gone) is recorded instead of rolling the slot back and
 // being retried every tick for ever. Anything else is the database's and is
 // returned.
-func (e *Engine) startFromTrigger(ctx context.Context, tx pgx.Tx, t dueTrigger, instance string) (started bool, refusal string, err error) {
+func (e *Engine) startFromTrigger(ctx context.Context, tx pgx.Tx, t dueTrigger, instance string, slot time.Time) (started bool, refusal string, err error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return false, "", err
 	}
-	spec := StartSpec{Definition: t.definitionID, Version: t.sourceVersion, Input: t.input, fixedID: instance}
+	spec := StartSpec{Definition: t.definitionID, Version: t.sourceVersion, Input: t.input, fixedID: instance,
+		Origin: OriginCron, OriginRef: t.id, originSlot: slot.UTC().Format(time.RFC3339)}
 	_, _, serr := e.startTx(ctx, sp, t.tenantID, spec, nil)
 	if serr == nil {
 		return true, "", sp.Commit(ctx)
