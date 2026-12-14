@@ -418,6 +418,17 @@ administrators too: the tenant token over the API cannot confirm a case it
 opened itself (same name, `tenant` or `tenant:<X-Actor>`), while `cli` is a name
 of its own, so the CLI can confirm what the API opened. For a person, use a principal with the `publisher` role.
 
+Authoring is opt-in. A host sets `Options.Authoring` (`cli.Options.Authoring` for
+the served command) with the packs a proposal may name; without it no proposal
+can be made. The roles are `author` (open cases, write criteria, submit
+scenarios, propose) and `publisher` (confirm criteria, publish, decline).
+`CreatePrincipal` refuses `author` together with `publisher`, `shadow` or
+`replay`: the one who writes code stays away from the decision and from
+production data. The in-process assistant acts as `agent:<id>` with `simulator`
+and `author`, never as an administrator. Names starting `authoring.` are
+reserved for the engine. The worked example is
+`examples/rechnungsfreigabe/autor`.
+
 **Proposal check.** `workflow propose-check --file def.json --scenarios DIR --criteria FILE
 [--definitions DIR]` judges a draft the way the engine will judge a proposal (Phase 2.6), offline: every
 scenario passes; every criterion (`criteria: [K1]` in a scenario, `[{"id","text"}]` in the file) has a

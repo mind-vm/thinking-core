@@ -1,7 +1,7 @@
 # ADR-0034: An assistant proposes, the engine checks, a person publishes
 
-- **Status:** Exploring
-- **Confidence:** Low — decided before the build; the mutation operators, the obligation rule and the second-agent split have not met a real tenant's workflows
+- **Status:** Working
+- **Confidence:** Medium — built and reviewed (each rule has a counter-test); the mutation operators, the obligation rule and the second-agent split have not met a real tenant's workflows
 - **Decided:** 2026-12-14
 - **Last reviewed:** 2026-12-14
 - **Consumers:** the workflow engine's authoring cases and proposals, the
@@ -111,7 +111,7 @@ could publish against `@2`.
   part of this phase. Without an API key the scenarios are scripted only. A
   replay tool may follow 2.2b and the model probe 2.2a.
 - **No core change.** Everything lives in the workflow module. Release
-  `workflow/v0.10.0` (2.2b ships `v0.9.0`).
+  `workflow/v0.9.0`, together with 2.2b (main already carried the authoring groundwork, so a 2.2b-only tag would have shipped half of it).
 
 ## What it cannot do
 
@@ -167,3 +167,16 @@ could publish against `@2`.
   counter-tests are all invalid block, invalid counter-tests are listed as
   notices, and approvals inside `all()`/`race()` thunks cannot be mutated.
   Status moves to Working when the build ships.
+- 2026-12-14 — Built (Phase 2.6 PR1 to PR7: #137 check, #140 cases and roles,
+  #142 proposals and publish, #144 API and CLI, #145 packs, #148 example).
+  Status moves to Working, Confidence to Medium. Review changed the plan in
+  these places: names starting `authoring.` are reserved and the confirmation
+  comes from the engine, never from a signal a script could send; an
+  `Idempotency-Key` is bound to the request's kind and body (migration 0027)
+  and keys starting `agent:` are reserved; the check fails a proposal that
+  outlives the job timeout instead of staying `checking`; criteria added after
+  the check block publishing; reach widened through a pinned agent's packs is
+  shown; a closed case cannot be published; a changed policy is shown. A
+  principal holding `author` is also refused `replay` (it reads production
+  data, like `shadow`). The Vorlage no longer reports an unchanged pricing as
+  a change.

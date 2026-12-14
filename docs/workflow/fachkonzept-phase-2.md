@@ -330,7 +330,7 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0033](../adr/0033-a-replay-answers-
 
 ## Abweichungen und Entscheidungen (Stand Phase 2.6)
 
-Entschieden am 14.12.2026, vor dem Bau ([ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md)).
+Entschieden am 14.12.2026, vor dem Bau, gebaut bis zum selben Tag ([Bericht](bericht-phase-2-6.md); [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md)).
 
 - **Die Engine prüft, nicht der Assistent.** Was Teil C verlangt, steht im
   Code der Engine. Ein geänderter Prompt kann es nicht aufheben. Ein Bericht,
@@ -341,7 +341,8 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0034](../adr/0034-an-assistant-prop
 - **Zwei neue Rollen.** `author` eröffnet Fälle, schreibt Kriterien, reicht
   Szenarien ein und schlägt vor. `publisher` bestätigt Kriterien,
   veröffentlicht und lehnt ab. Ein Prinzipal darf `author` nicht zusammen mit
-  `publisher` oder `shadow` tragen.
+  `publisher`, `shadow` oder `replay` tragen (Wiederholungen lesen
+  Produktionsdaten).
 - **Ein Vorschlag ist keine Version.** Fälle und Vorschläge haben eigene
   Tabellen. Erst das Veröffentlichen legt eine Version an, über denselben Weg
   wie heute, in einer Transaktion mit dem Zustand des Vorschlags.
@@ -383,7 +384,7 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0034](../adr/0034-an-assistant-prop
 - **Keine Härtung in 2.6.** Schritt 5 aus Abschnitt 16 entfällt. Ohne
   API-Schlüssel sind Szenarien nur geskriptet.
 - **Kein Core-Release.** Alles liegt im Workflow-Modul. Release
-  `workflow/v0.10.0`, denn 2.2b liefert `v0.9.0`.
+  `workflow/v0.9.0`, zusammen mit 2.2b.
 
 ## Teil A: Simulation
 
@@ -1022,7 +1023,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
-| **2.6 Assistent als Autor** (in Arbeit; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); Release `workflow/v0.10.0`) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
+| **2.6 Assistent als Autor** (**erledigt**, PR #137 bis #148; `workflow/v0.9.0` zusammen mit 2.2b; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); [Bericht](bericht-phase-2-6.md)) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;

@@ -241,6 +241,28 @@ func timeline(ctx context.Context, e *Engine, tenantID string, c Case, p proposa
 	return ev
 }
 
+// pricingText makes absent, null and an empty object the same text, and
+// ignores spacing: the database hands back {} where a draft has nothing, and
+// a Vorlage that reports "pricing: {} ->" on an unchanged definition teaches
+// the reader to skip the field list.
+func pricingText(raw json.RawMessage) string {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return string(raw)
+	}
+	if m, ok := v.(map[string]any); ok && len(m) == 0 {
+		v = nil
+	}
+	if v == nil {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
+}
+
 // compareDefinitions lists the fields that differ from the base and, apart,
 // what the draft widens: reach a person would otherwise have to find by
 // reading both definitions side by side. A new definition has no base, so its
@@ -270,7 +292,7 @@ func compareDefinitions(base *Definition, d Definition, agents map[string]Defini
 	list("allow_irreversible", b.AllowIrreversible, d.AllowIrreversible)
 	str("agents", pinText(b.Agents), pinText(d.Agents))
 	str("limits", limitsText(b.Limits), limitsText(d.Limits))
-	str("pricing", string(b.Pricing), string(d.Pricing))
+	str("pricing", pricingText(b.Pricing), pricingText(d.Pricing))
 
 	for _, p := range d.Packs {
 		if !slices.Contains(b.Packs, p) {
