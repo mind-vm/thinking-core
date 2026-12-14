@@ -155,3 +155,27 @@ func (s *Server) deleteReplay(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// getReplayCase serves one run of a replay as a scenario file. It answers with
+// text/yaml and not JSON because the file is meant to be saved and committed
+// as it is, and it is never cached: it holds production data.
+func (s *Server) getReplayCase(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	run, err := strconv.Atoi(r.PathValue("run"))
+	if err != nil || run < 1 {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	b, err := s.eng.ReplayCase(r.Context(), tenantOf(r), actorOf(r), id, run)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}

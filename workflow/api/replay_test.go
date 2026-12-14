@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -125,6 +126,7 @@ func TestReplaysAreNotForTheSimulator(t *testing.T) {
 		for _, rt := range []struct{ method, path string }{
 			{"POST", "/v1/replays"}, {"GET", "/v1/replays"},
 			{"GET", "/v1/replays/" + id}, {"DELETE", "/v1/replays/" + id},
+			{"GET", "/v1/replays/" + id + "/runs/1/case"},
 		} {
 			var body any
 			if rt.method == "POST" {
@@ -187,6 +189,9 @@ func TestReplayEngineRefusesWithoutTheGuard(t *testing.T) {
 		}
 		if _, err := e.eng.StartReplay(ctx, e.tenA.ID, actor, workflow.ReplayRequest{}); !isForbidden(err) {
 			t.Errorf("StartReplay as %s: %v, want ErrForbidden", actor.Name, err)
+		}
+		if _, err := e.eng.ReplayCase(ctx, e.tenA.ID, actor, id, 1); !isForbidden(err) {
+			t.Errorf("ReplayCase as %s: %v, want ErrForbidden", actor.Name, err)
 		}
 	}
 }
@@ -261,5 +266,61 @@ func TestReplaysAreTenantScoped(t *testing.T) {
 	}
 	if code := e.call(e.tokenB, "GET", "/v1/replays", nil, &list); code != 200 || len(list.Replays) != 0 {
 		t.Errorf("tenant B lists %d replays (%d)", len(list.Replays), code)
+	}
+}
+
+// get is a GET whose body is the text it is, for a route that is not JSON.
+func (e *env) get(token, path string) (int, string, string) {
+	e.t.Helper()
+	req, err := http.NewRequest("GET", e.srv.URL+path, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), string(b)
+}
+
+// A replay run is exported as the scenario file it is: text/yaml, never
+// cached, for the roles that may read the replay and nobody else.
+func TestReplayCaseRoute(t *testing.T) {
+	e, src := replayEnv(t, true, nil)
+	replayer := e.principal("rita", "replay")
+	var posted replayView
+	if code := e.call(replayer, "POST", "/v1/replays", map[string]any{"scenario_yaml": replayYAML, "instances": []string{src}}, &posted); code != 202 {
+		t.Fatalf("POST = %d", code)
+	}
+	e.call(replayer, "GET", "/v1/replays/"+posted.ID+"?wait=20s", nil, &posted)
+	path := "/v1/replays/" + posted.ID + "/runs/1/case"
+
+	for _, tok := range []string{replayer, e.principal("sam", "shadow"), e.tokenA} {
+		code, ct, body := e.get(tok, path)
+		if code != 200 || !strings.HasPrefix(ct, "text/yaml") {
+			t.Fatalf("GET case = %d %q, want 200 text/yaml\n%s", code, ct, body)
+		}
+		if !strings.Contains(body, "production data") || !strings.Contains(body, "name: case-"+src[:8]) {
+			t.Errorf("case = %s", body)
+		}
+	}
+	for _, tok := range []string{e.principal("sim", "simulator"), e.principal("nobody")} {
+		if code, _, _ := e.get(tok, path); code != http.StatusForbidden {
+			t.Errorf("GET case without the role = %d, want 403", code)
+		}
+	}
+	for _, p := range []string{"/runs/0/case", "/runs/2/case", "/runs/x/case"} {
+		if code, _, _ := e.get(replayer, "/v1/replays/"+posted.ID+p); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, code)
+		}
+	}
+	if code, _, _ := e.get(e.tokenB, path); code != http.StatusNotFound {
+		t.Errorf("tenant B = %d, want 404", code)
+	}
+	if code, _, _ := e.get(replayer, "/v1/replays/not-a-uuid/runs/1/case"); code != http.StatusNotFound {
+		t.Errorf("malformed id = %d, want 404", code)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/mind-vm/thinking-core/workflow"
@@ -24,7 +25,7 @@ const (
 
 const replayUsage = `usage: workflow replay --tenant ID (--scenario FILE | --workflow ID[@VERSION]) [--definition FILE]
                        [--instance ID]... | [--since 24h|TIME [--until TIME] [--limit N]]
-                       [--wait 60s] [--out FILE]
+                       [--wait 60s] [--out FILE] [--export DIR]
 
 Runs a workflow again over ended instances and says where it leaves what they
 did. Each instance's record answers the new code: its input, signals,
@@ -44,6 +45,12 @@ holds production data: it is kept for the retention period and may be read only
 with the tenant token or the replay or shadow role. --wait is how long to wait
 for the runs (default 60s); the replay goes on after, and is read with
 GET /v1/replays/ID.
+
+--export DIR also writes each run as a scenario file, DIR/case-<instance>.yaml
+(DIR is created 0700, the files 0600): the instance's recorded answers as the
+case's answers and what it did as its expectations, to run again with
+workflow simulate. The files hold production data, redacted; review them
+before committing.
 
 exit codes: 0 every run matches the record, 1 a run left the record or failed,
 2 usage or a file that does not parse, 3 the engine could not carry it out or
@@ -76,6 +83,7 @@ func replayCommand(ctx context.Context, args []string, stdout, stderr io.Writer,
 	limit := fs.Int("limit", 0, "window: at most this many instances (default 20, cap 50)")
 	waitFor := fs.Duration("wait", time.Minute, "how long to wait for the runs")
 	out := fs.String("out", "", "write the JSON report here instead of stdout")
+	export := fs.String("export", "", "also write each run as a scenario file into this directory")
 	var instances stringList
 	fs.Var(&instances, "instance", "an ended instance to replay (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -178,6 +186,12 @@ func replayCommand(ctx context.Context, args []string, stdout, stderr io.Writer,
 		}
 	}
 
+	if *export != "" {
+		if err := exportCases(ctx, eng, *tenant, actor, rec, *export, stderr); err != nil {
+			return exitReplayInfra, err
+		}
+	}
+
 	b, err := json.MarshalIndent(rec.Result, "", "  ")
 	if err != nil {
 		return exitReplayInfra, err
@@ -226,4 +240,32 @@ func replayLine(i *scenario.ReplayInfo) string {
 		s += fmt.Sprintf(" at %d:%d", d.Line, d.Col)
 	}
 	return s
+}
+
+// exportCases writes one scenario file per run. The directory is private
+// because the files hold production data the redactor did not recognise as
+// secret, and are named by instance so a second export of the same replay
+// overwrites the first instead of piling up copies.
+func exportCases(ctx context.Context, eng *workflow.Engine, tenant string, actor workflow.Actor, rec workflow.ReplayRecord, dir string, stderr io.Writer) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for i, r := range rec.Result.Runs {
+		if r.Source == nil || r.Status == scenario.StatusError {
+			// A run the engine refused before it read anything has no source
+			// to export.
+			fmt.Fprintf(stderr, "run %d could not be replayed; nothing to export\n", i+1)
+			continue
+		}
+		b, err := eng.ReplayCase(ctx, tenant, actor, rec.ID, i+1)
+		if err != nil {
+			return fmt.Errorf("export run %d (%s): %w", i+1, r.Source.InstanceID, err)
+		}
+		path := filepath.Join(dir, "case-"+r.Source.InstanceID+".yaml")
+		if err := writePrivate(path, b); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "case written: %s\n", path)
+	}
+	return nil
 }

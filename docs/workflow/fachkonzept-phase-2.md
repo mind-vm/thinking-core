@@ -304,6 +304,30 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0033](../adr/0033-a-replay-answers-
   also war die reale Seite beendeter Instanzen leer. Vergessen heißt erledigt,
   nicht ersetzt.
 
+**Entschieden beim Bau (aus den Reviews)**
+
+- **Eine abgebrochene Verzweigung verbraucht ihre Stelle in der Antwortfolge.**
+  Ein bei `all()` oder `race()` abgebrochenes Kind zählt für die Reihenfolge der
+  Antworten mit, und eine leere Folge ist abgelehnt. Sonst bekäme das nächste
+  Kind die Antwort des abgebrochenen.
+- **Der Verlierer eines `race()` endet nie.** Er wird nicht als Fehler
+  geliefert, denn dann würde der erste gelistete Zweig gewinnen oder `race()`
+  werfen. Der aufgezeichnete Gewinner gewinnt.
+- **Ein aufgezeichneter Fehler kommt roh an**, ohne die Vorsilbe der
+  Wiederholung, sonst weicht jeder Fehlerpfad scheinbar ab. Ein sensibler
+  Aufruf ohne Zeile wird trotzdem verglichen und im Bericht genannt.
+- **Eine Instanz, die beim Warten beendet wurde, bleibt dort wartend.** Die
+  Wiederholung gleichen Codes weicht dort nicht ab, und die virtuelle Uhr
+  springt nicht.
+- **Der Fall hat drei Lücken, die der Kopf nennt:** sensible Lesezugriffe ohne
+  Zeile (die Datei hat dort eine Lücke und schlägt geschlossen fehl, bis jemand
+  antwortet), `Math.random` (die Datei läuft mit eigenem Startwert) und Kinder,
+  die abgebrochen wurden (die Datei kann nur „fehlgeschlagen“ sagen).
+- **Die Erwartung eines getöteten Falls hat keinen Status.** Töten ist ein Akt
+  des Betreibers, kein Ergebnis, das neuer Code wiederholen soll.
+- **Die Datei ist auf 1 MiB begrenzt** und wird sonst mit einem Hinweis
+  abgelehnt. Der Ausgabeordner der CLI ist 0700, die Dateien 0600.
+
 ## Abweichungen und Entscheidungen (Stand Phase 2.6)
 
 Entschieden am 14.12.2026, vor dem Bau ([ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md)).
@@ -994,7 +1018,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
 | **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
 | **2.2a Modell-Probe** (offen, braucht API-Schlüssel) | N-fache Läufe mit echtem Modell und Auswertung; dazu die Wiederholung von Agents, die ein Modell braucht | 2.1, API-Zugang für das Modell |
-| **2.2b Wiederholung beendeter Workflow-Instanzen** (in Arbeit; [ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md)) | Wiederholung aus `pack_calls` mit Abweichungsbericht, Rolle `replay`, Export eines Falls als Szenario; kein Modell | 2.1, 2.5 |
+| **2.2b Wiederholung beendeter Workflow-Instanzen** (**erledigt**, PR #134 bis #136, #139, #141, #143 und der Export; kommt mit 2.6 als `workflow/v0.9.0`; [ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md); [Bericht](bericht-phase-2-2b.md)) | Wiederholung aus `pack_calls` mit Abweichungsbericht, Rolle `replay`, Export eines Falls als Szenario; kein Modell | 2.1, 2.5 |
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |

@@ -1,7 +1,7 @@
 # ADR-0033: A replay answers a new version from an ended instance's record and reports where it leaves it
 
-- **Status:** Exploring
-- **Confidence:** Low — decided before the build; the record's completeness, the index-shift behaviour and the privacy of raw reads at job time have not met a real tenant
+- **Status:** Working
+- **Confidence:** Medium — built and reviewed (each rule has a test that fails when the rule is removed); the record's completeness, the index-shift behaviour and the privacy of raw reads at job time have not met a real tenant
 - **Decided:** 2026-12-14
 - **Last reviewed:** 2026-12-14
 - **Consumers:** the workflow engine's replays (`POST /v1/replays`,
@@ -153,3 +153,11 @@ instance.
   from waiting to ended instances and answers the "Replay stays separate" note
   of [ADR-0032](0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md).
   Status moves to Working when the build ships.
+- 2026-12-14 — Built (Phase 2.2b PR1 to PR6). Status moves to Working,
+  Confidence to Medium. The build changed three details of the plan: a race
+  loser is a child that never ends (not an error, which made `race()` pick the
+  wrong branch), a recorded handler error is delivered raw, and an instance
+  killed while it waited stays suspended at that call. The case export is
+  `scenario.FromCase`, `Engine.ReplayCase`, `GET /v1/replays/{id}/runs/{run}/case`
+  and `workflow replay --export`; it expects what production did, never what the
+  replayed code did.
