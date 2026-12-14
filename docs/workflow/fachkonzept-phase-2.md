@@ -444,7 +444,7 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0035](../adr/0035-the-engine-is-rea
 
 ## Abweichungen und Entscheidungen (Stand Phase 2.8)
 
-Entschieden am 14.12.2026, vor dem Bau ([ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)).
+Entschieden am 14.12.2026, vor dem Bau, gebaut bis zum selben Tag ([Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)).
 Phase 2.8 setzt die offenen Punkte um, die 2.2a bis 2.7 liegen gelassen haben.
 Sie ändert keinen Prompt und braucht keinen Core-Release.
 
@@ -503,7 +503,7 @@ Sie ändert keinen Prompt und braucht keinen Core-Release.
   Häufigkeiten. Eine Wiederholung weicht beim ersten anderen Aufruf ab und
   würde die Abweichung messen, nicht das Modell.
 
-**Weitere Punkte, die umgesetzt werden**
+**Weitere Punkte (umgesetzt)**
 
 - **MCP über HTTP.** Entscheidung steht in ADR-0035 (Revisions). `serve --mcp`,
   Sitzung am Token, Prüfung von Origin und Host.
@@ -1208,7 +1208,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | --- | --- | --- |
 | **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
 | **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
-| **2.2a Modell-Probe** (**erledigt mit 2.8**; [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | N-fache Läufe mit echtem Modell und Auswertung. Die Wiederholung von Agents ist durch Schattenlauf und Probe abgedeckt und entfällt | 2.1, API-Zugang für das Modell |
+| **2.2a Modell-Probe** (**erledigt**, PR #161, #163; `workflow/v0.11.0`; [Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | N-fache Läufe mit echtem Modell und Auswertung. Die Wiederholung von Agents ist durch Schattenlauf und Probe abgedeckt und entfällt | 2.1, API-Zugang für das Modell |
 | **2.2b Wiederholung beendeter Workflow-Instanzen** (**erledigt**, PR #134 bis #136, #139, #141, #143, #146; kommt mit 2.6 als `workflow/v0.9.0`; [ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md); [Bericht](bericht-phase-2-2b.md)) | Wiederholung aus `pack_calls` mit Abweichungsbericht, Rolle `replay`, Export eines Falls als Szenario; kein Modell | 2.1, 2.5 |
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
@@ -1216,7 +1216,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.6 Assistent als Autor** (**erledigt**, PR #137 bis #148; `workflow/v0.9.0` zusammen mit 2.2b; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); [Bericht](bericht-phase-2-6.md)) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 | **2.7 Herkunft und MCP-Server** (**erledigt**, PR #150 bis #156; `workflow/v0.10.0`; [Bericht](bericht-phase-2-7.md); [ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)) | Herkunft jeder Instanz (`origin`, `origin_ref`, `started_by`, Ereignis `started`); `workflow mcp` über stdio mit Stufen `read`, `author`, `scenarios`, `contents`, `ops`; Marke `case` an exportierten Fällen | 2.6 |
-| **2.8 Modell-Probe und offene Punkte** (in Arbeit; Release `workflow/v0.11.0`; [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
+| **2.8 Modell-Probe und offene Punkte** (**erledigt**, PR #157 bis #164; `workflow/v0.11.0`; [Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.

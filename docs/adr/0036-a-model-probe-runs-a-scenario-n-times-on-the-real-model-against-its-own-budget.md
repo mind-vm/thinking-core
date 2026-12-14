@@ -1,7 +1,7 @@
 # ADR-0036: A model probe runs a scenario N times on the real model, against its own budget
 
-- **Status:** Exploring
-- **Confidence:** Low — decided before the build; no probe has run, and the threshold format, the budget split and the verdict names have not met a real definition
+- **Status:** Working
+- **Confidence:** Medium — built and run live: a probe on a real model, offline and on the server, met and missed as designed; the threshold and the verdict names have met two real definitions, not yet a customer's
 - **Decided:** 2026-12-14
 - **Last reviewed:** 2026-12-14
 - **Consumers:** the scenario format and report, `Simulate` and the
@@ -141,3 +141,4 @@ different prompt than production does, measures something that never runs.
 - 2026-12-14 — Written before the build (Phase 2.8 PR0). Status moves to
   Working when the build ships and the live verify runs have happened.
 - 2026-12-14 — A server-side probe of a draft needs the tenant token, because a draft sets its own pricing and the probe budget is counted in that pricing; the `simulator` role may probe only published versions, and every child is already a published, pinned agent.
+- 2026-12-14 — Built (PR #159 to #163) and verified live. Offline, `claude-haiku-5.5` met 20 of 20 for 0.0038 USD and `gpt-4o-mini` missed with 15 of 20 for 0.0067 USD (truncated company names from a model-written regex). On the server, `devstral-small` met 5 of 5 with 520 micros in the ledger; `gpt-4o-mini` was refused by the EU endpoint, so its runs ended in error and spent nothing. Status moves to Working, Confidence to Medium.
