@@ -720,6 +720,22 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 
 // checkCaseScenario is what a scenario must be to count in a case.
 func checkCaseScenario(sc *scenario.Scenario, c Case) error {
+	if err := checkScenarioShape(sc, c.DefinitionID); err != nil {
+		return err
+	}
+	for _, id := range sc.Criteria {
+		if !slices.ContainsFunc(c.Criteria, func(k CaseCriterion) bool { return k.ID == id }) {
+			return invalidf("it names criterion %s, which this case does not have (it has %s)", id, criterionIDs(c.Criteria))
+		}
+	}
+	return nil
+}
+
+// checkScenarioShape is what a scenario must be wherever it is judged, with no
+// case in sight: the pure half of checkCaseScenario, which a scenario writer's
+// checkScenario() runs without touching the engine. workflowID is the
+// definition the scenario must name; "" skips that one check.
+func checkScenarioShape(sc *scenario.Scenario, workflowID string) error {
 	// The specific refusals come before Validate, which would say the same
 	// thing in more general words (or, for a real model, in words about a
 	// feature that is not coming to this case).
@@ -730,20 +746,12 @@ func checkCaseScenario(sc *scenario.Scenario, c Case) error {
 		return invalidf("a replay scenario reads recorded production; it is not evidence a proposal may rest on")
 	case sc.Model == scenario.ModelReal:
 		return invalidf("a scenario with a real model spends money and is not repeatable; script the model")
-	case sc.Workflow != c.DefinitionID:
-		return invalidf("it must name workflow: %s, the definition of this case", c.DefinitionID)
+	case workflowID != "" && sc.Workflow != workflowID:
+		return invalidf("it must name workflow: %s, the definition of this case", workflowID)
 	case sc.Expect == nil || !expectsSomething(sc.Expect):
 		return invalidf("it has no expect that checks anything (status, stages, approvals, effects, calls, never, answer, agents or output): a scenario that expects nothing passes whatever the code does")
 	}
-	if err := sc.Validate(); err != nil {
-		return err
-	}
-	for _, id := range sc.Criteria {
-		if !slices.ContainsFunc(c.Criteria, func(k CaseCriterion) bool { return k.ID == id }) {
-			return invalidf("it names criterion %s, which this case does not have (it has %s)", id, criterionIDs(c.Criteria))
-		}
-	}
-	return nil
+	return sc.Validate()
 }
 
 // expectsSomething is the proposal check's rule (checksSomething) stated on

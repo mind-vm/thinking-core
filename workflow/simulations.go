@@ -469,6 +469,9 @@ func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in 
 	if err := checkPacks(e.opts, def.Packs); err != nil {
 		return preparedSim{}, invalidf("definition: %v", err)
 	}
+	if err := checkAuthoringPacks(def); err != nil {
+		return preparedSim{}, invalidf("definition: %v", err)
+	}
 	var agentDefs map[string]Definition
 	if def.Kind == KindWorkflow {
 		if agentDefs, err = simAgentDefs(ctx, tx, tenantID, def); err != nil {
