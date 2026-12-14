@@ -180,3 +180,7 @@ could publish against `@2`.
   principal holding `author` is also refused `replay` (it reads production
   data, like `shadow`). The Vorlage no longer reports an unchanged pricing as
   a change.
+- 2026-12-14 — The MCP face of the same separation is
+  [ADR-0035](0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)
+  (Phase 2.7): the tool list has no publish, confirm or decline, and the
+  scenario writer's tier cannot be combined with one that shows code.

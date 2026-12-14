@@ -386,6 +386,62 @@ Entschieden am 14.12.2026, vor dem Bau, gebaut bis zum selben Tag ([Bericht](ber
 - **Kein Core-Release.** Alles liegt im Workflow-Modul. Release
   `workflow/v0.9.0`, zusammen mit 2.2b.
 
+## Abweichungen und Entscheidungen (Stand Phase 2.7)
+
+Entschieden am 14.12.2026, vor dem Bau ([ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)).
+
+- **Jede Instanz sagt, woher sie kommt.** `origin` (api, cron, webhook, child,
+  mcp), `origin_ref` und `started_by` stehen auf der Instanz. Die Engine
+  schreibt sie einmal beim Anlegen. Ein Client der API kann sie nicht setzen.
+  Sonst wäre die Herkunft eine Behauptung des Absenders.
+- **Herkunft ist Protokoll, kein Vertrauen.** Was als fremder Text gilt, hängt
+  weiter an `foreign_input`. Schattenlauf und Wiederholung lesen `origin` nicht.
+  Läsen sie es, würde aus fremdem Text mit Herkunft `api` der Text einer Person.
+- **Alte Instanzen bleiben unbekannt.** Es gibt keine Nachtragung. Alte Starts
+  über API und CLI lassen sich nicht unterscheiden. Eine teilweise Nachtragung
+  ließe NULL mal „unbekannt“, mal „api“ bedeuten. Der Filter `origin=unknown`
+  findet sie.
+- **Ein Kind erbt `started_by`.** So lässt sich ein ganzer Teilbaum der Person
+  zuordnen, die seine Wurzel gestartet hat.
+- **Der Start ist ein Ereignis, kein Schritt.** Ein Schritt wäre Eingabe für den
+  Prompt und würde die Prompts verschieben. Das Ereignis `started` löst keinen
+  Webhook aus.
+- **Die Engine ist als MCP-Server erreichbar.** Er läuft als Unterbefehl
+  `workflow mcp`, nur über stdio. HTTP wäre eine zweite Netzfläche und braucht
+  eine Sitzung, die am Token hängt. Das kommt später.
+- **Der Server hat eine eigene Tabelle der Rechte.** Er ruft die Engine direkt
+  auf. Die Sperren, die heute nur in der API sitzen (Simulator, Signale,
+  Pause, Fortsetzen, Abbruch), gelten dort nicht von selbst.
+- **Ein Prinzipal je Sitzung, das Token bei jedem Aufruf neu geprüft.** Das
+  Admin-Token wird abgelehnt. Entzug und Rollenwechsel wirken sofort.
+- **Fünf Stufen.** `read` und `author` sind Standard. `scenarios` ist
+  ausschließlich: Es lässt sich nicht mit `read` oder `author` mischen, weil
+  beide Code zeigen. Das ist eine Entscheidung des Betreibers. Die Regel der
+  Engine, dass Vorschlagende kein Szenario eingereicht haben dürfen, bleibt der
+  Rückhalt. `contents` und `ops` sind aus und brauchen die neuen Rollen
+  `mcp.contents` und `mcp.ops`. `author` darf keine von beiden tragen: Wer Code
+  schreibt, soll die Produktion weder lesen noch steuern.
+- **Start über MCP ist fremd.** Der Text eines MCP-Clients stammt von einem
+  Modell, nicht von einer Person. Deshalb setzt der Start `Foreign`.
+- **Nie ein Werkzeug.** Veröffentlichen, Ablehnen, Kriterien bestätigen, Fall
+  schließen, Freigaben entscheiden, Rückfragen beantworten, Schattenläufe,
+  Wiederholungen und alle Verwaltung. Ein Test hält das fest.
+- **Der Datenbankzugang wiegt mehr als das Token.** Der Prozess braucht die
+  Datenbank-URL. Das Token legt Mandant, Stufen und den Namen im Protokoll
+  fest, es isoliert nicht. Der Server läuft neben der Engine, nicht auf einem
+  Laptop mit Produktionszugang.
+- **Das SDK liegt im Workflow-Modul.** Anders als bei `ext/mcp`, weil es ein
+  Unterbefehl derselben Datei ist. Wer die Bibliothek einbindet, übersetzt das
+  SDK nicht mit.
+- **Ein exportierter Fall trägt eine Marke.** Das Szenario enthält einen Block
+  `case` (Instanz, Wiederholung, Zeitpunkt). Die Engine lehnt ihn beim Start
+  einer Simulation ab, außer für Admin, `replay` und `shadow`. Sonst liefe ein
+  Szenario mit Antworten aus der Produktion in einen Bericht, den ein
+  `simulator` liest. Das ist eine Schutzvorkehrung gegen Versehen, keine
+  Sicherheitsgrenze: Eine Person kann den Block entfernen. Lokal bleibt der
+  Lauf erlaubt, die Datei liegt beim Betreiber.
+- **Kein Core-Release.** Release `workflow/v0.10.0`.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -784,6 +840,9 @@ Alle Funktionen sind in einer Simulation entweder ausdrücklich ausgenommen
 (Read) oder liefern eine erfundene Kennung, ohne die Engine zu berühren
 (Write). Ein simulierter Lauf des Assistenten schreibt nichts.
 
+Dieselben Funktionen stehen auch über MCP bereit, mit denselben Rollen. Das
+Veröffentlichen gibt es dort ebenso wenig wie für den Assistenten.
+
 Er kann also simulieren, so oft sein Budget reicht, aber nichts scharf
 schalten. Rückfragen an den Menschen stellt er mit `ask()`, und seine Arbeit
 überlebt Abstürze wie jeder Agent.
@@ -1025,6 +1084,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
 | **2.6 Assistent als Autor** (**erledigt**, PR #137 bis #148; `workflow/v0.9.0` zusammen mit 2.2b; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); [Bericht](bericht-phase-2-6.md)) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
+| **2.7 Herkunft und MCP-Server** (in Arbeit; Release `workflow/v0.10.0`; [ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)) | Herkunft jeder Instanz (`origin`, `origin_ref`, `started_by`, Ereignis `started`); `workflow mcp` über stdio mit Stufen `read`, `author`, `scenarios`, `contents`, `ops`; Marke `case` an exportierten Fällen | 2.6 |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
