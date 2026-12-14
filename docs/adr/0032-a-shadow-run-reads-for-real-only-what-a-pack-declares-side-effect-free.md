@@ -7,7 +7,7 @@
 - **Consumers:** `sandbox.FuncSpec.Shadow`, `sandbox.Simulation.Shadow`,
   `sandbox.DeclareShadow`, the workflow engine's shadow runs
   (`POST /v1/shadow-runs`, `workflow shadow`), the `shadow` role
-  ([ADR-0025](0025-simulation-is-a-gate-seam-and-it-fails-closed.md),
+  ([ADR-0025](0025-simulation-is-a-gate-seam-that-fails-closed.md),
   [ADR-0026](0026-simulations-are-jobs-over-in-memory-runs.md)).
 
 ## Context
@@ -159,7 +159,7 @@ read would be keyed to nothing the tenant owns.
 ## Revisions
 
 - 2026-12-14 — Written before the build (Phase 2.5 PR0). Extends
-  [ADR-0025](0025-simulation-is-a-gate-seam-and-it-fails-closed.md), whose
+  [ADR-0025](0025-simulation-is-a-gate-seam-that-fails-closed.md), whose
   "a Read function whose handler is real under a permissive `Real` can still
   observe the host" is the cost this record removes. Status moves to Working
   when the build ships.
