@@ -206,6 +206,9 @@ func diffLine(d *scenario.ShadowDiff) string {
 	if d.Incomplete {
 		parts = append(parts, "incomplete (the real instance had not ended)")
 	}
+	if len(d.Limited) > 0 {
+		parts = append(parts, "compared only in part: "+strings.Join(d.Limited, ", "))
+	}
 	return "diff: " + strings.Join(parts, "; ")
 }
 

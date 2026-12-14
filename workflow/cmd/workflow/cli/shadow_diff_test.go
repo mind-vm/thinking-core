@@ -14,6 +14,7 @@ func TestShadowRunLinesPrintTheDiff(t *testing.T) {
 		Diff: &scenario.ShadowDiff{
 			Status:              scenario.StatusDiff{Real: "failed", Shadow: "completed"},
 			Incomplete:          true,
+			Limited:             []string{"effects", "later_turns"},
 			OutputSame:          &yes,
 			FirstCallDifference: &scenario.CallDifference{Index: 2, Real: "sendEmail", Shadow: "draftEmail"},
 			Effects: scenario.EffectDiff{
@@ -27,6 +28,7 @@ func TestShadowRunLinesPrintTheDiff(t *testing.T) {
 		"calls differ at 2 (real sendEmail, shadow draftEmail);",
 		"effects only_real 1 (mail), only_shadow 2 (mail, notify)",
 		"incomplete",
+		"compared only in part: effects, later_turns",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)

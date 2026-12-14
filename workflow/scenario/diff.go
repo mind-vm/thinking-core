@@ -72,6 +72,10 @@ type ShadowDiff struct {
 	Status StatusDiff `json:"status"`
 	// Incomplete: the real instance had not ended, so its outcome is partial.
 	Incomplete bool `json:"incomplete,omitempty"`
+	// Limited names the parts of the real side that were cut short (calls,
+	// effects, approvals, output, later turns). Without it a reader would take
+	// "same" over a truncated list for "same" over the whole instance.
+	Limited []string `json:"limited,omitempty"`
 	// OutputSame is absent when the outputs were not comparable (the real one
 	// was incomplete, missing or too large).
 	OutputSame *bool `json:"output_same,omitempty"`
@@ -127,6 +131,20 @@ func Diff(real RealSide, res Result) ShadowDiff {
 		Incomplete: real.Incomplete,
 		Effects:    EffectDiff{OnlyReal: []RealEffect{}, OnlyShadow: []RealEffect{}},
 		Approvals:  ApprovalDiff{Real: []RealApproval{}, Shadow: []RealApproval{}},
+	}
+	for _, l := range []struct {
+		on   bool
+		name string
+	}{
+		{real.CallsTruncated, "calls"},
+		{real.EffectsTruncated, "effects"},
+		{real.ApprovalsTruncated, "approvals"},
+		{real.OutputTruncated, "output"},
+		{real.LaterTurnsIgnored, "later_turns"},
+	} {
+		if l.on {
+			d.Limited = append(d.Limited, l.name)
+		}
 	}
 
 	if !real.Incomplete && len(real.Output) > 0 && !real.OutputTruncated {
