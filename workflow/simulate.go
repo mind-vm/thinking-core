@@ -58,6 +58,10 @@ type SimulationInput struct {
 	// tenant and its money, and a field a scenario file could reach would let
 	// a file make it.
 	shadowRun *shadowRun
+
+	// replayRun is set only by the engine's replay path, for the same reason
+	// as shadowRun: it is a claim about what production did.
+	replayRun *replayRun
 }
 
 // ErrReplayScenario is the refusal of a scenario with a replay block by
@@ -308,6 +312,10 @@ type simHooks struct {
 	// version, which is what a run of it would have started with; a dry run of a
 	// migration (a later phase) asks for the number the live instance holds.
 	runVersion int
+	// calls replaces the run's call cache, so a test can read the record a
+	// run leaves behind: the loop forgets an ended script's rows, which is what
+	// a replay reads back from the database.
+	calls sandbox.CallCache
 }
 
 func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo int, h simHooks) scenario.Result {
@@ -317,6 +325,10 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 
 	clock := scenario.NewClock(simStart(in))
 	answers := scenario.NewAnswerer(sc)
+	var judge *replayJudge
+	if in.replayRun != nil {
+		judge = newReplayJudge(in.replayRun)
+	}
 	model := scenario.NewScriptedLLM(sc.LLM)
 	var shadowClient *countingClient
 	if in.shadowRun != nil && in.shadowRun.Client != nil {
@@ -376,21 +388,33 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			fail("%v", err)
 			return
 		}
+		var cache sandbox.CallCache = sandbox.NewMemoryCallCache()
+		if h.calls != nil {
+			cache = h.calls
+		}
+		var simulator sandbox.Simulator = answers
+		wrapPolicy := rec.wrapPolicy
+		entropy := seededEntropy(sc.SeedValue())
+		if judge != nil {
+			simulator = &replayAnswerer{inner: answers, run: in.replayRun, judge: judge, onAnswered: rec.markRecorded}
+			wrapPolicy = func(p sandbox.Policy) sandbox.Policy { return judge.wrapPolicy(rec.wrapPolicy(p)) }
+			entropy = replayEntropy(in.replayRun.Seed, entropy)
+		}
 		l := buildLoop(o, ag, def, loopEnv{
 			client:      client,
 			sessions:    sessions,
 			steps:       steps,
-			calls:       sandbox.NewMemoryCallCache(),
+			calls:       cache,
 			grants:      sandbox.NewMemoryGrants(),
 			history:     rec,
 			rules:       func(context.Context) (tenantPolicy, error) { return pol, nil },
 			stage:       stage,
 			observer:    rec,
-			simulation:  simulationFor(in, answers, st, shadowClient != nil),
+			simulation:  simulationFor(in, simulator, st, shadowClient != nil),
 			wrapBuilder: rec.wrapBuilder,
-			wrapPolicy:  rec.wrapPolicy,
+			wrapPolicy:  wrapPolicy,
 			now:         clock.Now,
-			entropy:     seededEntropy(sc.SeedValue()),
+			entropy:     entropy,
 		})
 
 		ctx, cancel := context.WithTimeout(ctx, o.SimulationTimeout)
@@ -399,6 +423,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		req := agentloop.StepRequest{
 			SessionID: simSession, Scope: agentloop.Scope{WorkspaceID: simScope(in)},
 			OnEvent: rec.onEvent,
+		}
+		if judge != nil {
+			req.OnEvent = func(ev agentloop.RunEvent) { rec.onEvent(ev); judge.onEvent(ev) }
 		}
 		if sc.Origin == scenario.OriginWebhook {
 			// A webhook's start, for an agent or a workflow alike: the first
@@ -486,6 +513,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		}
 	}
 	res.Unused = answers.Unused()
+	if judge != nil && res.Status != scenario.StatusError {
+		res.Replay = judge.verdict(def.Code, string(res.Status))
+	}
 	if run != nil {
 		res.Unused = run.unusedAgents(res.Unused)
 	}
@@ -543,6 +573,9 @@ func simStart(in SimulationInput) time.Time {
 	if in.shadowRun != nil && !in.shadowRun.Start.IsZero() {
 		return in.shadowRun.Start.UTC()
 	}
+	if in.replayRun != nil && !in.replayRun.Clock.IsZero() {
+		return in.replayRun.Clock.UTC()
+	}
 	return in.Scenario.StartTime()
 }
 
@@ -555,7 +588,7 @@ func simScope(in SimulationInput) string {
 }
 
 // simulationFor is the gate's simulation for a run and for each child of it.
-func simulationFor(in SimulationInput, answers *scenario.Answerer, st *sandbox.SimState, realModel bool) *sandbox.Simulation {
+func simulationFor(in SimulationInput, answers sandbox.Simulator, st *sandbox.SimState, realModel bool) *sandbox.Simulation {
 	sim := &sandbox.Simulation{Scenario: answers, State: st, Real: simReal}
 	if in.shadowRun != nil {
 		sim.Real = shadowReal(realModel)

@@ -82,6 +82,8 @@ type simRecorder struct {
 	// foreign is what a third party started the simulated run with, as the
 	// engine's agents.foreign_input would hold it.
 	foreign []string
+	// recorded are the calls a replay answered from the instance's record.
+	recorded map[callID]bool
 }
 
 var (
@@ -141,6 +143,17 @@ func (r *simRecorder) After(_ context.Context, c sandbox.Call, result any, err e
 		r.taint = append(r.taint, pgstore.CallResult{Name: c.Name, Result: raw})
 	}
 	return nil
+}
+
+// markRecorded makes the report name the record, not the scenario, as the
+// source of an answer the replay's Simulator gave.
+func (r *simRecorder) markRecorded(c sandbox.Call) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recorded == nil {
+		r.recorded = map[callID]bool{}
+	}
+	r.recorded[callID{c.Session.Seq, c.Index}] = true
 }
 
 func (r *simRecorder) slot(id callID) *callSeen {
@@ -286,6 +299,9 @@ func (r *simRecorder) report(isEffect func(string) bool) (calls []scenario.CallE
 		e := scenario.CallEntry{
 			Seq: int(id.seq), Index: id.index, Name: ev.name, Class: ev.class,
 			Targets: ev.targets, Verdict: ev.verdict, Source: ev.source, Error: ev.errText,
+		}
+		if r.recorded[id] && e.Source == "scenario" {
+			e.Source = "recorded"
 		}
 		sites := ev.sites
 		if r.authorCode != "" {
