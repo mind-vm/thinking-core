@@ -61,6 +61,13 @@ type CheckInput struct {
 	MaxMutants int
 	// Deadline is the check's own time; 0 is defaultCheckDeadline.
 	Deadline time.Duration
+
+	// afterMutant is a test seam: it runs after each counter-test, so a test
+	// can cancel the caller in the middle of the loop.
+	afterMutant func()
+	// genMutants replaces mutant.Generate in tests, to hand the check copies
+	// that cannot be built.
+	genMutants func(code string, effects []string) []mutant.Mutant
 }
 
 // ScenarioCheck is one scenario's baseline against the draft.
@@ -156,13 +163,26 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 		return finish()
 	}
 
+	if len(in.Criteria) == 0 {
+		block("no acceptance criteria: a draft cannot be shown to do what was asked without them")
+	}
+
 	// 1. Baseline.
 	var reports []*scenario.Report
+	var active []*scenario.Scenario // the scenarios that check something
 	passedBy := map[string]bool{}
 	baselineOK := true
 	for _, sc := range in.Scenarios {
 		if err := parent.Err(); err != nil {
 			return nil, err
+		}
+		// A scenario without an expect passes whatever the draft does, so it
+		// would stand for a criterion and cover nodes while proving nothing.
+		if sc.Expect == nil {
+			pc.Scenarios = append(pc.Scenarios, ScenarioCheck{Name: sc.Name, Criteria: sc.Criteria, Detail: "no expect"})
+			block("scenario %s checks nothing (no expect)", sc.Name)
+			baselineOK = false
+			continue
 		}
 		rep, err := Simulate(ctx, o, SimulationInput{Scenario: sc, Definition: in.Definition, Agents: in.Agents, Policy: in.Policy, Runs: 1})
 		if err != nil {
@@ -177,7 +197,14 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 			baselineOK = false
 			continue
 		}
+		if len(rep.Runs) > 0 && !checksSomething(rep.Runs[0]) {
+			pc.Scenarios = append(pc.Scenarios, ScenarioCheck{Name: sc.Name, Criteria: sc.Criteria, Detail: "no expect"})
+			block("scenario %s checks nothing (no expect)", sc.Name)
+			baselineOK = false
+			continue
+		}
 		reports = append(reports, rep)
+		active = append(active, sc)
 		ok := rep.Summary.Passed == rep.Summary.Runs
 		sck := ScenarioCheck{Name: sc.Name, Passed: ok, Criteria: sc.Criteria}
 		if !ok {
@@ -245,8 +272,14 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 	if max <= 0 {
 		max = defaultMaxMutants
 	}
-	muts, capped := mutant.Cap(mutant.Generate(in.Definition.Code, effectNames(o)), max)
+	gen := mutant.Generate
+	if in.genMutants != nil {
+		gen = in.genMutants
+	}
+	muts, capped := mutant.Cap(gen(in.Definition.Code, effectNames(o)), max)
 	pc.Capped = capped
+	in.Scenarios = active
+	invalid := 0
 	for _, m := range muts {
 		if ctx.Err() != nil {
 			break
@@ -258,9 +291,31 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 			break
 		}
 		pc.Mutants = append(pc.Mutants, res)
-		if res.Outcome == MutantSurvived {
+		switch res.Outcome {
+		case MutantSurvived:
 			block("%s: kein Szenario merkt es", m.Label)
+		case MutantInvalid:
+			invalid++
 		}
+		if in.afterMutant != nil {
+			in.afterMutant()
+		}
+	}
+	// A caller that gave up (CI's SIGTERM) gets an error, never a verdict:
+	// counter-tests that did not run must not read as counter-tests that found
+	// nothing.
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	if len(pc.Mutants) < len(muts) && !timedOut() {
+		block("check stopped before all counter-tests ran")
+	}
+	// Approvals inside all()/race() thunks cannot be mutated by approve-true
+	// (the workflow check refuses a thunk with no waiting call), so a script
+	// whose only decisions sit there yields invalid copies only. That is a
+	// known limit; it is reported, not passed as "every copy was caught".
+	if len(muts) > 0 && invalid == len(muts) && len(pc.Mutants) == len(muts) {
+		block("no counter-test could be built; the check cannot show the scenarios notice a change")
 	}
 	return finish()
 }
@@ -351,4 +406,19 @@ func redactProposalCheck(o *Options, pc *ProposalCheck) (*ProposalCheck, error) 
 		return nil, errors.New("workflow: proposal check could not be redacted and is withheld")
 	}
 	return &out, nil
+}
+
+// checksSomething says whether a run's expect holds a check of the author's
+// own. The gaps check is added to every run, so an empty expect still has one
+// and would pass for any draft.
+func checksSomething(r scenario.Result) bool {
+	if r.Expect == nil {
+		return false
+	}
+	for _, c := range r.Expect.Checks {
+		if c.Check != "gaps" {
+			return true
+		}
+	}
+	return false
 }

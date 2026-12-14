@@ -187,3 +187,59 @@ func TestCheckProposal_AgentDefinitionIsRefused(t *testing.T) {
 		t.Fatal("an agent was checked")
 	}
 }
+
+// CI's SIGTERM in the middle of the counter-tests must not read as "ready".
+func TestCheckProposal_CancelDuringMutantsIsAnErrorNeverReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in := CheckInput{Definition: checkDef(), Agents: checkAgents(), Scenarios: fullSet(t), Criteria: checkCriteria,
+		afterMutant: cancel}
+	pc, err := CheckProposal(ctx, Options{}, in)
+	if err == nil || pc != nil {
+		t.Fatalf("got %+v, %v; want an error and no verdict", pc, err)
+	}
+}
+
+func TestCheckProposal_ScenarioWithoutExpectChecksNothing(t *testing.T) {
+	set := fullSet(t)
+	noExpect := *set[0]
+	noExpect.Expect = nil
+	set[0] = &noExpect
+	pc := mustCheck(t, CheckInput{Definition: checkDef(), Agents: checkAgents(), Scenarios: set, Criteria: checkCriteria})
+	joined := strings.Join(pc.Blockers, "\n")
+	if pc.Status != CheckBlocked || !strings.Contains(joined, "scenario gross checks nothing (no expect)") {
+		t.Fatalf("status %s blockers %q", pc.Status, pc.Blockers)
+	}
+	// It stands for no criterion.
+	if !strings.Contains(joined, "criterion K1 has no passing scenario") {
+		t.Errorf("a scenario without expect counted for K1: %q", pc.Blockers)
+	}
+	// An expect that holds no check is the same.
+	empty := *set[1]
+	empty.Expect = &scenario.Expect{}
+	set[1] = &empty
+	pc = mustCheck(t, CheckInput{Definition: checkDef(), Agents: checkAgents(), Scenarios: set, Criteria: checkCriteria})
+	if !strings.Contains(strings.Join(pc.Blockers, "\n"), "scenario grenze checks nothing") {
+		t.Errorf("blockers = %q", pc.Blockers)
+	}
+}
+
+func TestCheckProposal_AllMutantsInvalidBlocks(t *testing.T) {
+	broken := func(string, []string) []mutant.Mutant {
+		return []mutant.Mutant{{ID: "M1", Kind: mutant.ApproveTrue, Label: "Freigabe 'x' wird immer erteilt", Line: 1, Code: "const = ;"}}
+	}
+	pc := mustCheck(t, CheckInput{Definition: checkDef(), Agents: checkAgents(), Scenarios: fullSet(t), Criteria: checkCriteria, genMutants: broken})
+	if pc.Status != CheckBlocked || len(pc.Mutants) != 1 || pc.Mutants[0].Outcome != MutantInvalid || pc.Mutants[0].Detail == "" {
+		t.Fatalf("status %s mutants %+v", pc.Status, pc.Mutants)
+	}
+	if !strings.Contains(strings.Join(pc.Blockers, "\n"), "no counter-test could be built") {
+		t.Errorf("blockers = %q", pc.Blockers)
+	}
+}
+
+func TestCheckProposal_NoCriteriaBlocks(t *testing.T) {
+	pc := mustCheck(t, CheckInput{Definition: checkDef(), Agents: checkAgents(), Scenarios: fullSet(t)})
+	if pc.Status != CheckBlocked || !strings.Contains(strings.Join(pc.Blockers, "\n"), "no acceptance criteria") {
+		t.Fatalf("status %s blockers %q", pc.Status, pc.Blockers)
+	}
+}
