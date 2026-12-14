@@ -66,6 +66,11 @@ declare function allowUrls(domains: string | string[]): boolean;`,
 					if opts := c.Map(1); opts != nil {
 						headers = extractHeaders(opts["headers"])
 					}
+					if c.Simulated() != nil {
+						if h := methodOverride(headers); h != "" {
+							return nil, fmt.Errorf("fetch: header %s is refused in this run: it turns a GET into another method on servers that honour it", h)
+						}
+					}
 					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s", rawURL), Detail: rawURL})
 					result, err := doFetchRequest(ctx, rawURL, "GET", "", headers, simulatedRedirects(c))
 					if err != nil {
@@ -394,4 +399,18 @@ func simulatedRedirects(c Call) func(*http.Request, []*http.Request) error {
 		}
 		return nil
 	}
+}
+
+// methodOverride names a header that asks the server to treat the request as
+// another method, or "". fetch declares Shadow because a GET changes nothing;
+// with one of these a script could make a shadow run's real GET a DELETE on
+// any server that honours the convention, so a simulation refuses them.
+func methodOverride(headers map[string]string) string {
+	for k := range headers {
+		switch strings.ToLower(k) {
+		case "x-http-method-override", "x-http-method", "x-method-override":
+			return k
+		}
+	}
+	return ""
 }
