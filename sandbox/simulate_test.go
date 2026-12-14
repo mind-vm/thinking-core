@@ -57,7 +57,10 @@ func (e *simEvents) payload(name string) map[string]any {
 // every class and every combination of who could answer a call (the scenario,
 // the pack's own Simulate, the real handler through Real), the real handler
 // runs exactly when nothing simulated the call, Real says yes AND the class is
-// one a simulation may ever run for real (Read or Compute). The table is
+// one a simulation may ever run for real: Compute, or Read/External that the
+// pack declared Shadow in a run that has a Shadow (and, for External, whose
+// target Reach accepts). A declared shadow call asks for real before the
+// pack's Simulate; the scenario still goes first. The table is
 // generated, not hand-picked, so a class or source added later is covered by
 // adding one constant; the real-handler counter is the assertion, not the
 // result text, because a leak that also returns a plausible value is the one
@@ -85,6 +88,14 @@ func TestSimulationAnswerMatrix(t *testing.T) {
 		realNone
 		realReadOnly
 	)
+	type shMode int
+	const (
+		shNone     shMode = iota // neither
+		shSimOnly                // the run has a Shadow, the spec declares none
+		shSpecOnly               // the spec declares Shadow, the run has none
+		shBoth
+	)
+	shNames := map[shMode]string{shNone: "shadow-none", shSimOnly: "shadow-sim", shSpecOnly: "shadow-spec", shBoth: "shadow-both"}
 	scNames := map[scMode]string{scNoOpinion: "scenario-silent", scAnswers: "scenario-answers", scErrors: "scenario-errors", scNoSim: "scenario-nosim"}
 	pkNames := map[pkMode]string{pkAnswers: "pack-answers", pkNoSim: "pack-nosim", pkErrors: "pack-errors", pkAbsent: "pack-absent", pkExempt: "pack-exempt"}
 	realNames := map[realMode]string{realNil: "real-nil", realAll: "real-all", realNone: "real-none", realReadOnly: "real-read"}
@@ -93,110 +104,128 @@ func TestSimulationAnswerMatrix(t *testing.T) {
 		for sc := scNoOpinion; sc <= scNoSim; sc++ {
 			for pk := pkAnswers; pk <= pkExempt; pk++ {
 				for rm := realNil; rm <= realReadOnly; rm++ {
-					for _, late := range []bool{false, true} {
-						name := fmt.Sprintf("%s/%s/%s/%s/late=%v", class, scNames[sc], pkNames[pk], realNames[rm], late)
-						t.Run(name, func(t *testing.T) {
-							var realRan int
-							var simulateRan int
-							spec := FuncSpec{Name: "f", Class: class,
-								Handler: func(Call) (any, error) { realRan++; return "real", nil }}
-							switch pk {
-							case pkAnswers:
-								spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return "pack", nil }
-							case pkNoSim:
-								spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return nil, ErrNoSimulation }
-							case pkErrors:
-								spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return nil, errors.New("pack failed") }
-							case pkExempt:
-								spec.NoSimulation = "a page is not something a pack can make up"
-							}
-							sim := &simulatorFunc{fn: func(Call, *SimState) (any, bool, error) {
-								switch sc {
-								case scAnswers:
-									return "scenario", true, nil
-								case scErrors:
-									return nil, true, errors.New("scenario failed")
-								case scNoSim:
-									return nil, false, ErrNoSimulation
+					for sh := shNone; sh <= shBoth; sh++ {
+						for _, late := range []bool{false, true} {
+							name := fmt.Sprintf("%s/%s/%s/%s/%s/late=%v", class, scNames[sc], pkNames[pk], realNames[rm], shNames[sh], late)
+							t.Run(name, func(t *testing.T) {
+								var realRan int
+								var simulateRan int
+								spec := FuncSpec{Name: "f", Class: class,
+									Handler: func(Call) (any, error) { realRan++; return "real", nil },
+									Targets: func([]any) []string { return []string{"t"} }}
+								if sh == shSpecOnly || sh == shBoth {
+									spec.Shadow = "reads a fixture and leaves nothing behind"
 								}
-								return nil, false, nil
-							}}
-							var real func(FuncSpec) bool
-							switch rm {
-							case realAll:
-								real = func(FuncSpec) bool { return true }
-							case realNone:
-								real = func(FuncSpec) bool { return false }
-							case realReadOnly:
-								real = func(sp FuncSpec) bool { return sp.Class == Read }
-							}
-							st, err := NewSimState(nil)
-							if err != nil {
-								t.Fatal(err)
-							}
-							cfg := GateConfig{Simulation: &Simulation{Scenario: sim, State: st, Real: real}}
+								switch pk {
+								case pkAnswers:
+									spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return "pack", nil }
+								case pkNoSim:
+									spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return nil, ErrNoSimulation }
+								case pkErrors:
+									spec.Simulate = func(Call, *SimState) (any, error) { simulateRan++; return nil, errors.New("pack failed") }
+								case pkExempt:
+									spec.NoSimulation = "a page is not something a pack can make up"
+								}
+								sim := &simulatorFunc{fn: func(Call, *SimState) (any, bool, error) {
+									switch sc {
+									case scAnswers:
+										return "scenario", true, nil
+									case scErrors:
+										return nil, true, errors.New("scenario failed")
+									case scNoSim:
+										return nil, false, ErrNoSimulation
+									}
+									return nil, false, nil
+								}}
+								var real func(FuncSpec) bool
+								switch rm {
+								case realAll:
+									real = func(FuncSpec) bool { return true }
+								case realNone:
+									real = func(FuncSpec) bool { return false }
+								case realReadOnly:
+									real = func(sp FuncSpec) bool { return sp.Class == Read }
+								}
+								st, err := NewSimState(nil)
+								if err != nil {
+									t.Fatal(err)
+								}
+								simCfg := &Simulation{Scenario: sim, State: st, Real: real}
+								if sh == shSimOnly || sh == shBoth {
+									simCfg.Shadow = &Shadow{Reach: func(string) bool { return true }}
+								}
+								cfg := GateConfig{Simulation: simCfg}
 
-							s := New()
-							ev := &simEvents{}
-							s.SetOnEvent(ev.on)
-							if late {
-								s.SetGate(cfg)
-								s.Func(spec)
-							} else {
-								s.Func(spec)
-								s.SetGate(cfg)
-							}
-							logs, _, xerr := exec(s, `try { log("ok:" + f()) } catch (e) { log("err:" + e.message) }`)
-							if xerr != nil {
-								t.Fatalf("script: %v", xerr)
-							}
+								s := New()
+								ev := &simEvents{}
+								s.SetOnEvent(ev.on)
+								if late {
+									s.SetGate(cfg)
+									s.Func(spec)
+								} else {
+									s.Func(spec)
+									s.SetGate(cfg)
+								}
+								logs, _, xerr := exec(s, `try { log("ok:" + f()) } catch (e) { log("err:" + e.message) }`)
+								if xerr != nil {
+									t.Fatalf("script: %v", xerr)
+								}
 
-							// The independent expectation.
-							realAllowed := false
-							switch rm {
-							case realNil:
-								// A Compute function that declares Simulate or NoSimulation
-								// says its real run reaches out (ai spends money and sends
-								// data), so the default no longer frees it.
-								realAllowed = class == Compute && pk == pkAbsent
-							case realAll:
-								realAllowed = class == Read || class == Compute
-							case realReadOnly:
-								realAllowed = class == Read
-							}
-							var wantLog, wantSource string
-							var wantReal int
-							switch {
-							case sc == scAnswers:
-								wantLog, wantSource = "ok:scenario", "scenario"
-							case sc == scErrors:
-								wantLog, wantSource = "err:f: scenario failed", "scenario"
-							case pk == pkAnswers:
-								wantLog, wantSource = "ok:pack", "pack"
-							case pk == pkErrors:
-								wantLog, wantSource = "err:f: pack failed", "pack"
-							case realAllowed:
-								wantLog, wantSource, wantReal = "ok:real", "real", 1
-							default:
-								wantLog, wantSource = "err:f is not available in this run, so it was not called. Do the task without it, or say plainly what you could not do.", "missing"
-							}
-							if realRan != wantReal {
-								t.Fatalf("the real handler ran %d times, want %d (logs %q)", realRan, wantReal, logs)
-							}
-							if realRan > 0 && class != Read && class != Compute {
-								t.Fatalf("class %s ran for real in a simulation", class)
-							}
-							if logs != wantLog {
-								t.Errorf("logs = %q, want %q", logs, wantLog)
-							}
-							p := ev.payload("f")
-							if p == nil || p["simulated"] != wantSource {
-								t.Errorf("event simulated = %v, want %q", p["simulated"], wantSource)
-							}
-							if sc == scAnswers && simulateRan != 0 {
-								t.Error("the pack's Simulate ran although the scenario answered")
-							}
-						})
+								// The independent expectation.
+								realAllowed := false
+								shadowOK := (class == Read || class == External) && sh == shBoth
+								switch rm {
+								case realNil:
+									// A Compute function that declares Simulate or NoSimulation
+									// says its real run reaches out (ai spends money and sends
+									// data), so the default no longer frees it.
+									realAllowed = (class == Compute && pk == pkAbsent) || shadowOK
+								case realAll:
+									realAllowed = class == Compute || shadowOK
+								case realReadOnly:
+									realAllowed = class == Read && shadowOK
+								}
+								// A declared shadow call asks for real before the pack's Simulate.
+								realFirst := realAllowed && class != Compute
+								var wantLog, wantSource string
+								var wantReal int
+								switch {
+								case sc == scAnswers:
+									wantLog, wantSource = "ok:scenario", "scenario"
+								case sc == scErrors:
+									wantLog, wantSource = "err:f: scenario failed", "scenario"
+								case realFirst:
+									wantLog, wantSource, wantReal = "ok:real", "real", 1
+								case pk == pkAnswers:
+									wantLog, wantSource = "ok:pack", "pack"
+								case pk == pkErrors:
+									wantLog, wantSource = "err:f: pack failed", "pack"
+								case realAllowed:
+									wantLog, wantSource, wantReal = "ok:real", "real", 1
+								default:
+									wantLog, wantSource = "err:f is not available in this run, so it was not called. Do the task without it, or say plainly what you could not do.", "missing"
+								}
+								if realRan != wantReal {
+									t.Fatalf("the real handler ran %d times, want %d (logs %q)", realRan, wantReal, logs)
+								}
+								if realRan > 0 && class != Read && class != Compute && class != External {
+									t.Fatalf("class %s ran for real in a simulation", class)
+								}
+								if logs != wantLog {
+									t.Errorf("logs = %q, want %q", logs, wantLog)
+								}
+								p := ev.payload("f")
+								if p == nil || p["simulated"] != wantSource {
+									t.Errorf("event simulated = %v, want %q", p["simulated"], wantSource)
+								}
+								if sc == scAnswers && simulateRan != 0 {
+									t.Error("the pack's Simulate ran although the scenario answered")
+								}
+								if realFirst && simulateRan != 0 {
+									t.Error("the pack's Simulate ran before the declared real read")
+								}
+							})
+						}
 					}
 				}
 			}

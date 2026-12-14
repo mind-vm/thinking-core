@@ -58,6 +58,16 @@ out) declares `NoSimulation` too: Compute runs real in a simulation by default,
 and the declaration is what takes it off that default. A function that reads
 through a driver (`browser.ask`) is `Read`, not Compute, for the same reason.
 
+A shadow run (`Simulation.Shadow` set) reads production for real, so it is the
+one place a simulation runs a Read or External handler, and only one the pack
+declared: `FuncSpec.Shadow` is a reason that names what is read and that it
+leaves nothing behind (no receipt, seen mark, audit entry, quota). The default
+is empty, simulated; `Simulation.Real` can only narrow that, never free a Read.
+An External also needs every target to pass `Shadow.Reach`, per call. Do not
+declare it on a function whose backend you do not own: the host vouches for
+that with `DeclareShadow`. A new Read or External function must be added to
+`TestShadowStanceOfBuiltinPacks` with its answer.
+
 A policy's `Approve` reason is for the model: it is the error the script gets
 when nobody can be asked.
 

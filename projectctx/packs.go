@@ -77,6 +77,24 @@ func discoveryPack(docs []Doc) sandbox.Pack {
 	helpEntries["projectList"] = "projectList() — List this project's instruction files. Returns [{name, bytes, complete}]."
 	helpEntries["projectGet"] = "projectGet(name) — Return one project instruction file in full, by the name projectList() reports."
 
+	listHandler := func(sandbox.Call) (any, error) {
+		b, _ := json.Marshal(list)
+		var out any
+		_ = json.Unmarshal(b, &out)
+		return out, nil
+	}
+	getHandler := func(c sandbox.Call) (any, error) {
+		name := c.String(0)
+		if name == "" {
+			return nil, fmt.Errorf("projectGet: name is required")
+		}
+		if body, ok := resolveDoc(bodies, name); ok {
+			return body, nil
+		}
+		return fmt.Sprintf(
+			"No project instruction file named %q. Call projectList() to see the names.", name), nil
+	}
+
 	return sandbox.Pack{
 		Name:        PackName,
 		Description: "Project instruction files, retrievable in full",
@@ -90,23 +108,12 @@ declare function projectList(): ProjectDoc[];
 declare function projectGet(name: string): string;`,
 		HelpEntries: helpEntries,
 		Funcs: []sandbox.FuncSpec{
-			{Name: "projectList", Class: sandbox.Read, Handler: func(sandbox.Call) (any, error) {
-				b, _ := json.Marshal(list)
-				var out any
-				_ = json.Unmarshal(b, &out)
-				return out, nil
-			}},
-			{Name: "projectGet", Class: sandbox.Read, Handler: func(c sandbox.Call) (any, error) {
-				name := c.String(0)
-				if name == "" {
-					return nil, fmt.Errorf("projectGet: name is required")
-				}
-				if body, ok := resolveDoc(bodies, name); ok {
-					return body, nil
-				}
-				return fmt.Sprintf(
-					"No project instruction file named %q. Call projectList() to see the names.", name), nil
-			}},
+			{Name: "projectList", Class: sandbox.Read, Handler: listHandler,
+				// Pure: the bodies were loaded when the pack was built, so
+				// the answer is the same in a simulation.
+				Simulate: func(c sandbox.Call, _ *sandbox.SimState) (any, error) { return listHandler(c) }},
+			{Name: "projectGet", Class: sandbox.Read, Handler: getHandler,
+				Simulate: func(c sandbox.Call, _ *sandbox.SimState) (any, error) { return getHandler(c) }},
 		},
 	}
 }
