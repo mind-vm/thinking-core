@@ -640,6 +640,11 @@ func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Ag
 	default:
 		return Agent{}, invalidf("unknown origin %q", spec.Origin)
 	}
+	// The column refuses more than 200; saying so here gives an embedder
+	// an error it can act on instead of a failed insert.
+	if len(spec.OriginRef) > 200 {
+		return Agent{}, invalidf("origin_ref is at most 200 characters, got %d", len(spec.OriginRef))
+	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return Agent{}, err

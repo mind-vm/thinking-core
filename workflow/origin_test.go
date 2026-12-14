@@ -175,6 +175,7 @@ func TestOrigin_StartRefusals(t *testing.T) {
 		"child":               {Origin: OriginChild},
 		"webhook not foreign": {Origin: OriginWebhook},
 		"unknown":             {Origin: "x"},
+		"long origin_ref":     {Origin: OriginMCP, OriginRef: strings.Repeat("r", 201)},
 	} {
 		spec.Definition, spec.Input = "w", json.RawMessage(`1`)
 		if _, err := r.eng.Start(context.Background(), r.tenant.ID, spec); !isInvalid(err) {
