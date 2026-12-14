@@ -130,7 +130,9 @@ vor dem Merge behoben:
 
 - **Entwürfe nur mit Mandanten-Token** auf dem Server (Befund aus #163); der
   Plan erlaubte sie dem Simulator.
-- **Sitzung je Token gebaut statt je Anfrage** (Befund aus #162).
+- **Ein Server je MCP-Sitzung, nicht je Anfrage** (Befund aus #162): Das SDK
+  fragt bei jeder Anfrage nach dem Server; gebaut und protokolliert wird er
+  jetzt nur einmal, beim Anlegen der Sitzung.
 - **`--mcp-allowed-origins` ohne Browser-Zugriff**, anders als zuerst
   beschrieben.
 - **Bench:** `gemini-3.5-flash-lite` wird vom Anbieter nicht bedient und fehlt
