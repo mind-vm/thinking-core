@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,14 @@ import (
 
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+// Exit codes of `workflow replay`, the same as simulate and propose-check, so
+// a CI step can tell a regression from a mistake from a broken environment.
+const (
+	exitReplayFailed = 1
+	exitReplayUsage  = 2
+	exitReplayInfra  = 3
 )
 
 const replayUsage = `usage: workflow replay --tenant ID (--scenario FILE | --workflow ID[@VERSION]) [--definition FILE]
@@ -36,6 +45,10 @@ with the tenant token or the replay or shadow role. --wait is how long to wait
 for the runs (default 60s); the replay goes on after, and is read with
 GET /v1/replays/ID.
 
+exit codes: 0 every run matches the record, 1 a run left the record or failed,
+2 usage or a file that does not parse, 3 the engine could not carry it out or
+--wait ran out (the replay goes on).
+
 flags:
 `
 
@@ -43,7 +56,15 @@ flags:
 // person at the terminal holds the database URL, which is more than the
 // tenant token or role the API route would ask for. A worker process must be
 // running; the command only queues and waits.
-func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) error {
+func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) int {
+	code, err := replayCommand(ctx, args, stdout, stderr, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "workflow: %v\n", err)
+	}
+	return code
+}
+
+func replayCommand(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) (int, error) {
 	fs := newFlags("replay", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, replayUsage); fs.PrintDefaults() }
 	tenant := fs.String("tenant", "", "tenant id")
@@ -58,17 +79,20 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 	var instances stringList
 	fs.Var(&instances, "instance", "an ended instance to replay (repeatable)")
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return exitReplayUsage, nil
 	}
 	usage := errors.New(replayUsage[:len(replayUsage)-len("\nflags:\n")])
 	if *tenant == "" || (*scen == "") == (*wf == "") || fs.NArg() != 0 {
-		return usage
+		return exitReplayUsage, usage
 	}
 	if *limit != 0 && *since == "" {
-		return errors.New("--limit needs --since: it bounds a window")
+		return exitReplayUsage, errors.New("--limit needs --since: it bounds a window")
 	}
 	if len(instances) > 0 && (*since != "" || *until != "" || *limit != 0) {
-		return errors.New("name instances or a window, not both")
+		return exitReplayUsage, errors.New("name instances or a window, not both")
 	}
 
 	var sc *scenario.Scenario
@@ -79,35 +103,35 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 	} else {
 		raw, err := os.ReadFile(*scen)
 		if err != nil {
-			return err
+			return exitReplayUsage, err
 		}
 		var perr error
 		if sc, perr = scenario.Parse(raw); perr != nil {
-			return fmt.Errorf("%s: %w", *scen, perr)
+			return exitReplayUsage, fmt.Errorf("%s: %w", *scen, perr)
 		}
 	}
 	req := workflow.ReplayRequest{Scenario: sc, Instances: instances}
 	if *defFile != "" {
 		d, err := readSimDefinition(*defFile)
 		if err != nil {
-			return err
+			return exitReplayUsage, err
 		}
 		req.Definition = &d
 	}
 	now := time.Now()
 	if *since != "" || *until != "" {
 		if *since == "" {
-			return errors.New("--until needs --since")
+			return exitReplayUsage, errors.New("--until needs --since")
 		}
 		w := &workflow.ShadowWindow{Limit: *limit}
 		var err error
 		if w.Since, err = windowTime("--since", *since, now); err != nil {
-			return err
+			return exitReplayUsage, err
 		}
 		w.Until = now
 		if *until != "" {
 			if w.Until, err = windowTime("--until", *until, now); err != nil {
-				return err
+				return exitReplayUsage, err
 			}
 		}
 		req.Window = w
@@ -115,33 +139,33 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 
 	eng, closeFn, err := adminEngineWith(ctx, opts)
 	if err != nil {
-		return err
+		return exitReplayInfra, err
 	}
 	defer closeFn()
 	actor := workflow.Actor{Name: "cli", Admin: true}
 	rec, err := eng.StartReplay(ctx, *tenant, actor, req)
 	if err != nil {
-		return err
+		return exitReplayInfra, err
 	}
 	fmt.Fprintf(stderr, "replay %s queued: %d run(s); it expires %s\n", rec.ID, rec.Runs, rec.ExpiresAt.Format(time.RFC3339))
 
 	deadline := time.Now().Add(*waitFor)
 	for rec.Status != workflow.SimDone && rec.Status != workflow.SimFailed {
 		if !time.Now().Add(250 * time.Millisecond).Before(deadline) {
-			return fmt.Errorf("replay %s is %s (%d of %d runs finished) after %s; it goes on, read it with GET /v1/replays/%s",
+			return exitReplayInfra, fmt.Errorf("replay %s is %s (%d of %d runs finished) after %s; it goes on, read it with GET /v1/replays/%s",
 				rec.ID, rec.Status, rec.FinishedRuns, rec.Runs, *waitFor, rec.ID)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return exitReplayInfra, ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 		if rec, err = eng.ReplayRun(ctx, *tenant, actor, rec.ID); err != nil {
-			return err
+			return exitReplayInfra, err
 		}
 	}
 	if rec.Status == workflow.SimFailed || rec.Result == nil {
-		return fmt.Errorf("replay %s failed: %s", rec.ID, rec.Failure)
+		return exitReplayInfra, fmt.Errorf("replay %s failed: %s", rec.ID, rec.Failure)
 	}
 
 	diverged := 0
@@ -156,7 +180,7 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 
 	b, err := json.MarshalIndent(rec.Result, "", "  ")
 	if err != nil {
-		return err
+		return exitReplayInfra, err
 	}
 	b = append(b, '\n')
 	if *out != "" {
@@ -165,12 +189,13 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 		_, err = stdout.Write(b)
 	}
 	if err != nil {
-		return err
+		return exitReplayInfra, err
 	}
 	if diverged > 0 {
-		return fmt.Errorf("%d of %d runs left the record or failed", diverged, len(rec.Result.Runs))
+		fmt.Fprintf(stderr, "%d of %d runs left the record or failed\n", diverged, len(rec.Result.Runs))
+		return exitReplayFailed, nil
 	}
-	return nil
+	return 0, nil
 }
 
 // replayRunLines is the one place a replay run is written as text: the verdict

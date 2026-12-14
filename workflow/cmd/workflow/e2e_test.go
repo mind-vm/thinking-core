@@ -1448,7 +1448,7 @@ func TestShadowCLI(t *testing.T) {
 func TestReplayCLI(t *testing.T) {
 	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
 	base := st.server()
-	st.worker(nil)
+	worker := st.worker(nil)
 
 	code := `const r = countWrite("a"); return {r};`
 	def := map[string]any{"kind": "workflow", "code": code, "packs": []string{"countWrite"}}
@@ -1475,7 +1475,7 @@ func TestReplayCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errs, err := st.runBin(st.countBin, append(args, "--out", rep)...)
-	if err != nil {
+	if err != nil || exitCode(err) != 0 {
 		t.Fatalf("replay: %v\n%s", err, errs)
 	}
 	if !strings.Contains(errs, "rp run 1: pass completed") || !strings.Contains(errs, src.ID) ||
@@ -1521,7 +1521,7 @@ func TestReplayCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, errs, err = st.runBin(st.countBin, append(args, "--definition", v2)...)
-	if err == nil || !strings.Contains(errs, "replay: leaves the record at call 0 (was countWrite with other arguments, now countWrite)") {
+	if exitCode(err) != 1 || !strings.Contains(errs, "replay: leaves the record at call 0 (was countWrite with other arguments, now countWrite)") {
 		t.Errorf("draft: err %v, stderr %q", err, errs)
 	}
 
@@ -1541,22 +1541,44 @@ func TestReplayCLI(t *testing.T) {
 	for what, tc := range map[string]struct {
 		args []string
 		want string
+		code int
 	}{
-		"no source":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf"}, "a replay needs ended instances"},
-		"no workflow": {[]string{"replay", "--tenant", st.tenant}, "usage: workflow replay"},
-		"both":        {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--scenario", scn}, "usage: workflow replay"},
-		"limit alone": {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--limit", "3"}, "--limit needs --since"},
-		"both forms":  {append(append([]string{}, args...), "--since", "24h"), "instances or a window"},
-		"bad since":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--since", "yesterday"}, "--since"},
+		"no source":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf"}, "a replay needs ended instances", 3},
+		"no workflow": {[]string{"replay", "--tenant", st.tenant}, "usage: workflow replay", 2},
+		"both":        {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--scenario", scn}, "usage: workflow replay", 2},
+		"limit alone": {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--limit", "3"}, "--limit needs --since", 2},
+		"both forms":  {append(append([]string{}, args...), "--since", "24h"), "instances or a window", 2},
+		"bad since":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--since", "yesterday"}, "--since", 2},
 	} {
-		if _, errs, err := st.runBin(st.countBin, tc.args...); err == nil || !strings.Contains(errs, tc.want) {
-			t.Errorf("%s: err %v, stderr %q, want %q", what, err, errs, tc.want)
+		if _, errs, err := st.runBin(st.countBin, tc.args...); exitCode(err) != tc.code || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: err %v, stderr %q, want exit %d and %q", what, err, errs, tc.code, tc.want)
 		}
 	}
-	if _, errs, err := st.runBin(st.realBin, args...); err == nil || !strings.Contains(errs, "countWrite") {
+	if _, errs, err := st.runBin(st.realBin, args...); exitCode(err) != 3 || !strings.Contains(errs, "countWrite") {
 		t.Errorf("stock binary with a host pack: err %v, stderr %q, want the pack refused", err, errs)
 	}
 	if out, _, err := st.runBin(st.realBin, "help"); err != nil || !strings.Contains(out, "replay --tenant") {
 		t.Errorf("help does not list replay: %v", err)
 	}
+
+	// With no worker the runs never finish: --wait runs out, exit 3, and the
+	// replay stays queued. The worker is the one this test started.
+	_ = worker.cmd.Process.Signal(os.Interrupt)
+	<-worker.done
+	_, errs, err = st.runBin(st.countBin, "replay", "--tenant", st.tenant, "--workflow", "wf", "--instance", src.ID, "--wait", "1s")
+	if exitCode(err) != 3 || !strings.Contains(errs, "it goes on") {
+		t.Errorf("no worker: err %v, stderr %q, want exit 3 and the replay going on", err, errs)
+	}
+}
+
+// exitCode is the status a finished command ended with: 0 for no error.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	if err != nil {
+		return -1
+	}
+	return 0
 }
