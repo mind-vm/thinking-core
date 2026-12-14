@@ -5,6 +5,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -82,6 +83,11 @@ type loopEnv struct {
 	// entropy is where script seeds come from; nil is crypto/rand. One reader
 	// per loop and never shared: the loop reads it without a lock.
 	entropy io.Reader
+	// ownAI is set by buildLoop when the sandbox was given the engine's own
+	// ai pack, which is what tells a simulation that a function named "ai" is
+	// the metered one. A host can bind any function to that name, so the name
+	// alone never frees it. nil is not tracked (production).
+	ownAI *atomic.Bool
 }
 
 // loopFor builds the loop for one phase of one agent. It is built per phase,
@@ -177,6 +183,24 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) {
 			return []sandbox.Pack{sandbox.InputPack(sandbox.SuspendForInput())}, nil
 		},
+	}
+	// Only the engine's default ai capability is marked. A host capability
+	// under "ai", or a host function named ai in another capability, leaves
+	// the flag unset: the sandbox panics on a duplicate function name, so when
+	// the flag is set the name belongs to the engine's pack and to nothing else.
+	_, hostCap := o.Capabilities["ai"]
+	_, hostEffect := o.Effects["ai"]
+	if c, ok := caps["ai"]; ok && env.ownAI != nil && !hostCap && !hostEffect {
+		inner := c.Build
+		flag := env.ownAI
+		c.Build = func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
+			packs, err := inner(bc)
+			if err == nil && len(packs) > 0 {
+				flag.Store(true)
+			}
+			return packs, err
+		}
+		caps["ai"] = c
 	}
 	names := make([]string, 0, len(caps))
 	for n := range caps {

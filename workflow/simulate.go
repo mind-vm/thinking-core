@@ -237,7 +237,7 @@ func redactReport(o *Options, rep *scenario.Report) (*scenario.Report, error) {
 // the model. In scripted mode the client behind ai() is the scenario's own,
 // and a real ai() would eat the replies the agent's loop is waiting for.
 // Read is never real here, so a pack's Read is a gap until a scenario or the
-// pack answers it. Set once more in 2.2 when model probes exist.
+// pack answers it.
 func simReal(sp sandbox.FuncSpec) bool {
 	if sp.Class != sandbox.Compute || sp.Simulate != nil || sp.NoSimulation != "" {
 		return false
@@ -247,17 +247,19 @@ func simReal(sp sandbox.FuncSpec) bool {
 
 // shadowReal is simReal for a shadow run. Compute is as in any simulation, and
 // ai/aiJSON join it when the run has a real model: they spend money, so only a
-// run that metered a client may free them. Read and External are left to the
+// run that metered a client may free them, and only when the engine's own ai
+// pack built them (ownAI): a host function that merely carries the name would
+// otherwise run on a backend nobody meters. Read and External are left to the
 // core, which frees one only when its pack declared it safe; Write and
 // Irreversible stay false so no predicate here can free them.
-func shadowReal(realModel bool) func(sandbox.FuncSpec) bool {
+func shadowReal(realModel bool, ownAI *atomic.Bool) func(sandbox.FuncSpec) bool {
 	return func(sp sandbox.FuncSpec) bool {
 		switch sp.Class {
 		case sandbox.Read, sandbox.External:
 			return true
 		case sandbox.Compute:
 			if sp.Name == "ai" || sp.Name == "aiJSON" {
-				return realModel
+				return realModel && ownAI != nil && ownAI.Load()
 			}
 			return simReal(sp)
 		}
@@ -403,7 +405,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			wrapPolicy = func(p sandbox.Policy) sandbox.Policy { return judge.wrapPolicy(rec.wrapPolicy(p)) }
 			entropy = replayEntropy(in.replayRun.Seed, entropy)
 		}
+		ownAI := &atomic.Bool{}
 		l := buildLoop(o, ag, def, loopEnv{
+			ownAI:       ownAI,
 			client:      client,
 			sessions:    sessions,
 			steps:       steps,
@@ -413,7 +417,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			rules:       func(context.Context) (tenantPolicy, error) { return pol, nil },
 			stage:       stage,
 			observer:    rec,
-			simulation:  simulationFor(in, simulator, st, shadowClient != nil),
+			simulation:  simulationFor(in, simulator, st, shadowClient != nil, ownAI),
 			wrapBuilder: rec.wrapBuilder,
 			wrapPolicy:  wrapPolicy,
 			now:         clock.Now,
@@ -591,10 +595,10 @@ func simScope(in SimulationInput) string {
 }
 
 // simulationFor is the gate's simulation for a run and for each child of it.
-func simulationFor(in SimulationInput, answers sandbox.Simulator, st *sandbox.SimState, realModel bool) *sandbox.Simulation {
+func simulationFor(in SimulationInput, answers sandbox.Simulator, st *sandbox.SimState, realModel bool, ownAI *atomic.Bool) *sandbox.Simulation {
 	sim := &sandbox.Simulation{Scenario: answers, State: st, Real: simReal}
 	if in.shadowRun != nil {
-		sim.Real = shadowReal(realModel)
+		sim.Real = shadowReal(realModel, ownAI)
 		sim.Shadow = &sandbox.Shadow{Reach: hostIn(in.shadowRun.Hosts)}
 	}
 	return sim

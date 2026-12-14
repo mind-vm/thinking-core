@@ -454,6 +454,8 @@ func TestShadow_HostInComparesTheParsedHostExactly(t *testing.T) {
 // simulation; the predicate says no as well, so neither layer is the only one
 // standing between a shadow run and a mail.
 func TestShadow_RealPredicate(t *testing.T) {
+	own := &atomic.Bool{}
+	own.Store(true)
 	for _, c := range []struct {
 		spec      sandbox.FuncSpec
 		withModel bool
@@ -467,7 +469,7 @@ func TestShadow_RealPredicate(t *testing.T) {
 		{sandbox.FuncSpec{Name: "pure", Class: sandbox.Compute}, false, true},
 		{sandbox.FuncSpec{Name: "other", Class: sandbox.Compute, NoSimulation: "reaches out"}, true, false},
 	} {
-		if got := shadowReal(c.withModel)(c.spec); got != c.want {
+		if got := shadowReal(c.withModel, own)(c.spec); got != c.want {
 			t.Errorf("shadowReal(model=%v)(%s %v) = %v, want %v", c.withModel, c.spec.Name, c.spec.Class, got, c.want)
 		}
 	}

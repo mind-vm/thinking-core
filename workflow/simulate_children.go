@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -531,7 +532,9 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 	ag := Agent{ID: session, TenantID: simSession, DefinitionID: def.ID, DefinitionVersion: def.Version,
 		ParentID: simSession, ParentSources: sp.Sources}
 	stage := &effectStage{}
+	ownAI := &atomic.Bool{}
 	l := buildLoop(r.o, ag, def, loopEnv{
+		ownAI:       ownAI,
 		client:      model,
 		sessions:    r.sessions,
 		steps:       r.steps,
@@ -541,7 +544,7 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 		rules:       func(context.Context) (tenantPolicy, error) { return r.pol, nil },
 		stage:       stage,
 		observer:    rec,
-		simulation:  simulationFor(r.in, r.answers, r.st, childOnRealClient),
+		simulation:  simulationFor(r.in, r.answers, r.st, childOnRealClient, ownAI),
 		wrapBuilder: rec.wrapBuilder,
 		wrapPolicy:  rec.wrapPolicy,
 		now:         r.clock.Now,
