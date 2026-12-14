@@ -187,7 +187,7 @@ func TestSimulationsQuotaAndBadRequests(t *testing.T) {
 		"an agent that does not exist":          {e.tokenB, map[string]any{"scenario_yaml": pongYAML}, "no definition"},
 		"a draft without a model":               {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "definition": map[string]any{"id": "x"}}, "model"},
 		"a draft naming a pack nobody provides": {e.tokenB, map[string]any{"scenario_yaml": pongYAML, "definition": map[string]any{"model": "m", "packs": []string{"countWrte"}}}, "countWrte"},
-		"model: real":                           {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "model: real\n"}, "2.2"},
+		"model: real":                           {e.tokenB, map[string]any{"scenario_yaml": pongYAML + "model: real\n"}, "a model probe needs probe"},
 	} {
 		var er simView
 		if code := e.call(c.tok, "POST", "/v1/simulations", c.body, &er); code != http.StatusBadRequest || !strings.Contains(er.Error, c.want) {

@@ -53,6 +53,16 @@ type SimulationInput struct {
 	// without it a stub is delivered as the plain text it is.
 	Agents map[string]Definition
 
+	// Probe is what a model probe spends with: the real model and a cap. A
+	// scenario with model: real is refused without it, and Options.LLM is never
+	// a substitute: the authoring facade and the proposal check call Simulate
+	// with the worker's options, and a client there would let an assistant's
+	// scenario spend the tenant's money.
+	Probe *Probe
+
+	// probeRun is Probe once Simulate has put a meter in front of it, per run.
+	probeRun *realModel
+
 	// shadowRun is set only by the engine's shadow path, never by a caller of
 	// Simulate: what a shadow run may read for real is a decision about a
 	// tenant and its money, and a field a scenario file could reach would let
@@ -93,6 +103,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	}
 	if in.Scenario.Replay != nil {
 		return nil, ErrReplayScenario
+	}
+	if err := checkProbeInput(in); err != nil {
+		return nil, err
 	}
 	// A scenario that says workflow: and a definition that is an agent (or the
 	// reverse) would run one thing and check the expectations of another.
@@ -143,6 +156,12 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 		return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
 	}
 	op := withSimDefaults(o)
+	if in.Scenario.IsProbe() {
+		if err := checkProbeDefinition(in); err != nil {
+			return nil, err
+		}
+		return simulateProbe(ctx, op, in)
+	}
 	runs := max(in.Runs, 1)
 
 	results := make([]scenario.Result, 0, runs)
@@ -335,9 +354,9 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		judge = newReplayJudge(in.replayRun)
 	}
 	model := scenario.NewScriptedLLM(sc.LLM)
-	var shadowClient *countingClient
-	if in.shadowRun != nil && in.shadowRun.Client != nil {
-		shadowClient = &countingClient{Client: in.shadowRun.Client, usage: &usage{}, forDef: in.shadowRun.ClientFor}
+	var realClient *countingClient
+	if rm := in.realModel(); rm != nil {
+		realClient = &countingClient{Client: rm.Client, usage: &usage{}, forDef: rm.ClientFor}
 	}
 	steps := agentloopmem.NewStepStore()
 	rec := newSimRecorder(steps)
@@ -377,8 +396,8 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			ag.RunVersion = h.runVersion
 		}
 		var client llm.Client = model
-		if shadowClient != nil {
-			client = shadowClient
+		if realClient != nil {
+			client = realClient
 		}
 		if h.wrapClient != nil {
 			client = h.wrapClient(client)
@@ -387,7 +406,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		wfStage = stage
 		run = &simRun{
 			o: o, in: in, sc: sc, pol: pol, answers: answers, clock: clock, st: st,
-			sessions: sessions, steps: steps, rec: rec, shadowClient: shadowClient,
+			sessions: sessions, steps: steps, rec: rec, realClient: realClient,
 		}
 		if run.sigs, err = newSimSignals(o, sc, def); err != nil {
 			fail("%v", err)
@@ -417,7 +436,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			rules:       func(context.Context) (tenantPolicy, error) { return pol, nil },
 			stage:       stage,
 			observer:    rec,
-			simulation:  simulationFor(in, simulator, st, shadowClient != nil, ownAI),
+			simulation:  simulationFor(in, simulator, st, realClient != nil, ownAI),
 			wrapBuilder: rec.wrapBuilder,
 			wrapPolicy:  wrapPolicy,
 			now:         clock.Now,
@@ -504,8 +523,8 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	isEffect := func(name string) bool { _, ok := o.Effects[name]; return ok }
 	res.Calls, res.Effects, res.Gaps = rec.report(isEffect)
 	modelCalls := model.Calls()
-	if shadowClient != nil {
-		modelCalls += int(shadowClient.calls.Load())
+	if realClient != nil {
+		modelCalls += int(realClient.calls.Load())
 	}
 	if run != nil {
 		modelCalls += run.merge(&res, isEffect)
@@ -527,10 +546,10 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		res.Unused = run.unusedAgents(res.Unused)
 	}
 	res.Model = scenario.ModelUsage{Calls: modelCalls}
-	if shadowClient != nil {
+	if realClient != nil {
 		// Tokens of the real model; the engine fills CostMicros from its meter,
 		// which prices them, so a shadow run reports one cost field.
-		res.Model.InputTokens, res.Model.OutputTokens = int(shadowClient.inTokens.Load()), int(shadowClient.outTokens.Load())
+		res.Model.InputTokens, res.Model.OutputTokens = int(realClient.inTokens.Load()), int(realClient.outTokens.Load())
 	}
 	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(simStart(in)).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
 	res.World = clipWorld(world)
@@ -574,6 +593,27 @@ type shadowRun struct {
 	Start time.Time
 }
 
+// realModel is the model a run asks for real, shared by a shadow run and a
+// probe: both meter their calls, and a child must be priced by its own
+// definition, so the seam is the same.
+type realModel struct {
+	// Client is the real model, metered by the caller.
+	Client llm.Client
+	// ClientFor, when set, is the real model of one child (see shadowRun).
+	ClientFor func(Definition) llm.Client
+}
+
+// realModel is what the run asks for real, if anything.
+func (in SimulationInput) realModel() *realModel {
+	switch {
+	case in.probeRun != nil:
+		return in.probeRun
+	case in.shadowRun != nil && in.shadowRun.Client != nil:
+		return &realModel{Client: in.shadowRun.Client, ClientFor: in.shadowRun.ClientFor}
+	}
+	return nil
+}
+
 // simStart is the virtual clock's start: the source instance's creation in a
 // shadow run, else the scenario's.
 func simStart(in SimulationInput) time.Time {
@@ -600,6 +640,10 @@ func simulationFor(in SimulationInput, answers sandbox.Simulator, st *sandbox.Si
 	if in.shadowRun != nil {
 		sim.Real = shadowReal(realModel, ownAI)
 		sim.Shadow = &sandbox.Shadow{Reach: hostIn(in.shadowRun.Hosts)}
+	} else if in.probeRun != nil {
+		// No Shadow: a probe asks the real model about a made-up world, so no
+		// Read or External is ever real, however its pack declared itself.
+		sim.Real = probeReal(realModel, ownAI)
 	}
 	return sim
 }

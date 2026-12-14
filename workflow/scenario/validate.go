@@ -12,10 +12,11 @@ import (
 	"time"
 )
 
-// modelProbeMsg is why `model: real` is refused: a scenario that quietly ran
-// scripted when the author asked for a real model would pass for the wrong
-// reason.
-const modelProbeMsg = "model probes arrive in phase 2.2; use model: scripted with an llm: list"
+// modelProbeMsg is why `model: real` without a probe block is refused: a
+// scenario that quietly ran scripted when the author asked for a real model
+// would pass for the wrong reason, and one real run proves little because the
+// model's answers vary.
+const modelProbeMsg = "a model probe needs probe: {runs, pass}; the model's answers vary, so the file says how many of N runs must pass"
 
 // Validate checks everything that can be checked without the agent's
 // definition or its sandbox. Typos in function names are the driver's job: it
@@ -85,6 +86,9 @@ func (s *Scenario) Validate() error {
 	if s.Replay != nil {
 		validateReplay(s, wf, add)
 	}
+	if s.Probe != nil {
+		validateProbe(s, add)
+	}
 	switch s.ModelKind() {
 	case ModelScripted:
 		// A workflow's script is its author's: the model is never asked, so a
@@ -93,7 +97,7 @@ func (s *Scenario) Validate() error {
 			add("llm", "model scripted needs at least one reply")
 		}
 	case ModelReal:
-		if s.Shadow == nil && s.Replay == nil {
+		if s.Shadow == nil && s.Replay == nil && s.Probe == nil {
 			add("model", "%s", modelProbeMsg)
 		}
 	default:
@@ -449,6 +453,37 @@ func validateShadow(s *Scenario, wf bool, add func(path, format string, args ...
 		if h == "" || strings.ContainsAny(h, "/:@ \\\t\n?#") {
 			add("shadow.hosts["+strconv.Itoa(i)+"]", "%q is not a bare host name (no scheme, port, path or user)", h)
 		}
+	}
+}
+
+// validateProbe is what a probe may not say. It asks the real model, so a
+// scripted list would be dead text, and a shadow, replay or case file reads
+// production or records one: a probe measures a model against a made-up world.
+func validateProbe(s *Scenario, add func(path, format string, args ...any)) {
+	p := s.Probe
+	if p.Runs < 1 || p.Runs > MaxProbeRuns {
+		add("probe.runs", "must be between 1 and %d, got %d", MaxProbeRuns, p.Runs)
+	}
+	if p.Pass != nil && (*p.Pass < 0 || *p.Pass > p.Runs) {
+		add("probe.pass", "must be between 0 and runs (%d), got %d", p.Runs, *p.Pass)
+	}
+	if p.MaxCostMicros < 0 {
+		add("probe.max_cost_micros", "must not be negative")
+	}
+	if s.Model != ModelReal {
+		add("probe", "a probe asks the real model; set model: real")
+	}
+	if s.Shadow != nil {
+		add("probe", "probe and shadow are exclusive: a shadow run replays production inputs, a probe a made-up one")
+	}
+	if s.Replay != nil {
+		add("probe", "probe and replay are exclusive: a replay never asks a model")
+	}
+	if s.Case != nil {
+		add("probe", "a probe cannot be a case exported from production")
+	}
+	if len(s.LLM) > 0 {
+		add("llm", "a probe asks the real model; remove llm")
 	}
 }
 

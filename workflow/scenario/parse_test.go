@@ -202,7 +202,7 @@ func TestValidate(t *testing.T) {
 		{"agent and definition", func(s *Scenario) { s.Definition = json.RawMessage(`{}`) }, "exclusive"},
 		{"inline definition", func(s *Scenario) { s.Agent = ""; s.Definition = json.RawMessage(`{}`) }, ""},
 		{"no input", func(s *Scenario) { s.Input = nil }, "input: is required"},
-		{"real model", func(s *Scenario) { s.Model = "real" }, "model probes arrive in phase 2.2"},
+		{"real model", func(s *Scenario) { s.Model = "real" }, "a model probe needs probe"},
 		{"unknown model", func(s *Scenario) { s.Model = "gpt" }, `"gpt" is not scripted or real`},
 		{"scripted without llm", func(s *Scenario) { s.LLM = nil }, "llm: model scripted needs"},
 		{"empty llm reply", func(s *Scenario) { s.LLM = []LLMReply{{}} }, "llm[0]: needs script or text"},
