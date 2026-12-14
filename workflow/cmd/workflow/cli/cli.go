@@ -84,6 +84,8 @@ commands:
                                    send a signal to a waiting workflow instance, by id or by its key
   shadow --tenant ID --scenario FILE [--instance ID]... | [--since 24h [--until T] [--limit N]] [--wait 60s]
                                    replay real instances through a shadow scenario on the real model
+  replay --tenant ID (--scenario FILE | --workflow ID[@V]) [--instance ID]... | [--since 24h [--until T] [--limit N]] [--wait 60s]
+                                   run a workflow again over ended instances and say where it leaves their record
   tenant shadow-budget --tenant ID (--micros N | --clear)
                                    set what the tenant's shadow runs may spend a month
   migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
@@ -134,6 +136,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
 	case "shadow":
 		err = runShadow(ctx, args[1:], stdout, stderr, opts)
+	case "replay":
+		err = runReplay(ctx, args[1:], stdout, stderr, opts)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "propose-check":
