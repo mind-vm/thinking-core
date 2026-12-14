@@ -462,15 +462,14 @@ func TestProbe_ProviderFailureIsIncompleteNotMissed(t *testing.T) {
 	}
 }
 
-// Until the server has a probe budget, a probe is not queued at all: a queued
-// one would only fail in the worker, and the first server path that spends
-// should come with its ledger.
-func TestProbe_StartSimulationRefusesAProbe(t *testing.T) {
+// A tenant with no probe budget (the default) cannot queue a probe: unset is
+// not unlimited, and a queued one would only fail in the worker.
+func TestProbe_StartSimulationRefusesAProbeWithoutABudget(t *testing.T) {
 	s := newSimAPI(t, nil)
 	sc := shadowScenario(t, "name: p\nagent: thinker\ninput: x\nmodel: real\nprobe: {runs: 2}\n")
 	_, err := s.eng.StartSimulation(context.Background(), s.tenant.ID, s.actor, SimulationRequest{Scenario: sc})
 	var inv *InvalidError
-	if !errors.As(err, &inv) || !strings.Contains(err.Error(), "workflow simulate --probe") {
+	if !errors.As(err, &inv) || !strings.Contains(err.Error(), "workflow tenant probe-budget") {
 		t.Fatalf("err = %v", err)
 	}
 	if n := s.count(`SELECT count(*) FROM simulations`); n != 0 {

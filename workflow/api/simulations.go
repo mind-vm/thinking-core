@@ -53,10 +53,22 @@ type simulationJSON struct {
 	StartedAt    *time.Time             `json:"started_at,omitempty"`
 	FinishedAt   *time.Time             `json:"finished_at,omitempty"`
 	Result       *scenario.Report       `json:"result,omitempty"`
+	// Probe is present for a model probe: the passes it needs, and its verdict
+	// (met, missed or incomplete) once it is done.
+	Probe *probeJSON `json:"probe,omitempty"`
+}
+
+type probeJSON struct {
+	Required int    `json:"required"`
+	Verdict  string `json:"verdict,omitempty"`
 }
 
 func simulationOf(r workflow.SimulationRecord) simulationJSON {
-	return simulationJSON{ID: r.ID, Status: r.Status, Scenario: r.Scenario, CreatedBy: r.CreatedBy, Runs: r.Runs,
+	var probe *probeJSON
+	if r.Probe != nil {
+		probe = &probeJSON{Required: r.Probe.Required, Verdict: r.Probe.Verdict}
+	}
+	return simulationJSON{Probe: probe, ID: r.ID, Status: r.Status, Scenario: r.Scenario, CreatedBy: r.CreatedBy, Runs: r.Runs,
 		FinishedRuns: r.FinishedRuns, Passed: r.Passed, Failure: r.Failure, Definition: r.Definition,
 		CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Result: r.Result}
 }

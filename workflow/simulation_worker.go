@@ -41,10 +41,11 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 	var srcJSON *string
 	var hosts []string
 	var runs int
+	var passRequired *int
 	err := e.pool.QueryRow(ctx,
-		`SELECT scenario::text, definition::text, policy::text, runs, kind, sources::text, hosts, tenant_id::text
+		`SELECT scenario::text, definition::text, policy::text, runs, kind, sources::text, hosts, tenant_id::text, pass_required
 		 FROM simulations WHERE id = $1`, args.SimulationID).
-		Scan(&scJSON, &defJSON, &polJSON, &runs, &kind, &srcJSON, &hosts, &tenant)
+		Scan(&scJSON, &defJSON, &polJSON, &runs, &kind, &srcJSON, &hosts, &tenant, &passRequired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The tenant (and with it the simulation) was deleted: nothing will
 		// ever read this run.
@@ -91,7 +92,11 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 		}
 		res, err = e.shadowJob(ctx, args, scJSON, defJSON, polJSON, tenant, hosts, sources)
 	default:
-		res, err = e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
+		if passRequired != nil {
+			res, err = e.probeJob(ctx, args, scJSON, defJSON, polJSON, tenant)
+		} else {
+			res, err = e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
+		}
 	}
 	if err == nil && ctx.Err() != nil {
 		// The job was cancelled (shutdown) and the run with it: what it
@@ -161,7 +166,7 @@ func (e *Engine) shadowJob(ctx context.Context, args SimulationRunArgs, scJSON, 
 	}
 	var total atomic.Int64
 	meterFor := func(def Definition) llm.Client {
-		return e.newShadowMeter(tenant, args.SimulationID, def, e.opts.LLM, &total)
+		return e.newRealMeter(meterShadow, tenant, args.SimulationID, def, e.opts.LLM, &total)
 	}
 	def := doc.definition()
 	sr.Client, sr.ClientFor = meterFor(def), meterFor
@@ -191,6 +196,70 @@ func (e *Engine) shadowJob(ctx context.Context, args SimulationRunArgs, scJSON, 
 		out.Diff = &d
 	}
 	return out, nil
+}
+
+// probeJob runs one run of a model probe: the stored scenario on the real model
+// through the probe meter, with no Shadow, so no Read or External is ever real.
+// It ends a run in error, not in a miss, whenever the model could not be asked
+// (the budget, a provider failure, a provider that reports no usage): a miss
+// would blame the prompt for an empty ledger. This is the rule simulateProbe
+// applies offline, and the two must agree.
+func (e *Engine) probeJob(ctx context.Context, args SimulationRunArgs, scJSON, defJSON, polJSON, tenant string) (res scenario.Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if e.hooks.beforeSimulate != nil {
+		e.hooks.beforeSimulate(args.SimulationID, args.Run)
+	}
+	if e.opts.LLM == nil {
+		return res, errors.New("this engine has no model client (Options.LLM), which a model probe needs")
+	}
+	sc, err := scenario.Parse([]byte(scJSON))
+	if err != nil {
+		return res, fmt.Errorf("stored scenario: %w", err)
+	}
+	doc, agents, err := readSnapshot(defJSON)
+	if err != nil {
+		return res, fmt.Errorf("stored definition: %w", err)
+	}
+	if _, err := parseTenantPolicy(json.RawMessage(polJSON)); err != nil {
+		return res, err
+	}
+	var total atomic.Int64
+	var blind atomic.Bool
+	notes := newProbeRunMeter(nil, nil)
+	meterFor := func(def Definition) llm.Client {
+		m := e.newRealMeter(meterProbe, tenant, args.SimulationID, def, e.opts.LLM, &total)
+		m.notes, m.blind = notes, &blind
+		if sc.Probe != nil && sc.Probe.MaxCostMicros > 0 {
+			m.probeMax = &sc.Probe.MaxCostMicros
+		}
+		return m
+	}
+	def := doc.definition()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go e.watchShadow(ctx, args.SimulationID, cancel)
+
+	o := withSimDefaults(e.opts)
+	in := SimulationInput{Scenario: sc, Definition: def, Policy: json.RawMessage(polJSON), Agents: agents,
+		probeRun: &realModel{Client: meterFor(def), ClientFor: meterFor}}
+	res = simulateRun(ctx, o, in, args.Run)
+	res.Model.CostMicros = total.Load()
+	if err := notes.budgetErr(); err != nil && res.Status != scenario.StatusError {
+		res.Status, res.Failure = scenario.StatusError, fmt.Sprintf("the model could not be asked: %v", err)
+	} else if err := notes.firstErr(); err != nil && (res.Status == scenario.StatusFailed || res.Status == scenario.StatusPaused) {
+		res.Status, res.Failure = scenario.StatusError, fmt.Sprintf("the model could not be asked: %v", err)
+	}
+
+	rep, err := redactReport(o, scenario.NewReport(sc.Name, scenario.DefinitionRef{}, []scenario.Result{res}))
+	if err != nil {
+		return res, err
+	}
+	return rep.Runs[0], nil
 }
 
 // simulateJob runs the stored scenario once. A panic is an error, not a dead

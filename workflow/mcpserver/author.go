@@ -261,6 +261,12 @@ func (s *server) startSimulation(ctx context.Context, c caller, in startSimArgs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: scenario: %v", workflow.ErrInvalid, err)
 	}
+	if sc.Probe != nil || sc.Model == scenario.ModelReal {
+		// Refused before the engine so that no row is written; the engine would
+		// refuse the assistant's actor too, but a probe is never an MCP client's
+		// to start.
+		return nil, fmt.Errorf("%w: scenario: a model probe spends the tenant's money; start it with the API or `workflow simulate --probe`", workflow.ErrInvalid)
+	}
 	rec, err := s.eng.StartSimulation(ctx, c.tenant, c.actor, workflow.SimulationRequest{Scenario: sc, Runs: in.Runs})
 	if err != nil {
 		return nil, err

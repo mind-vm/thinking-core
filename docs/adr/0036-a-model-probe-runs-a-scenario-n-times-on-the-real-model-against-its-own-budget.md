@@ -140,3 +140,4 @@ different prompt than production does, measures something that never runs.
 
 - 2026-12-14 — Written before the build (Phase 2.8 PR0). Status moves to
   Working when the build ships and the live verify runs have happened.
+- 2026-12-14 — A server-side probe of a draft needs the tenant token, because a draft sets its own pricing and the probe budget is counted in that pricing; the `simulator` role may probe only published versions, and every child is already a published, pinned agent.

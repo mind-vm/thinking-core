@@ -102,6 +102,7 @@ commands:
                                    run a workflow again over ended instances and say where it leaves their record
                                    (exit 0 matches, 1 left the record, 2 usage, 3 error or --wait ran out)
   tenant shadow-budget --tenant ID (--micros N | --clear)
+  tenant probe-budget --tenant ID (--micros N | --clear)
                                    set what the tenant's shadow runs may spend a month
   migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
                                    move waiting instances of version N onto version M when a
@@ -254,8 +255,11 @@ func runTenant(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if len(args) > 0 && args[0] == "shadow-budget" {
 		return runShadowBudget(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "probe-budget" {
+		return runProbeBudget(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: workflow tenant create --name NAME\n       workflow tenant shadow-budget --tenant ID (--micros N | --clear)")
+		return errors.New("usage: workflow tenant create --name NAME\n       workflow tenant shadow-budget --tenant ID (--micros N | --clear)\n       workflow tenant probe-budget --tenant ID (--micros N | --clear)")
 	}
 	fs := newFlags("tenant create", stderr)
 	name := fs.String("name", "", "tenant name")

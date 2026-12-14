@@ -255,6 +255,27 @@ func (e *Engine) SetShadowBudget(ctx context.Context, tenantID string, micros *i
 	return nil
 }
 
+// SetProbeBudget is SetShadowBudget for model probes: the same fail-closed
+// rule (nil refuses every server-side probe) and the same reason it is the
+// operator's alone. The two budgets are separate on purpose, so a CI loop of
+// probes cannot use up what the checks before go-live were given.
+func (e *Engine) SetProbeBudget(ctx context.Context, tenantID string, micros *int64) error {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return err
+	}
+	if micros != nil && *micros < 0 {
+		return invalidf("probe budget must not be negative")
+	}
+	tag, err := e.pool.Exec(ctx, `UPDATE tenants SET probe_budget_micros_month = $2 WHERE id = $1`, tenantID, micros)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func requirePriced(d Definition) error {
 	p, err := parsePricing(d.Pricing)
 	if err != nil || (p.InputMicrosPerMTok <= 0 && p.OutputMicrosPerMTok <= 0) {
@@ -671,7 +692,7 @@ func shadowRunScenario(sc *scenario.Scenario, src shadowSource) (*scenario.Scena
 // maxSimSignalAt mirrors the scenario's 365-day reach for a signal() timeout.
 const maxSimSignalAt = 365 * 24 * time.Hour
 
-const shadowCols = simCols + `, s.cost_micros, s.hosts, s.expires_at, coalesce(json_array_length(s.sources), 0)`
+const shadowCols = simBaseCols + `, s.cost_micros, s.hosts, s.expires_at, coalesce(json_array_length(s.sources), 0)`
 
 func scanShadow(row pgx.Row) (ShadowRecord, error) {
 	var r ShadowRecord
@@ -790,20 +811,40 @@ func (e *Engine) watchShadow(ctx context.Context, simID string, cancel context.C
 
 const shadowWatchEvery = time.Second
 
-// shadowMeter is the real model of one definition in a shadow run: it refuses a
-// call once the month's shadow budget or the definition's own cap is spent, and
-// records what each call cost. The agent's meter cannot be reused, because it
-// writes agents.budget_used_micros and tenant_usage, and a shadow run has no
-// agent row and must not touch the money production runs on.
+// meterKind is which budget a metered run spends from: the two kinds share one
+// ledger table but not one budget, so a probe loop cannot use up what the
+// shadow runs before go-live were given, nor the reverse.
+type meterKind string
+
+const (
+	meterShadow meterKind = "shadow"
+	meterProbe  meterKind = "probe"
+)
+
+// budgetColumn is the tenants column that holds the kind's monthly budget. A
+// constant per kind and never built from input: it is spliced into SQL.
+func (k meterKind) budgetColumn() string {
+	if k == meterProbe {
+		return "probe_budget_micros_month"
+	}
+	return "shadow_budget_micros_month"
+}
+
+// realMeter is the real model of one definition in a shadow run or a probe: it
+// refuses a call once the month's budget of its kind or the definition's own
+// cap is spent, and records what each call cost. The agent's meter cannot be
+// reused, because it writes agents.budget_used_micros and tenant_usage, and a
+// simulation has no agent row and must not touch the money production runs on.
 //
 // Like the agent's meter the check comes before the call and the record after
 // it, so concurrent runs can overshoot by the calls in flight. The record is
 // its own transaction, made as the call returns and not with the job's result:
 // the provider bills a call whether or not the attempt that made it is kept, so
 // a retry that repeats the run must find what the first attempt spent.
-type shadowMeter struct {
+type realMeter struct {
 	llm.Client
 	e          *Engine
+	kind       meterKind
 	tenant     string
 	simID      string
 	pricing    Pricing
@@ -816,30 +857,44 @@ type shadowMeter struct {
 	spent atomic.Int64
 	// total is what every meter of the run spent, for the report.
 	total *atomic.Int64
+	// probeMax is probe.max_cost_micros: what the whole probe, over every run,
+	// may spend. Read against simulations.cost_micros, which every run adds to.
+	probeMax *int64
+	// notes is a probe's account of what went wrong with the model, so the run
+	// can end in error rather than count as a miss (see probeJob).
+	notes *probeRunMeter
+	// blind is set when a response carried no usage: the ledger counts tokens,
+	// so a provider that reports none would make every call free.
+	blind *atomic.Bool
 }
 
-func (e *Engine) newShadowMeter(tenant, simID string, def Definition, inner llm.Client, total *atomic.Int64) *shadowMeter {
-	m := &shadowMeter{Client: inner, e: e, tenant: tenant, simID: simID, cap: def.Limits.BudgetMicros, total: total}
+func (e *Engine) newRealMeter(kind meterKind, tenant, simID string, def Definition, inner llm.Client, total *atomic.Int64) *realMeter {
+	m := &realMeter{Client: inner, e: e, kind: kind, tenant: tenant, simID: simID, cap: def.Limits.BudgetMicros, total: total}
 	m.pricing, m.pricingErr = parsePricing(def.Pricing)
 	return m
 }
 
-func (m *shadowMeter) check(ctx context.Context) error {
+func (m *realMeter) check(ctx context.Context) error {
 	if m.pricingErr != nil {
 		return fmt.Errorf("%w: %v", ErrPricingUnreadable, m.pricingErr)
 	}
 	if m.cap != nil && m.spent.Load() >= *m.cap {
 		return fmt.Errorf("%w: this run has spent %d of the %d micros its definition allows", ErrBudgetExhausted, m.spent.Load(), *m.cap)
 	}
+	if m.blind != nil && m.blind.Load() {
+		return fmt.Errorf("%w: the provider did not report usage, so the budget cannot hold", ErrBudgetExhausted)
+	}
 	var budget *int64
-	var used int64
+	var used, simCost int64
 	var live bool
+	// The column is the kind's constant, never input.
 	err := m.e.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM simulations s WHERE s.id = $3), t.shadow_budget_micros_month,
-		        coalesce((SELECT u.used_micros FROM simulation_usage u WHERE u.tenant_id = t.id AND u.period_start = $2), 0)
-		 FROM tenants t WHERE t.id = $1`, m.tenant, periodStart(m.e.now()), m.simID).Scan(&live, &budget, &used)
+		`SELECT s.id IS NOT NULL, coalesce(s.cost_micros, 0), t.`+m.kind.budgetColumn()+`,
+		        coalesce((SELECT u.used_micros FROM simulation_usage u WHERE u.tenant_id = t.id AND u.period_start = $2 AND u.kind = $4), 0)
+		 FROM tenants t LEFT JOIN simulations s ON s.id = $3 WHERE t.id = $1`,
+		m.tenant, periodStart(m.e.now()), m.simID, string(m.kind)).Scan(&live, &simCost, &budget, &used)
 	if err != nil {
-		return fmt.Errorf("workflow: read shadow budget: %w", err)
+		return fmt.Errorf("workflow: read %s budget: %w", m.kind, err)
 	}
 	if !live {
 		// Deleted while it ran: nobody will read its result, and every further
@@ -848,63 +903,84 @@ func (m *shadowMeter) check(ctx context.Context) error {
 	}
 	if budget == nil {
 		// Cleared after the run was queued: fail closed, as the POST does.
-		return fmt.Errorf("%w: this tenant has no shadow budget", ErrBudgetExhausted)
+		return fmt.Errorf("%w: this tenant has no %s budget", ErrBudgetExhausted, m.kind)
 	}
 	if used >= *budget {
-		return fmt.Errorf("%w: the tenant has spent %d of %d micros of its shadow budget this month", ErrBudgetExhausted, used, *budget)
+		return fmt.Errorf("%w: the tenant has spent %d of %d micros of its %s budget this month", ErrBudgetExhausted, used, *budget, m.kind)
+	}
+	if m.probeMax != nil && simCost >= *m.probeMax {
+		return fmt.Errorf("%w: the probe has spent %d of its %d micros", ErrBudgetExhausted, simCost, *m.probeMax)
 	}
 	return nil
 }
 
-func (m *shadowMeter) record(ctx context.Context, r llm.CompletionResponse) {
+func (m *realMeter) record(ctx context.Context, r llm.CompletionResponse) error {
 	c := m.pricing.cost(r.InputTokens, r.OutputTokens)
-	if c == 0 {
-		return
+	blind := m.blind != nil && r.InputTokens == 0 && r.OutputTokens == 0
+	if blind {
+		m.blind.Store(true)
 	}
-	m.spent.Add(c)
-	m.total.Add(c)
+	if c > 0 {
+		m.spent.Add(c)
+		m.total.Add(c)
+		m.write(ctx, c)
+	}
+	if blind {
+		return fmt.Errorf("%w: the provider did not report usage, so the budget cannot hold", ErrBudgetExhausted)
+	}
+	return nil
+}
+
+func (m *realMeter) write(ctx context.Context, c int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	tx, err := m.e.pool.Begin(ctx)
 	if err != nil {
-		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		m.e.log.Error("workflow: simulation spend not recorded", "kind", m.kind, "simulation", m.simID, "micros", c, "error", err)
 		return
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 	if _, err := tx.Exec(ctx, `UPDATE simulations SET cost_micros = cost_micros + $2 WHERE id = $1`, m.simID, c); err != nil {
-		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		m.e.log.Error("workflow: simulation spend not recorded", "kind", m.kind, "simulation", m.simID, "micros", c, "error", err)
 		return
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO simulation_usage (tenant_id, period_start, used_micros) VALUES ($1, $2, $3)
-		 ON CONFLICT (tenant_id, period_start) DO UPDATE SET used_micros = simulation_usage.used_micros + $3, updated_at = now()`,
-		m.tenant, periodStart(m.e.now()), c); err != nil {
-		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		`INSERT INTO simulation_usage (tenant_id, period_start, kind, used_micros) VALUES ($1, $2, $4, $3)
+		 ON CONFLICT (tenant_id, period_start, kind) DO UPDATE SET used_micros = simulation_usage.used_micros + $3, updated_at = now()`,
+		m.tenant, periodStart(m.e.now()), c, string(m.kind)); err != nil {
+		m.e.log.Error("workflow: simulation spend not recorded", "kind", m.kind, "simulation", m.simID, "micros", c, "error", err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		m.e.log.Error("workflow: shadow spend not recorded", "simulation", m.simID, "micros", c, "error", err)
+		m.e.log.Error("workflow: simulation spend not recorded", "kind", m.kind, "simulation", m.simID, "micros", c, "error", err)
 	}
 }
 
-func (m *shadowMeter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+func (m *realMeter) note(err error) error {
+	if m.notes != nil {
+		return m.notes.note(err)
+	}
+	return err
+}
+
+func (m *realMeter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
 	if err := m.check(ctx); err != nil {
-		return llm.CompletionResponse{}, err
+		return llm.CompletionResponse{}, m.note(err)
 	}
 	r, err := m.Client.Complete(ctx, req)
-	if err == nil {
-		m.record(ctx, r)
+	if err != nil {
+		return r, m.note(err)
 	}
-	return r, err
+	return r, m.note(m.record(ctx, r))
 }
 
-func (m *shadowMeter) Stream(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
+func (m *realMeter) Stream(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
 	if err := m.check(ctx); err != nil {
-		return llm.CompletionResponse{}, err
+		return llm.CompletionResponse{}, m.note(err)
 	}
 	r, err := m.Client.Stream(ctx, req, onChunk)
-	if err == nil {
-		m.record(ctx, r)
+	if err != nil {
+		return r, m.note(err)
 	}
-	return r, err
+	return r, m.note(m.record(ctx, r))
 }

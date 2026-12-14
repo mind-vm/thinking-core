@@ -45,6 +45,7 @@ beside it).
 | `serve --mcp [--mcp-allowed-origins a,b]` | also serve the MCP tools at `/v1/mcp` for roles `all` and `server`, off by default (`WORKFLOW_MCP_HTTP=1`); one principal per bearer token, session bound to the token, tiers per session with `?tools=`; see [docs/cli/mcp.md](../docs/cli/mcp.md) |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
 | `tenant shadow-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's shadow runs may spend on a real model each month; unset, every shadow run is refused |
+| `tenant probe-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's server-side model probes may spend each month, apart from the shadow budget; unset, every probe is refused |
 | `shadow --tenant ID --scenario F [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F]` | replays real instances through a scenario with a `shadow:` block on the real model (needs a worker); report JSON on stdout, one line per run on stderr |
 | `replay --tenant ID (--scenario F \| --workflow ID[@V]) [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F] [--export DIR]` | runs a workflow again over ended instances, answered from what each recorded, with no model and no real system (needs a worker); report JSON on stdout (or `--out`, mode 0600), one line per run on stderr saying whether it matches the record or where it leaves it; `--export DIR` also writes each run as a scenario file `DIR/case-<instance>.yaml` (the directory 0700, the files 0600; production data, redacted); exits 0 when every run matches the record, 1 when a run left it or failed, 2 for usage, 3 for an engine error or when `--wait` ran out |
 | `definition put --tenant ID --file F` | publishes a new version (an agent, or a workflow: `kind`, `code_file`, `agents`) |
@@ -241,8 +242,17 @@ the cost is counted from it. `Simulate` runs a probe only when the caller
 passes `SimulationInput.Probe`; `Options.LLM` is never used for one. See
 [docs/cli/simulate.md](../docs/cli/simulate.md) and
 [ADR-0036](../docs/adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md).
-The server side (budget, roles, API) is a later step; `POST /v1/simulations`
-refuses a probe.
+On the server, `POST /v1/simulations` takes a probe too: the tenant token or the
+`simulator` role (the engine checks it, and an `agent:` actor is refused), a
+monthly budget of its own (`workflow tenant probe-budget`; unset refuses every
+probe, and it is separate from the shadow budget), a priced definition (and a
+priced child for every agent a workflow probe may ask), and `runs` left out or
+equal to the file's. The record carries `probe: {required, verdict}`, the
+spend is the `probe` row of the ledger, and a run the model could not be asked
+ends in error, so the verdict is `incomplete` and not `missed`. The MCP
+`start_simulation`, `submit_scenarios` and the proposal check refuse a probe; a
+proposal's review lists the latest probe of each pinned agent version
+(`probes`), as information and never as a gate.
 
 **CLI.** `workflow check --file def.json` (offline), `definition put`,
 `definition unwatch`, `kill --version`, `simulate --definitions DIR --scenario
@@ -391,7 +401,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
 | `GET /v1/webhooks` | admin: `{webhooks: [{id, url, events, created_at}]}`, never the secret |
 | `DELETE /v1/webhooks/{id}` | admin: stops it and drops what it had not delivered; `204` |
-| `POST /v1/simulations` | `{scenario: {...}` or `scenario_yaml: "..."`, `definition?` (a draft that replaces the scenario's agent), `runs?` (at most 20)`}`; `202`. `400` names the field, `429` over `MaxActiveSimulations` |
+| `POST /v1/simulations` | `{scenario: {...}` or `scenario_yaml: "..."`, `definition?` (a draft that replaces the scenario's agent), `runs?` (at most 20; a probe's count is its file's, up to 50)`}`; `202`. `400` names the field, `429` over `MaxActiveSimulations` |
 | `GET /v1/simulations/{id}?wait=30s` | status, and the report once `done`; waits up to `wait` (at most 60s) and answers the current state when it runs out |
 | `GET /v1/simulations` | the tenant's simulations, newest first, without reports |
 | `GET /v1/simulations/coverage?ids=a,b` | the same picture merged over 1 to 50 simulations of one workflow: they must all be `done` scenario simulations of the same snapshot (same workflow version or draft code, same agent definitions), or `400` names the first odd id; an unfinished one is `409`, a shadow id `404`; `403` without the `simulator` role |
