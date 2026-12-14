@@ -152,7 +152,15 @@ func (s *Server) listSignals(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := s.eng.Signals(r.Context(), tenantOf(r), id)
+	// The engine clamps the page; the min only keeps a huge limit from
+	// overflowing the int conversion.
+	after, ok1 := queryInt(r, "after")
+	limit, ok2 := queryInt(r, "limit")
+	if !ok1 || !ok2 {
+		writeError(w, http.StatusBadRequest, "after and limit must be non-negative integers")
+		return
+	}
+	list, err := s.eng.SignalsPage(r.Context(), tenantOf(r), id, after, int(min(limit, 1<<20)))
 	if err != nil {
 		s.fail(w, err)
 		return

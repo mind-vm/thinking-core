@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -192,5 +193,50 @@ func TestSignalTenantIsolationAndRole(t *testing.T) {
 	var sent sentView
 	if code := e.call(sig, "POST", instPath, body, &sent); code != 202 || sent.SentBy != "sam" || !sent.Delivered {
 		t.Errorf("signaler = %d %+v", code, sent)
+	}
+}
+
+// An instance with more signals than one page is read to its end by the
+// cursor, in order, with no signal twice.
+func TestSignalsPastTheFirstThousand(t *testing.T) {
+	e, id := signalEnv(t)
+	const total = 1205
+	if _, err := e.pool.Exec(t.Context(),
+		`INSERT INTO signals (tenant_id, agent_id, name, payload, payload_hash, source, sent_by)
+		 SELECT $1, $2, 'n' || g, '{}', '\x00', 'api', 'x' FROM generate_series(1, $3) g`, e.tenA.ID, id, total); err != nil {
+		t.Fatal(err)
+	}
+	var seen []int64
+	after := int64(0)
+	for pages := 0; pages < 20; pages++ {
+		var page struct {
+			Signals []struct {
+				ID int64 `json:"id"`
+			} `json:"signals"`
+		}
+		if code := e.call(e.tokenA, "GET", fmt.Sprintf("/v1/workflows/instances/%s/signals?after=%d&limit=500", id, after), nil, &page); code != 200 {
+			t.Fatalf("page = %d", code)
+		}
+		if len(page.Signals) == 0 {
+			break
+		}
+		for _, s := range page.Signals {
+			seen = append(seen, s.ID)
+		}
+		after = seen[len(seen)-1]
+	}
+	if len(seen) != total {
+		t.Fatalf("read %d signals, want %d", len(seen), total)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] <= seen[i-1] {
+			t.Fatalf("signal %d (id %d) does not follow id %d", i, seen[i], seen[i-1])
+		}
+	}
+	var junk map[string]any
+	for _, q := range []string{"after=x", "limit=-1", "after=-3"} {
+		if code := e.call(e.tokenA, "GET", "/v1/workflows/instances/"+id+"/signals?"+q, nil, &junk); code != http.StatusBadRequest {
+			t.Errorf("?%s = %d, want 400", q, code)
+		}
 	}
 }

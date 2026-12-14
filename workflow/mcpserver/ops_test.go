@@ -328,3 +328,113 @@ func TestContentsListsArePaged(t *testing.T) {
 		t.Errorf("unknown cursor = %q error=%v", text, isErr)
 	}
 }
+
+// An instance with more signals than the engine's page is read to its end by
+// next_after, in order and without repeats.
+func TestInstanceSignalsPastTheFirstThousand(t *testing.T) {
+	r := newRig(t)
+	f := r.fixture()
+	const total = 1205
+	if _, err := r.pool.Exec(context.Background(),
+		`INSERT INTO signals (tenant_id, agent_id, name, payload, payload_hash, source, sent_by)
+		 SELECT $1, $2, 'n' || g, '{}', '\x00', 'api', 'x' FROM generate_series(1, $3) g`, r.tenant.ID, f.instance, total); err != nil {
+		t.Fatal(err)
+	}
+	cs := r.connect(r.principal("c", workflow.MCPContentsRole), TierContents)
+	var seen []int64
+	var after int64
+	for pages := 0; pages < 20; pages++ {
+		var page struct {
+			Signals []struct {
+				ID int64 `json:"id"`
+			} `json:"signals"`
+			Truncated bool  `json:"truncated"`
+			NextAfter int64 `json:"next_after"`
+		}
+		text, isErr := call(t, cs, "instance_signals", map[string]any{"id": f.instance, "limit": 200, "after": after})
+		if isErr {
+			t.Fatal(text)
+		}
+		mustUnmarshal(t, text, &page)
+		for _, s := range page.Signals {
+			seen = append(seen, s.ID)
+		}
+		if !page.Truncated {
+			if page.NextAfter != 0 {
+				t.Errorf("last page carries next_after = %d", page.NextAfter)
+			}
+			break
+		}
+		if page.NextAfter != page.Signals[len(page.Signals)-1].ID {
+			t.Fatalf("next_after = %d, want the last id %d", page.NextAfter, page.Signals[len(page.Signals)-1].ID)
+		}
+		after = page.NextAfter
+	}
+	if len(seen) != total {
+		t.Fatalf("read %d signals, want %d", len(seen), total)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] <= seen[i-1] {
+			t.Fatalf("signal %d (id %d) does not follow id %d", i, seen[i], seen[i-1])
+		}
+	}
+}
+
+// insertWorkflowSim stores a finished simulation of a workflow snapshot with
+// one passing run, so coverage has a diagram to count on.
+func (r *rig) insertWorkflowSim(code string) string {
+	r.t.Helper()
+	ctx := context.Background()
+	var id string
+	def := fmt.Sprintf(`{"workflow":{"id":"wf","version":1,"kind":"workflow","code":%q,"draft":false},"agents":{}}`, code)
+	if err := r.pool.QueryRow(ctx,
+		`INSERT INTO simulations (tenant_id, created_by, scenario, definition, policy, runs, status, kind, hosts)
+		 VALUES ($1, 'tester', '{"name":"s1"}', $2::jsonb, '{}', 1, 'done', 'scenario', '{}') RETURNING id::text`, r.tenant.ID, def).Scan(&id); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `INSERT INTO simulation_runs (simulation_id, run, passed, report) VALUES ($1, 1, true, '{"run":1,"status":"done","calls":[]}'::json)`, id); err != nil {
+		r.t.Fatal(err)
+	}
+	return id
+}
+
+func TestSimulationCoverageAcceptsIds(t *testing.T) {
+	r := newRig(t)
+	a, b := r.insertWorkflowSim("return input;"), r.insertWorkflowSim("return input;")
+	odd := r.insertWorkflowSim("return 2;")
+	cs := r.connect(r.principal("s", simulatorRole), TierRead)
+
+	one, isErr := call(t, cs, "simulation_coverage", map[string]any{"id": a})
+	if isErr {
+		t.Fatal(one)
+	}
+	both, isErr := call(t, cs, "simulation_coverage", map[string]any{"ids": []string{a, b}})
+	if isErr || !strings.Contains(both, `"code_hash"`) {
+		t.Fatalf("ids = %q error=%v", both, isErr)
+	}
+	if text, isErr := call(t, cs, "simulation_coverage", map[string]any{"ids": []string{a, odd}}); !isErr || !strings.Contains(text, odd) {
+		t.Errorf("mixed snapshots = %q error=%v, want a refusal naming %s", text, isErr, odd)
+	}
+	if text, isErr := call(t, cs, "simulation_coverage", map[string]any{"id": a, "ids": []string{b}}); !isErr {
+		t.Errorf("id and ids together = %q, want a refusal", text)
+	}
+	if text, isErr := call(t, cs, "simulation_coverage", map[string]any{}); !isErr {
+		t.Errorf("neither id nor ids = %q, want a refusal", text)
+	}
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = a
+	}
+	if text, isErr := call(t, cs, "simulation_coverage", map[string]any{"ids": many}); !isErr {
+		t.Errorf("51 ids = %q, want a refusal", text)
+	}
+	shadow := r.insertSim("shadow", "done", "x")
+	if text, isErr := call(t, cs, "simulation_coverage", map[string]any{"ids": []string{a, shadow}}); !isErr || text != "not found" {
+		t.Errorf("a shadow id among ids = %q %v, want not found", text, isErr)
+	}
+	// Without the simulator role the tool is refused whatever it is given.
+	author := r.connect(r.principal("w", workflow.AuthorRole), TierRead)
+	if text, isErr := call(t, author, "simulation_coverage", map[string]any{"ids": []string{a}}); !isErr || !strings.Contains(text, simulatorRole) {
+		t.Errorf("without the simulator role = %q %v", text, isErr)
+	}
+}

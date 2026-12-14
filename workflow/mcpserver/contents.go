@@ -27,7 +27,7 @@ func contentsTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceSteps) }),
 		reg("instance_events", "An instance's feed: steps and status changes, oldest first. Page with after (the last id seen).",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceEvents) }),
-		reg("instance_signals", "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after (the last signal id seen).",
+		reg("instance_signals", "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after: next_after of the last page, or the last signal id seen.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceSignals) }),
 		reg("approvals_list", "The tenant's approvals, newest first, optionally by status (pending, approved, denied, expired). Page with after (the last id seen). Deciding one is a person's act and is not a tool.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.approvalsList) }),
@@ -119,27 +119,28 @@ func (s *server) instanceSignals(ctx context.Context, c caller, in signalsArgs) 
 	if !uuidRe.MatchString(in.ID) || in.After < 0 {
 		return nil, workflow.ErrNotFound
 	}
-	list, err := s.eng.Signals(ctx, c.tenant, in.ID)
+	// One more than asked, to know whether there is a next page.
+	limit := pageLimit(in.Limit)
+	list, err := s.eng.SignalsPage(ctx, c.tenant, in.ID, in.After, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	// The engine returns the instance's signals oldest first in one read, so
-	// the page is cut here: ids only grow, which makes "after" a cursor.
-	limit := pageLimit(in.Limit)
-	out := []map[string]any{}
-	truncated := false
+	truncated := len(list) > limit
+	if truncated {
+		list = list[:limit]
+	}
+	out := make([]map[string]any, 0, len(list))
 	for _, sg := range list {
-		if sg.ID <= in.After {
-			continue
-		}
-		if len(out) == limit {
-			truncated = true
-			break
-		}
 		out = append(out, map[string]any{"id": sg.ID, "instance_id": sg.InstanceID, "name": sg.Name, "payload": sg.Payload, "source": sg.Source,
 			"sent_by": sg.SentBy, "idempotency_key": sg.IdempotencyKey, "created_at": sg.CreatedAt, "consumed_at": sg.ConsumedAt})
 	}
-	return map[string]any{"signals": out, "truncated": truncated}, nil
+	res := map[string]any{"signals": out, "truncated": truncated}
+	if truncated {
+		// Ids only grow, so the last one seen is a cursor that survives new
+		// signals; the page is cut in SQL, not from a list capped at 1000.
+		res["next_after"] = list[len(list)-1].ID
+	}
+	return res, nil
 }
 
 type approvalsArgs struct {

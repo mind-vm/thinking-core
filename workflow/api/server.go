@@ -95,6 +95,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/simulations", s.simulator(s.createSimulation))
 	mux.HandleFunc("GET /v1/simulations", s.simulator(s.listSimulations))
 	mux.HandleFunc("GET /v1/simulations/{id}", s.simulator(s.getSimulation))
+	// The literal segment is more specific than {id}, so "coverage" is never
+	// read as a simulation id.
+	mux.HandleFunc("GET /v1/simulations/coverage", s.simulator(s.getSimulationsCoverage))
 	mux.HandleFunc("GET /v1/simulations/{id}/coverage", s.simulator(s.getSimulationCoverage))
 	mux.HandleFunc("POST /v1/shadow-runs", s.shadowGuard(s.createShadowRun))
 	mux.HandleFunc("GET /v1/shadow-runs", s.shadowGuard(s.listShadowRuns))
