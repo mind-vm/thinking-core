@@ -36,13 +36,16 @@ func (c *Calls) Forget(ctx context.Context, session string, seq int64) error {
 }
 
 // ForScript returns every live record of one script run by call index: what a
-// replay of that script is answered from. A host that wants to ask "would
-// another script be answered the same way" reads them all at once rather than
-// call by call.
+// waiting script's re-run is answered from, which is what a migration judges.
+// An ended script's records are forgotten, not gone; RecordOf reads those.
 func (c *Calls) ForScript(ctx context.Context, session string, seq int64) (map[int]sandbox.CallRecord, error) {
+	return c.script(ctx, session, seq, ` AND forgotten_at IS NULL`)
+}
+
+func (c *Calls) script(ctx context.Context, session string, seq int64, filter string) (map[int]sandbox.CallRecord, error) {
 	rows, err := c.s.q.Query(ctx,
 		`SELECT call_index, name, args_hash, result::text, err FROM pack_calls
-		 WHERE session_id = $1 AND script_seq = $2 AND forgotten_at IS NULL`, session, seq)
+		 WHERE session_id = $1 AND script_seq = $2`+filter, session, seq)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: calls of %s/%d: %w", session, seq, err)
 	}
@@ -61,6 +64,16 @@ func (c *Calls) ForScript(ctx context.Context, session string, seq int64) (map[i
 		out[idx] = r
 	}
 	return out, rows.Err()
+}
+
+// RecordOf returns every record of one script run by call index, forgotten
+// ones included: what that script did, as evidence. A record is forgotten when
+// its script ends (act.go), not when something replaces it, because a
+// replacement overwrites the row under the same key. So for an ended instance
+// every row is forgotten, and a reader that wants what ran (a replay, a
+// diff) must not take ForScript's live-only view of it.
+func (c *Calls) RecordOf(ctx context.Context, session string, seq int64) (map[int]sandbox.CallRecord, error) {
+	return c.script(ctx, session, seq, ``)
 }
 
 func getCall(ctx context.Context, q Querier, k sandbox.CallKey) (sandbox.CallRecord, bool, error) {

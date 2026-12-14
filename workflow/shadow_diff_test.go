@@ -26,7 +26,6 @@ func TestShadowRun_DiffAgainstTheRealInstance(t *testing.T) {
 	// The real run: a call, its outbox intent to A, one approval, an answer.
 	for _, q := range []string{
 		`INSERT INTO pack_calls (session_id, script_seq, call_index, name, result) VALUES ($1, 1, 0, 'mailEffect', '{}')`,
-		`INSERT INTO pack_calls (session_id, script_seq, call_index, name, result, forgotten_at) VALUES ($1, 1, 1, 'ghost', '{}', now())`,
 		`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status)
 		 SELECT tenant_id, id, 1, 0, 'mailEffect', '["https://a.example.com/x"]'::json, 'k-' || id::text, 'delivered' FROM agents WHERE id = $1`,
 		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, payload, script, status, expires_at)
@@ -36,6 +35,12 @@ func TestShadowRun_DiffAgainstTheRealInstance(t *testing.T) {
 		if _, err := s.pool.Exec(ctx, q, id); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
+	}
+	// Another instance's record, forgotten like every ended one: only the
+	// instance's own calls are the real side's.
+	other := s.instance("mailer", "someone else")
+	if _, err := s.pool.Exec(ctx, `INSERT INTO pack_calls (session_id, script_seq, call_index, name, result, forgotten_at) VALUES ($1, 1, 1, 'ghost', '{}', now())`, other); err != nil {
+		t.Fatal(err)
 	}
 	rec := s.mustStart("name: s\nagent: mailer\nshadow: { hosts: [b.example.com] }\nanswers:\n  approvals: { mailEffect: approve }\n", id)
 	res := s.awaitShadow(rec.ID).Result.Runs[0]
@@ -61,7 +66,7 @@ func TestShadowRun_DiffAgainstTheRealInstance(t *testing.T) {
 	if d.OutputSame == nil || *d.OutputSame {
 		t.Errorf("output_same = %v, want false (a vs b)", d.OutputSame)
 	}
-	// The forgotten call is not the real run's.
+	// The other instance's call is not the real run's.
 	if !d.CallsSame {
 		t.Errorf("calls differ: %+v", d)
 	}
@@ -201,5 +206,50 @@ func TestShadowRun_OnlyTheFirstTurnOfAnAgentIsTheRealSide(t *testing.T) {
 	r := real.Real
 	if !r.LaterTurnsIgnored || len(r.Calls) != 1 || r.Calls[0] != "first" || string(r.Output) != `"first"` {
 		t.Errorf("real side = %+v", r)
+	}
+}
+
+// An instance that ran to its end through the engine is what a shadow run is
+// compared against, and the engine forgets a finished script's call records
+// (done, not replaced). A test that inserts its rows by hand never sees that:
+// this one lets the engine write them, so the real side's call list is what a
+// real ended instance leaves behind.
+func TestShadowRun_RealSideOfAnEndedInstanceKeepsItsCalls(t *testing.T) {
+	s := newShadowAPI(t, nil)
+	s.run()
+	ctx := context.Background()
+	wf := Definition{ID: "waiter", Kind: KindWorkflow, Code: `
+const p = signal("go");
+return { n: p.n };`, Pricing: microPricing}
+	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, wf); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := s.eng.Start(ctx, s.tenant.ID, StartSpec{Definition: "waiter", Input: json.RawMessage(`null`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.waitStatus(inst.ID, StatusWaiting, wait)
+	if _, err := s.eng.Signal(ctx, s.tenant.ID, SignalSpec{InstanceID: inst.ID, Name: "go", Payload: json.RawMessage(`{"n":7}`)}); err != nil {
+		t.Fatal(err)
+	}
+	s.waitStatus(inst.ID, StatusCompleted, wait)
+	if n := s.count(`SELECT count(*) FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NOT NULL`, inst.ID); n == 0 {
+		t.Fatal("the engine left no forgotten call record: the premise of this test is gone")
+	}
+
+	rec := s.mustStart("name: s\nworkflow: waiter\nshadow: {}\n", inst.ID)
+	res := s.awaitShadow(rec.ID).Result.Runs[0]
+	if res.Diff == nil {
+		t.Fatalf("no diff (status %s: %s)", res.Status, res.Failure)
+	}
+	var stored string
+	if err := s.pool.QueryRow(ctx, `SELECT sources::text FROM simulations WHERE id = $1`, rec.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored, `"calls":["wf.signal"]`) {
+		t.Errorf("the real side's calls are not the signal wait: %s", stored)
+	}
+	if !res.Diff.CallsSame {
+		t.Errorf("the same code is not the same calls: %+v", res.Diff)
 	}
 }

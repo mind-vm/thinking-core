@@ -479,10 +479,13 @@ func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, red
 	// pack_calls is the call cache: a call is in it once it reached an answer
 	// source, so a denied or still-waiting call is not, and a Sensitive call
 	// that is not a Write or Irreversible one is never stored. The shadow side
-	// of the diff applies the same rule (scenario.Diff). A call recorded as
-	// forgotten belongs to a script run that was replaced.
+	// of the diff applies the same rule (scenario.Diff). Forgotten rows are
+	// kept: the engine forgets a script's records when the script ends, so for
+	// an ended instance every row is forgotten, and filtering them out left the
+	// real side with no calls at all. Forgotten means done, not replaced; a
+	// replaced record is overwritten in place under the same key.
 	rows, err := tx.Query(ctx,
-		`SELECT name FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NULL AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		`SELECT name FROM pack_calls WHERE session_id = $1 AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
 		id, limit, scenario.MaxRealCalls+1)
 	if err != nil {
 		return nil, err
