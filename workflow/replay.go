@@ -33,6 +33,37 @@ type replayRun struct {
 	// production fallback, which depends on the real instance id.
 	Seed  uint64
 	Clock time.Time
+	// Instance and Seq name the run the record is of. A child's id is derived
+	// from its parent's session id, which in a simulation is a constant, so a
+	// wf.wait that lists the children lists other ids than production's;
+	// answers translates them. Empty for a record built by a test.
+	Instance string
+	Seq      int64
+}
+
+// answers is CallRecord.Answers with the one difference between a real run and
+// its simulation taken out: the ids of the children the call lists. A child's
+// id is a function of (session, seq, index) of the call that started it, so the
+// production id of the child that call #i started is knowable here, and what a
+// wait lists is compared as production wrote it.
+func (r *replayRun) answers(rec sandbox.CallRecord, c sandbox.Call) bool {
+	if r.Instance == "" || c.Name != "wf.wait" {
+		return rec.Answers(c)
+	}
+	raw, err := json.Marshal(c.Args)
+	if err != nil {
+		return rec.Answers(c)
+	}
+	s := string(raw)
+	for i := 0; i < c.Index; i++ {
+		s = strings.ReplaceAll(s, childID(c.Session.ID, c.Session.Seq, i), childID(r.Instance, r.Seq, i))
+	}
+	var args []any
+	if json.Unmarshal([]byte(s), &args) != nil {
+		return rec.Answers(c)
+	}
+	c.Args = args
+	return rec.Answers(c)
 }
 
 // replayEntropy hands the recorded seed to the program step, which draws the
@@ -71,7 +102,7 @@ func (a *replayAnswerer) Answer(ctx context.Context, c sandbox.Call, st *sandbox
 		return a.inner.Answer(ctx, c, st)
 	}
 	rec, ok := a.run.Calls[c.Index]
-	if !ok || !rec.Answers(c) {
+	if !ok || !a.run.answers(rec, c) {
 		return a.inner.Answer(ctx, c, st)
 	}
 	a.judge.answered(c.Index)
@@ -117,7 +148,7 @@ func (j *replayJudge) wrapPolicy(inner sandbox.Policy) sandbox.Policy {
 			rec, found := j.run.Calls[c.Index]
 			j.mu.Lock()
 			j.seen[c.Index] = dryCall{
-				name: c.Name, answers: found && rec.Answers(c), sensitive: c.Sensitive,
+				name: c.Name, answers: found && j.run.answers(rec, c), sensitive: c.Sensitive,
 				marked: c.Sensitive && (c.Class == sandbox.Write || c.Class == sandbox.Irreversible),
 			}
 			j.mu.Unlock()

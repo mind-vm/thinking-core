@@ -193,6 +193,18 @@ type LLMReply struct {
 type Answer struct {
 	Returns json.RawMessage `json:"returns,omitempty"`
 	Error   *string         `json:"error,omitempty"`
+	// Never marks a child that did not end before the wait did (a race loser
+	// the engine killed, a branch the timeout killed). It is set only by the
+	// engine's replay, never read from a file (json:"-"), and Error then holds
+	// why it was killed.
+	Never bool `json:"-"`
+	// Pending marks a child still unanswered when the instance's own wait was
+	// cut off (the parent was killed while waiting): the replay leaves the wait
+	// suspended there. Replay-only, like Never.
+	Pending bool `json:"-"`
+	// Killed is a child that ended killed before the wait was decided (an
+	// operator's kill): it answers at once, as a killed child, with Error as why.
+	Killed bool `json:"-"`
 }
 
 func (a Answer) set() int {

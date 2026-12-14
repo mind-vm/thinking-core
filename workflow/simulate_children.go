@@ -59,6 +59,12 @@ type simAgent struct {
 	approvals []scenario.ApprovalEntry
 	inputs    []scenario.InputEntry
 	gap       *scenario.Gap
+	// never is a child a replay recorded as killed: it takes longer than any
+	// wait that ended without it, so the recorded winner wins.
+	never bool
+	// pending is a child the recorded instance never saw end, because it was
+	// killed while waiting for it: the wait that lists it stays suspended.
+	pending bool
 }
 
 type driveSpec struct {
@@ -227,6 +233,14 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 		if !ran {
 			slots[i].dur = r.clock.Now().Sub(t0)
 			r.clock.Set(t0)
+			if a.pending {
+				slots[i].dur = neverEnds
+			} else if a.never && (p.Mode != waitModeAll || p.TimeoutMs > 0) {
+				// Stubbed children all end at duration 0, so a race would go
+				// to whoever is listed first, which a replay must not let a
+				// recorded loser be: production's winner may be a later branch.
+				slots[i].dur = neverEnds
+			}
 		}
 	}
 	ended := make([]bool, len(p.Children))
@@ -245,6 +259,13 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 			decided = sl.dur
 		case p.Mode == waitModeAll && sl.dur > decided:
 			decided = sl.dur
+		}
+	}
+	for _, sl := range slots {
+		if sl.a != nil && sl.a.pending && decided >= neverEnds {
+			// Production's wait was never decided (its parent was killed in it),
+			// and a decision here would be one it never made: stay suspended.
+			return nil, &driveOut{status: scenario.StatusWaiting, waiting: &scenario.WaitingForInfo{Kind: "agents", Call: "wf.wait", Agent: sl.a.end.Name}}
 		}
 	}
 	timedOut := false
@@ -349,6 +370,11 @@ func (r *simRun) cancelled(sp stagedSpawn) *simAgent {
 	return a
 }
 
+// neverEnds is how long a recorded-killed child takes in a replay: longer than
+// any recorded wait or timeout, short enough that the clock does not overflow
+// when every child of a wait is one.
+const neverEnds = 100 * 365 * 24 * time.Hour
+
 // killed marks a child the wait ended without as the engine's kill would.
 func (r *simRun) killed(a *simAgent, mode string, timedOut bool) {
 	why, _ := unfinishedChildResult(a.end.ID, a.end.Name, mode, timedOut)["error"].(string)
@@ -408,7 +434,19 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 			break
 		}
 		one := ans.Sequence[n]
-		if one.Error != nil {
+		if one.Pending {
+			a.pending = true
+			a.entry.Source, a.entry.Status = scenario.AgentStub, scenario.StatusWaiting
+			a.end.Status = StatusRunning
+		} else if one.Never || one.Killed {
+			why := "the agent was killed before it ended"
+			if one.Error != nil {
+				why = *one.Error
+			}
+			a.never = one.Never
+			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusKilled, why
+			a.end.Status, a.end.Failure = StatusKilled, why
+		} else if one.Error != nil {
 			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusFailed, *one.Error
 			a.end.Status, a.end.Failure = StatusFailed, *one.Error
 		} else {
