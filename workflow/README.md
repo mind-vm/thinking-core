@@ -586,6 +586,19 @@ a `workflow.commit` beneath it. Deliveries (`workflow.effect_deliver`,
 arguments and results are never attributes. Without a provider nothing is
 recorded or stored.
 
+## MCP server
+
+`workflow mcp` serves the engine to an MCP client over stdio, acting as a
+principal, with only the tool tiers it is asked for: `read` and `author` by
+default, `scenarios`, `contents` (role `mcp.contents`) and `ops` (role
+`mcp.ops`) on request. The assistant proposes and a person decides: there is no
+tool to publish, confirm, decline, decide an approval or answer an input.
+Instances it starts record `origin: mcp` and their input is foreign text. The
+token comes from `WORKFLOW_MCP_TOKEN` or `--token-file`; run it beside the
+engine, because the process holds the database URL. Client configuration and
+the tiers table: [docs/cli/mcp.md](../docs/cli/mcp.md); design:
+[ADR-0035](../docs/adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md).
+
 ## Tests
 
 They need Postgres and skip without it locally; CI runs them against one and

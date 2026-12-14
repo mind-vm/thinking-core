@@ -23,6 +23,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/flowstate"
@@ -75,6 +76,18 @@ type engineAPI interface {
 	AuthorTools(tenantID string, actor workflow.Actor) (*workflow.AuthorTools, error)
 	StartSimulation(ctx context.Context, tenantID string, actor workflow.Actor, req workflow.SimulationRequest) (workflow.SimulationRecord, error)
 	Review(ctx context.Context, tenantID string, actor workflow.Actor, proposalID string) (workflow.Review, error)
+	// The contents tier reads what the API shows a principal.
+	Steps(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]agentloop.RunStep, error)
+	Events(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]workflow.Event, error)
+	Signals(ctx context.Context, tenantID, instanceID string) ([]workflow.Signal, error)
+	Approvals(ctx context.Context, tenantID, status string) ([]workflow.Approval, error)
+	// The ops tier moves instances. There is no Message, Decide or Answer here
+	// on purpose: those are a person's words and a person's decisions.
+	Start(ctx context.Context, tenantID string, spec workflow.StartSpec) (workflow.Agent, error)
+	Signal(ctx context.Context, tenantID string, spec workflow.SignalSpec) (workflow.Signal, error)
+	Pause(ctx context.Context, tenantID, agentID string) error
+	Resume(ctx context.Context, tenantID, agentID, message string) error
+	Kill(ctx context.Context, tenantID, agentID string, hard bool) error
 }
 
 // Config is what New needs.

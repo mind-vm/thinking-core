@@ -21,10 +21,9 @@ type tool struct {
 	install     func(s *server, srv *sdk.Server, t tool)
 }
 
-// allTools is every tool of every tier. A tier that has no file yet
-// contributes nothing; New still validates its name and role.
+// allTools is every tool of every tier.
 func allTools() []tool {
-	return slices.Concat(readTools(), authorTools(), scenariosTools())
+	return slices.Concat(readTools(), authorTools(), scenariosTools(), contentsTools(), opsTools())
 }
 
 // add registers one tool whose arguments are In. The input schema comes from

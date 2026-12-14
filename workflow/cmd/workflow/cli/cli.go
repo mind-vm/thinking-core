@@ -60,6 +60,9 @@ const usage = `usage: workflow <command> [flags]
 commands:
   migrate                          apply the database schema (River's and ours)
   serve [--role=all|server|worker] run the API, the workers, or both
+  mcp [--tools read,author] [--authoring-packs a,b] [--token-file F]
+                                   serve the engine to an MCP client over stdio, as a principal
+                                   (token in $WORKFLOW_MCP_TOKEN; logs on stderr)
   tenant create --name NAME        create a tenant and print its token (once)
   definition put --tenant ID --file FILE
                                    publish a new version of a definition (an agent,
@@ -114,7 +117,8 @@ commands:
 environment:
   WORKFLOW_DATABASE_URL   Postgres connection string
   WORKFLOW_AUTHORING_PACKS
-                          packs a proposed workflow may name (serve --authoring-packs)
+                          packs a proposed workflow may name (serve and mcp --authoring-packs)
+  WORKFLOW_MCP_TOKEN      the principal's token for the mcp command
   OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_CHAT_MODEL, OPENAI_MAX_RETRIES
                           the model workers think with (roles worker, all)
 `
@@ -129,6 +133,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	switch args[0] {
 	case "migrate":
 		err = runMigrate(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		err = runMCP(ctx, args[1:], stdout, stderr, opts)
 	case "serve":
 		err = runServe(ctx, args[1:], stdout, stderr, opts)
 	case "tenant":

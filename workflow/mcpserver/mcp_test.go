@@ -110,6 +110,17 @@ func sampleArgs(f fixture) map[string]any {
 		"case_brief":       map[string]any{"case_id": noCase},
 		"check_scenario":   map[string]any{"scenario": map[string]any{"name": "s"}},
 		"submit_scenarios": map[string]any{"case_id": noCase, "scenarios": []any{map[string]any{"name": "s"}}},
+
+		"instance_detail":  map[string]any{"id": f.instance},
+		"instance_steps":   map[string]any{"id": f.instance},
+		"instance_events":  map[string]any{"id": f.instance},
+		"instance_signals": map[string]any{"id": f.instance},
+		"approvals_list":   map[string]any{},
+		"start_instance":   map[string]any{"definition": "wf", "input": map[string]any{}},
+		"signal":           map[string]any{"instance": f.instance, "name": "go"},
+		"pause":            map[string]any{"id": f.instance},
+		"resume":           map[string]any{"id": f.instance},
+		"kill":             map[string]any{"id": f.instance},
 	}
 }
 
@@ -506,7 +517,8 @@ func TestErrorMapping(t *testing.T) {
 func TestEngineAPIMethodSetIsTheAllowList(t *testing.T) {
 	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "ListAgents", "AgentCounts",
 		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationCoverage",
-		"AuthorTools", "StartSimulation", "Review"}
+		"AuthorTools", "StartSimulation", "Review",
+		"Steps", "Events", "Signals", "Approvals", "Start", "Signal", "Pause", "Resume", "Kill"}
 	typ := reflect.TypeFor[engineAPI]()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {

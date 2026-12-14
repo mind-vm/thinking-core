@@ -52,7 +52,11 @@ var (
 	// authorGuard opens the author and scenarios tiers. Scenarios shares it:
 	// the tiers differ in what they show, not in who may be served them, and
 	// the engine's proposer rule keeps the two jobs with two people.
-	authorGuard = guard{Any: []string{workflow.AuthorRole}}
+	// contentsGuard and opsGuard each need their own role and nothing else:
+	// the read tier's roles do not open production contents or the controls.
+	contentsGuard = guard{Any: []string{workflow.MCPContentsRole}}
+	opsGuard      = guard{Any: []string{workflow.MCPOpsRole}}
+	authorGuard   = guard{Any: []string{workflow.AuthorRole}}
 	// authorSimGuard is for what runs a draft's code. AuthorTools checks the
 	// simulator role itself for simulate and coverage, but StartSimulation
 	// takes an actor and checks no role at all, so this guard is the only
@@ -90,4 +94,14 @@ var toolGuards = map[string]guard{
 	"case_brief":          authorGuard,
 	"check_scenario":      authorGuard,
 	"submit_scenarios":    authorGuard,
+	"instance_detail":     contentsGuard,
+	"instance_steps":      contentsGuard,
+	"instance_events":     contentsGuard,
+	"instance_signals":    contentsGuard,
+	"approvals_list":      contentsGuard,
+	"start_instance":      opsGuard,
+	"signal":              opsGuard,
+	"pause":               opsGuard,
+	"resume":              opsGuard,
+	"kill":                opsGuard,
 }
