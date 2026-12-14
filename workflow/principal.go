@@ -106,12 +106,13 @@ func (a Actor) mayDecide(roles []string) bool {
 // author writes and proposes; whoever can publish, or read what production
 // did, must not also be the one whose proposal is judged. A tenant that wants
 // one person to do both holds two principals, and the record says which one
-// acted.
+// acted. Replays read production data, so the writer of code stays away from
+// them for the same reason it stays away from shadow runs (ADR-0034).
 func checkRoleCombination(roles []string) error {
 	if !slices.Contains(roles, AuthorRole) {
 		return nil
 	}
-	for _, other := range []string{PublisherRole, ShadowRole} {
+	for _, other := range []string{PublisherRole, ShadowRole, ReplayRole} {
 		if slices.Contains(roles, other) {
 			return invalidf("a principal cannot hold %s and %s: what one writes the other must judge", AuthorRole, other)
 		}
