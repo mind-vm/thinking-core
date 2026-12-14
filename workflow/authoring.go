@@ -1,0 +1,717 @@
+package workflow
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+// The roles of authoring. They are separate on purpose: the one that writes
+// (author) is the one that must not release, and the one that releases
+// (publisher) is a person. CreatePrincipal refuses to put them on one
+// principal, so a token cannot propose and publish its own proposal.
+const (
+	AuthorRole    = "author"
+	PublisherRole = "publisher"
+)
+
+// agentActorPrefix is how an in-process assistant names itself: "agent:" and
+// its instance id. CreatePrincipal refuses the prefix, so a name that has it
+// is an agent and nothing else.
+const agentActorPrefix = "agent:"
+
+// Case statuses.
+const (
+	CaseCriteria  = "criteria"
+	CaseConfirmed = "confirmed"
+	CaseClosed    = "closed"
+)
+
+// Signals the engine sends the instance that opened a case.
+const SignalCriteria = "authoring.criteria"
+
+const (
+	maxCriteria       = 50
+	maxCriterionBytes = 500
+	maxIntentBytes    = 4000
+	maxInterfaceNames = 100
+	maxNameBytes      = 100
+	maxInterfaceBytes = 16 << 10
+	maxCaseScenarios  = 100
+)
+
+// ErrCriteriaChanged is a confirmation of criteria that are no longer the ones
+// the person saw: they confirm what they read, so the answer is a conflict and
+// not a silent confirmation of something else.
+var ErrCriteriaChanged = fmt.Errorf("%w: the criteria changed since you read them; read them again and confirm the hash you saw", ErrState)
+
+// Criterion as stored in a case. The check's Criterion (ID, Text) is the part
+// the judgment needs; the rest is the record a person reads.
+type CaseCriterion struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	// AddedAfterFreeze marks a criterion that was added once a person had
+	// confirmed the others: the confirmation does not cover it.
+	AddedAfterFreeze bool   `json:"added_after_freeze,omitempty"`
+	AddedBy          string `json:"added_by"`
+}
+
+// Interface is the names a scenario may use, so a writer that must not see
+// code still knows what the workflow takes and calls. Its shape is checked,
+// not its truth: the proposal check is what compares it with the code.
+type Interface struct {
+	Input   json.RawMessage `json:"input,omitempty"`
+	Agents  []string        `json:"agents"`
+	Signals []string        `json:"signals"`
+	Stages  []string        `json:"stages"`
+	Roles   []string        `json:"roles"`
+	Effects []string        `json:"effects"`
+}
+
+// CaseScenario is a scenario in a case, with who wrote it and when: the
+// proposer must not be among the writers.
+type CaseScenario struct {
+	By       string             `json:"by"`
+	At       time.Time          `json:"at"`
+	Scenario *scenario.Scenario `json:"scenario"`
+}
+
+// Case is an authoring case as read.
+type Case struct {
+	ID            string          `json:"id"`
+	DefinitionID  string          `json:"definition_id"`
+	BaseVersion   int             `json:"base_version"`
+	Intent        string          `json:"intent"`
+	Criteria      []CaseCriterion `json:"criteria"`
+	Interface     Interface       `json:"interface"`
+	CriteriaHash  string          `json:"criteria_hash"`
+	Status        string          `json:"status"`
+	OpenedBy      string          `json:"opened_by"`
+	OwnerInstance string          `json:"owner_instance,omitempty"`
+	ConfirmedBy   string          `json:"confirmed_by,omitempty"`
+	ConfirmedAt   *time.Time      `json:"confirmed_at,omitempty"`
+	Scenarios     []CaseScenario  `json:"scenarios"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+// OpenCaseSpec is what a case starts with. Criteria are plain texts: the
+// engine numbers them K1, K2, ..., so an id means the same wherever it is
+// quoted and a writer cannot pick one that collides.
+type OpenCaseSpec struct {
+	DefinitionID string
+	Intent       string
+	Criteria     []string
+	Interface    Interface
+	// IdempotencyKey makes a retried open the same case.
+	IdempotencyKey string
+}
+
+func hasRole(a Actor, role string) bool { return slices.Contains(a.Roles, role) }
+
+// requireRole is the engine's own guard. The API checks roles too, but an
+// assistant runs in-process and never passes the API, so a method that relied
+// on the route would be open to exactly the caller it is meant to bind.
+func requireRole(a Actor, what string, roles ...string) error {
+	if a.Admin || slices.ContainsFunc(roles, func(r string) bool { return hasRole(a, r) }) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s needs the role %s", ErrForbidden, what, strings.Join(roles, " or "))
+}
+
+func authorOrAdmin(a Actor, what string) error { return requireRole(a, what, AuthorRole) }
+
+// normalizeInterface bounds and canonicalizes an interface so its hash does
+// not depend on how the caller spelled the same names.
+func normalizeInterface(in Interface) (Interface, error) {
+	out := Interface{}
+	for _, f := range []struct {
+		name string
+		src  []string
+		dst  *[]string
+	}{
+		{"agents", in.Agents, &out.Agents}, {"signals", in.Signals, &out.Signals}, {"stages", in.Stages, &out.Stages},
+		{"roles", in.Roles, &out.Roles}, {"effects", in.Effects, &out.Effects},
+	} {
+		*f.dst = []string{}
+		if len(f.src) > maxInterfaceNames {
+			return Interface{}, invalidf("interface.%s lists %d names, over the %d allowed", f.name, len(f.src), maxInterfaceNames)
+		}
+		for _, n := range f.src {
+			if n == "" || len(n) > maxNameBytes || strings.ContainsFunc(n, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+				return Interface{}, invalidf("interface.%s: %q is not a name (1 to %d characters, no control characters)", f.name, n, maxNameBytes)
+			}
+			if !slices.Contains(*f.dst, n) {
+				*f.dst = append(*f.dst, n)
+			}
+		}
+	}
+	if len(in.Input) > 0 {
+		if len(in.Input) > maxInterfaceBytes {
+			return Interface{}, invalidf("interface.input is %d bytes, over the %d allowed", len(in.Input), maxInterfaceBytes)
+		}
+		canon, err := canonicalPayload(in.Input)
+		if err != nil {
+			return Interface{}, invalidf("interface.input must be JSON: %v", err)
+		}
+		out.Input = canon
+	}
+	return out, nil
+}
+
+func checkCriterionTexts(texts []string) error {
+	for i, t := range texts {
+		switch {
+		case strings.TrimSpace(t) == "":
+			return invalidf("criterion %d is empty; say what must hold, in one sentence", i+1)
+		case len(t) > maxCriterionBytes:
+			return invalidf("criterion %d is %d bytes, over the %d allowed; split it", i+1, len(t), maxCriterionBytes)
+		}
+	}
+	return nil
+}
+
+func criteriaHash(c []CaseCriterion, in Interface) string {
+	// The structs marshal in field order and the interface is canonical, so
+	// the same content gives the same hash whoever sent it.
+	b, err := json.Marshal(struct {
+		Criteria  []CaseCriterion `json:"criteria"`
+		Interface Interface       `json:"interface"`
+	}{c, in})
+	if err != nil {
+		panic("workflow: criteria hash: " + err.Error())
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func numbered(texts []string, from int, by string, afterFreeze bool) []CaseCriterion {
+	out := make([]CaseCriterion, 0, len(texts))
+	for i, t := range texts {
+		out = append(out, CaseCriterion{ID: fmt.Sprintf("K%d", from+i+1), Text: strings.TrimSpace(t), AddedAfterFreeze: afterFreeze, AddedBy: by})
+	}
+	return out
+}
+
+const caseCols = `id::text, definition_id, base_version, intent, criteria::text, interface::text, criteria_hash, status,
+	opened_by, coalesce(owner_instance::text, ''), coalesce(confirmed_by, ''), confirmed_at, scenarios::text, created_at, updated_at`
+
+func scanCase(row pgx.Row) (Case, error) {
+	var c Case
+	var crit, iface, scen string
+	err := row.Scan(&c.ID, &c.DefinitionID, &c.BaseVersion, &c.Intent, &crit, &iface, &c.CriteriaHash, &c.Status,
+		&c.OpenedBy, &c.OwnerInstance, &c.ConfirmedBy, &c.ConfirmedAt, &scen, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Case{}, ErrNotFound
+	}
+	if err != nil {
+		return Case{}, fmt.Errorf("workflow: read case: %w", err)
+	}
+	c.Criteria, c.Scenarios = []CaseCriterion{}, []CaseScenario{}
+	for _, f := range []struct {
+		src string
+		dst any
+	}{{crit, &c.Criteria}, {iface, &c.Interface}, {scen, &c.Scenarios}} {
+		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
+			return Case{}, fmt.Errorf("workflow: case %s is unreadable: %w", c.ID, err)
+		}
+	}
+	return c, nil
+}
+
+// lockCase reads a tenant's case under its row lock. Every change to a case
+// takes it first, so two writers act in the order they got the lock and a
+// confirmation cannot interleave with a revision.
+func lockCase(ctx context.Context, tx pgx.Tx, tenantID, id string) (Case, error) {
+	if err := notFoundIfNotUUID(tenantID, id); err != nil {
+		return Case{}, err
+	}
+	return scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, id, tenantID))
+}
+
+func storeCriteria(ctx context.Context, tx pgx.Tx, c Case) error {
+	crit, err := json.Marshal(c.Criteria)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx,
+		`UPDATE authoring_cases SET criteria = $2::json, criteria_hash = $3, updated_at = now() WHERE id = $1`,
+		c.ID, string(crit), c.CriteriaHash)
+	return err
+}
+
+// agentOwnerOf is the workflow instance an assistant belongs to: the parent of
+// the agent that is calling. It is the instance to tell when a person has
+// confirmed. A caller that is not an agent has none.
+func agentOwnerOf(ctx context.Context, tx pgx.Tx, tenantID string, a Actor) (string, error) {
+	id, ok := strings.CutPrefix(a.Name, agentActorPrefix)
+	if !ok || notFoundIfNotUUID(id) != nil {
+		return "", nil
+	}
+	var parent *string
+	err := tx.QueryRow(ctx, `SELECT parent_id::text FROM agents WHERE id = $1 AND tenant_id = $2`, id, tenantID).Scan(&parent)
+	if errors.Is(err, pgx.ErrNoRows) || parent == nil {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("workflow: read caller: %w", err)
+	}
+	return *parent, nil
+}
+
+// OpenCase starts a case for a definition: its intent, its criteria and the
+// interface a scenario may use. Nothing else exists yet; code and scenarios
+// come after a person has confirmed the criteria.
+func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spec OpenCaseSpec) (Case, error) {
+	if err := authorOrAdmin(actor, "opening a case"); err != nil {
+		return Case{}, err
+	}
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return Case{}, err
+	}
+	switch {
+	case spec.DefinitionID == "" || len(spec.DefinitionID) > 200:
+		return Case{}, invalidf("a case needs the id of the definition it is for")
+	case strings.TrimSpace(spec.Intent) == "":
+		return Case{}, invalidf("a case needs an intent: what the workflow is for, in a few sentences")
+	case len(spec.Intent) > maxIntentBytes:
+		return Case{}, invalidf("the intent is %d bytes, over the %d allowed", len(spec.Intent), maxIntentBytes)
+	case len(spec.Criteria) > maxCriteria:
+		return Case{}, invalidf("%d criteria, over the %d allowed; a case that needs more is two cases", len(spec.Criteria), maxCriteria)
+	case len(spec.IdempotencyKey) > maxIdempotencyKey:
+		return Case{}, invalidf("the idempotency key is %d bytes, over the %d it may have", len(spec.IdempotencyKey), maxIdempotencyKey)
+	}
+	if err := checkCriterionTexts(spec.Criteria); err != nil {
+		return Case{}, err
+	}
+	iface, err := normalizeInterface(spec.Interface)
+	if err != nil {
+		return Case{}, err
+	}
+	var out Case
+	err = e.withTx(ctx, func(tx pgx.Tx) error {
+		var idem *string
+		if spec.IdempotencyKey != "" {
+			idem = &spec.IdempotencyKey
+			// A retry of an open that went through gets that case back. Only
+			// the same definition counts: a key reused for another case is a
+			// mistake the caller should hear about.
+			prev, err := scanCase(tx.QueryRow(ctx,
+				`SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND idem_key = $2`, tenantID, spec.IdempotencyKey))
+			if err == nil {
+				if prev.DefinitionID != spec.DefinitionID {
+					return fmt.Errorf("%w: the idempotency key was used for a case on %s", ErrState, prev.DefinitionID)
+				}
+				out = prev
+				return nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		owner, err := agentOwnerOf(ctx, tx, tenantID, actor)
+		if err != nil {
+			return err
+		}
+		var base int
+		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM definitions WHERE tenant_id = $1 AND id = $2`,
+			tenantID, spec.DefinitionID).Scan(&base); err != nil {
+			return fmt.Errorf("workflow: read base version: %w", err)
+		}
+		crit := numbered(spec.Criteria, 0, actor.Name, false)
+		critJSON, _ := json.Marshal(crit)
+		ifaceJSON, _ := json.Marshal(iface)
+		var ownerArg *string
+		if owner != "" {
+			ownerArg = &owner
+		}
+		var id string
+		err = tx.QueryRow(ctx,
+			`INSERT INTO authoring_cases (tenant_id, definition_id, base_version, intent, criteria, interface, criteria_hash, opened_by, owner_instance, idem_key)
+			 VALUES ($1, $2, $3, $4, $5::json, $6::json, $7, $8, $9, $10) RETURNING id::text`,
+			tenantID, spec.DefinitionID, base, strings.TrimSpace(spec.Intent), string(critJSON), string(ifaceJSON),
+			criteriaHash(crit, iface), actor.Name, ownerArg, idem).Scan(&id)
+		if err != nil {
+			return fmt.Errorf("workflow: open case: %w", err)
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, id))
+		return err
+	})
+	return out, err
+}
+
+// ReviseCriteria replaces the criteria (and the interface) while no person
+// has confirmed them. After that they only grow, through AddCriteria, so what
+// was confirmed stays what it was.
+func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface) (Case, error) {
+	if err := authorOrAdmin(actor, "revising criteria"); err != nil {
+		return Case{}, err
+	}
+	if len(criteria) > maxCriteria {
+		return Case{}, invalidf("%d criteria, over the %d allowed", len(criteria), maxCriteria)
+	}
+	if err := checkCriterionTexts(criteria); err != nil {
+		return Case{}, err
+	}
+	ni, err := normalizeInterface(iface)
+	if err != nil {
+		return Case{}, err
+	}
+	var out Case
+	err = e.withTx(ctx, func(tx pgx.Tx) error {
+		c, err := lockCase(ctx, tx, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		if c.Status != CaseCriteria {
+			return fmt.Errorf("%w: case %s is %s; criteria a person confirmed are not rewritten, add to them instead", ErrState, c.ID, c.Status)
+		}
+		c.Criteria = numbered(criteria, 0, actor.Name, false)
+		c.Interface = ni
+		c.CriteriaHash = criteriaHash(c.Criteria, ni)
+		ifaceJSON, _ := json.Marshal(ni)
+		if err := storeCriteria(ctx, tx, c); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE authoring_cases SET interface = $2::json WHERE id = $1`, c.ID, string(ifaceJSON)); err != nil {
+			return err
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}
+
+// AddCriteria appends criteria. Before the confirmation they are part of what
+// is confirmed; after it they are marked, so a reader of the proposal sees
+// which criteria no person has looked at. Nothing is edited or removed.
+func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string) (Case, error) {
+	if err := authorOrAdmin(actor, "adding criteria"); err != nil {
+		return Case{}, err
+	}
+	if len(criteria) == 0 {
+		return Case{}, invalidf("no criteria to add")
+	}
+	if err := checkCriterionTexts(criteria); err != nil {
+		return Case{}, err
+	}
+	var out Case
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		c, err := lockCase(ctx, tx, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		if c.Status == CaseClosed {
+			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
+		}
+		if len(c.Criteria)+len(criteria) > maxCriteria {
+			return invalidf("%d criteria in all, over the %d allowed", len(c.Criteria)+len(criteria), maxCriteria)
+		}
+		c.Criteria = append(c.Criteria, numbered(criteria, len(c.Criteria), actor.Name, c.Status == CaseConfirmed)...)
+		c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+		if err := storeCriteria(ctx, tx, c); err != nil {
+			return err
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}
+
+// ConfirmCriteria is a person freezing the criteria. It names the hash the
+// person read; criteria that changed since are a conflict. The assistant that
+// wrote the criteria cannot confirm them: not the case's opener, and not a
+// holder of the author role, whatever else it holds.
+//
+// The instance that opened the case is woken in the same transaction, so a
+// confirmation that committed is never one the workflow did not hear of.
+func (e *Engine) ConfirmCriteria(ctx context.Context, tenantID string, actor Actor, caseID, hash string) (Case, error) {
+	if err := requireRole(actor, "confirming criteria", PublisherRole); err != nil {
+		return Case{}, err
+	}
+	if hasRole(actor, AuthorRole) {
+		return Case{}, fmt.Errorf("%w: a principal that writes criteria does not confirm them", ErrForbidden)
+	}
+	var out Case
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		c, err := lockCase(ctx, tx, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		if actor.Name == c.OpenedBy {
+			return fmt.Errorf("%w: %s opened this case; another person confirms its criteria", ErrForbidden, actor.Name)
+		}
+		switch {
+		case c.Status == CaseClosed:
+			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
+		case c.Status == CaseConfirmed && c.ConfirmedBy == actor.Name && c.CriteriaHash == hash:
+			// A retry of a confirmation that went through: the same answer,
+			// and no second signal.
+			out = c
+			return nil
+		case c.Status == CaseConfirmed:
+			return fmt.Errorf("%w: the criteria of case %s were confirmed by %s", ErrState, c.ID, c.ConfirmedBy)
+		case len(c.Criteria) == 0:
+			return invalidf("case %s has no criteria; there is nothing to confirm", c.ID)
+		case hash != c.CriteriaHash:
+			return ErrCriteriaChanged
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE authoring_cases SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), updated_at = now() WHERE id = $1`,
+			c.ID, actor.Name); err != nil {
+			return fmt.Errorf("workflow: confirm criteria: %w", err)
+		}
+		if err := e.tellOwner(ctx, tx, tenantID, c, actor); err != nil {
+			return err
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}
+
+// tellOwner sends authoring.criteria to the instance that opened the case, if
+// it is still live and waits for that name. An instance that ended, or never
+// declared the signal, is not an error: the confirmation is the fact, and the
+// signal is only the way a waiting workflow learns of it.
+func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Case, by Actor) error {
+	if c.OwnerInstance == "" {
+		return nil
+	}
+	ag, err := lockAgent(ctx, tx, tenantID, c.OwnerInstance)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ag.Kind != KindWorkflow || isEnded(ag.Status) {
+		return nil
+	}
+	def, err := loadDefinition(ctx, tx, tenantID, ag.DefinitionID, ag.DefinitionVersion)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(def.Signals, SignalCriteria) {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]string{"case": c.ID, "hash": c.CriteriaHash})
+	_, err = e.signalIn(ctx, tx, tenantID, SignalSpec{
+		InstanceID: ag.ID, Name: SignalCriteria, Payload: payload,
+		IdempotencyKey: "authoring:" + c.ID + ":criteria", By: by,
+	})
+	return err
+}
+
+const notConfirmedMsg = "criteria of case %s are not confirmed yet; code and scenarios come after a person confirmed them (Fachkonzept §17)"
+
+// SubmitScenarios appends scenarios to a confirmed case, all or none. They are
+// evidence for the criteria, so each must say what it expects, name criteria
+// that exist, and run scripted against the case's own workflow: a scenario
+// that read production (shadow, replay) or spent money (a real model) cannot
+// be what a proposal is judged by.
+//
+// An assistant that can also write code does not write the scenarios: the
+// second pair of eyes is the point, so a caller whose definition enables the
+// author pack is refused here, whatever roles it holds.
+func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, scenarios []*scenario.Scenario) (Case, error) {
+	if err := authorOrAdmin(actor, "submitting scenarios"); err != nil {
+		return Case{}, err
+	}
+	if len(scenarios) == 0 {
+		return Case{}, invalidf("no scenarios to submit")
+	}
+	var out Case
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		if err := refuseAuthoringAgent(ctx, tx, tenantID, actor); err != nil {
+			return err
+		}
+		c, err := lockCase(ctx, tx, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		if c.Status != CaseConfirmed {
+			return fmt.Errorf("%w: "+notConfirmedMsg, ErrState, c.ID)
+		}
+		if len(c.Scenarios)+len(scenarios) > maxCaseScenarios {
+			return invalidf("%d scenarios in all, over the %d a case may hold", len(c.Scenarios)+len(scenarios), maxCaseScenarios)
+		}
+		names := map[string]bool{}
+		for _, s := range c.Scenarios {
+			names[s.Scenario.Name] = true
+		}
+		now := time.Now().UTC()
+		var errs []error
+		for i, sc := range scenarios {
+			if sc == nil {
+				errs = append(errs, invalidf("scenario %d is empty", i+1))
+				continue
+			}
+			if err := checkCaseScenario(sc, c); err != nil {
+				errs = append(errs, invalidf("scenario %q: %v", sc.Name, err))
+				continue
+			}
+			if names[sc.Name] {
+				errs = append(errs, invalidf("scenario %q: a scenario of that name is in the case already; scenarios are only added, so pick another name", sc.Name))
+				continue
+			}
+			names[sc.Name] = true
+			c.Scenarios = append(c.Scenarios, CaseScenario{By: actor.Name, At: now, Scenario: sc})
+		}
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+		b, err := json.Marshal(c.Scenarios)
+		if err != nil {
+			return fmt.Errorf("workflow: store scenarios: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE authoring_cases SET scenarios = $2::json, updated_at = now() WHERE id = $1`, c.ID, string(b)); err != nil {
+			return fmt.Errorf("workflow: store scenarios: %w", err)
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}
+
+// checkCaseScenario is what a scenario must be to count in a case.
+func checkCaseScenario(sc *scenario.Scenario, c Case) error {
+	// The specific refusals come before Validate, which would say the same
+	// thing in more general words (or, for a real model, in words about a
+	// feature that is not coming to this case).
+	switch {
+	case sc.Shadow != nil:
+		return invalidf("a shadow scenario reads production; it is not evidence a proposal may rest on")
+	case sc.Replay != nil:
+		return invalidf("a replay scenario reads recorded production; it is not evidence a proposal may rest on")
+	case sc.Model == scenario.ModelReal:
+		return invalidf("a scenario with a real model spends money and is not repeatable; script the model")
+	case sc.Workflow != c.DefinitionID:
+		return invalidf("it must name workflow: %s, the definition of this case", c.DefinitionID)
+	case sc.Expect == nil:
+		return invalidf("it has no expect: a scenario that expects nothing passes whatever the code does")
+	}
+	if err := sc.Validate(); err != nil {
+		return err
+	}
+	for _, id := range sc.Criteria {
+		if !slices.ContainsFunc(c.Criteria, func(k CaseCriterion) bool { return k.ID == id }) {
+			return invalidf("it names criterion %s, which this case does not have (it has %s)", id, criterionIDs(c.Criteria))
+		}
+	}
+	return nil
+}
+
+func criterionIDs(cs []CaseCriterion) string {
+	ids := make([]string, len(cs))
+	for i, c := range cs {
+		ids[i] = c.ID
+	}
+	if len(ids) == 0 {
+		return "none"
+	}
+	return strings.Join(ids, ", ")
+}
+
+// refuseAuthoringAgent refuses an agent caller whose definition enables the
+// author pack. The role check alone would not: the assistant's role set is
+// fixed by the host, and nothing else says which agent holds the pen.
+func refuseAuthoringAgent(ctx context.Context, tx pgx.Tx, tenantID string, a Actor) error {
+	id, ok := strings.CutPrefix(a.Name, agentActorPrefix)
+	if !ok {
+		return nil
+	}
+	if notFoundIfNotUUID(id) != nil {
+		return fmt.Errorf("%w: %s is not an agent of this tenant", ErrForbidden, a.Name)
+	}
+	var defID string
+	var ver int
+	err := tx.QueryRow(ctx, `SELECT definition_id, definition_version FROM agents WHERE id = $1 AND tenant_id = $2`, id, tenantID).Scan(&defID, &ver)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s is not an agent of this tenant", ErrForbidden, a.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: read caller: %w", err)
+	}
+	def, err := loadDefinition(ctx, tx, tenantID, defID, ver)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(def.Packs, "author") {
+		return fmt.Errorf("%w: %s can write code, so it does not write the scenarios that judge the code", ErrForbidden, defID)
+	}
+	return nil
+}
+
+// Case reads one case. The author who works on it and the publisher who will
+// confirm it may read it; a simulator alone may not. The tenant's other cases
+// are not found, whoever asks.
+func (e *Engine) Case(ctx context.Context, tenantID string, actor Actor, id string) (Case, error) {
+	if err := requireRole(actor, "reading a case", AuthorRole, PublisherRole); err != nil {
+		return Case{}, err
+	}
+	if err := notFoundIfNotUUID(tenantID, id); err != nil {
+		return Case{}, err
+	}
+	return scanCase(e.pool.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1 AND tenant_id = $2`, id, tenantID))
+}
+
+// Cases lists the tenant's cases, newest first. status filters when set.
+func (e *Engine) Cases(ctx context.Context, tenantID string, actor Actor, status string) ([]Case, error) {
+	if err := requireRole(actor, "listing cases", AuthorRole, PublisherRole); err != nil {
+		return nil, err
+	}
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND ($2 = '' OR status = $2)
+		 ORDER BY created_at DESC, id LIMIT $3`, tenantID, status, maxPage)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list cases: %w", err)
+	}
+	defer rows.Close()
+	out := []Case{}
+	for rows.Next() {
+		c, err := scanCase(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CloseCase ends a case. A publisher or an admin may close any; whoever
+// opened it may close its own, since walking away from a case is not a
+// decision about code.
+func (e *Engine) CloseCase(ctx context.Context, tenantID string, actor Actor, id string) (Case, error) {
+	var out Case
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		c, err := lockCase(ctx, tx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		if !actor.Admin && !hasRole(actor, PublisherRole) && actor.Name != c.OpenedBy {
+			return fmt.Errorf("%w: closing a case needs the role %s, or being the one who opened it", ErrForbidden, PublisherRole)
+		}
+		if c.Status != CaseClosed {
+			if _, err := tx.Exec(ctx, `UPDATE authoring_cases SET status = 'closed', updated_at = now() WHERE id = $1`, c.ID); err != nil {
+				return fmt.Errorf("workflow: close case: %w", err)
+			}
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}

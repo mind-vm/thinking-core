@@ -260,6 +260,20 @@ func checkKeyShape(key string) error {
 // buffered for an instance that does not exist, and a key that names another
 // instance next month does not inherit what was sent to this one.
 func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (Signal, error) {
+	var out Signal
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		out, err = e.signalIn(ctx, tx, tenantID, spec)
+		return err
+	})
+	return out, err
+}
+
+// signalIn is Signal inside the caller's transaction, for a state change that
+// must wake an instance in the same commit: a signal sent after the commit
+// can be lost to a crash in between, and one sent before it announces
+// something that may not happen.
+func (e *Engine) signalIn(ctx context.Context, tx pgx.Tx, tenantID string, spec SignalSpec) (Signal, error) {
 	if !signalNameRe.MatchString(spec.Name) {
 		return Signal{}, invalidf("the signal name must be 1 to 64 letters, digits, '_', '.' or '-', got %q", spec.Name)
 	}
@@ -288,8 +302,7 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 	hash := append([]byte(spec.Name+"\x00"), sum[:]...)
 
 	var out Signal
-	err = e.withTx(ctx, func(tx pgx.Tx) error {
-		out = Signal{}
+	err = func() error {
 		id := spec.InstanceID
 		// Before the instance is looked for or at: a retry of a send that went
 		// through must get its answer after the instance has taken the signal
@@ -393,7 +406,7 @@ func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (
 		delivered, err := e.deliverSignalToWaiter(ctx, tx, ag, spec.Name)
 		out.Delivered = delivered
 		return err
-	})
+	}()
 	return out, err
 }
 
