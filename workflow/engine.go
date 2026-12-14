@@ -132,6 +132,10 @@ type Options struct {
 	// simulations, not runs: runs per simulation are capped separately.
 	MaxActiveSimulations int
 
+	// ShadowRetention is how long a shadow run (and the production data its
+	// report holds) is kept before the sweep deletes it. Default 14 days.
+	ShadowRetention time.Duration
+
 	// Now is a clock seam for tests. Default time.Now.
 	Now func() time.Time
 }
@@ -248,6 +252,9 @@ func New(opts Options) (*Engine, error) {
 	}
 	if opts.MaxActiveSimulations <= 0 {
 		opts.MaxActiveSimulations = 10
+	}
+	if opts.ShadowRetention <= 0 {
+		opts.ShadowRetention = 14 * 24 * time.Hour
 	}
 	if opts.EffectTimeout <= 0 {
 		// Capped by the job timeout, which a deployment may have shortened

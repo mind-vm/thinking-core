@@ -436,7 +436,7 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 	// freed on a scripted child it would spend that child's scripted replies.
 	childOnRealClient := len(ans.LLM) == 0 && r.shadowClient != nil
 	if childOnRealClient {
-		model = r.shadowClient
+		model = r.shadowClient.forChild(def)
 	} else {
 		scripted := r.models[sp.Name]
 		if scripted == nil {
