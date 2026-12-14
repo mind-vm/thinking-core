@@ -46,6 +46,16 @@ func ParseAgentRefs(refs []string) (map[string]int, error) {
 	return out, nil
 }
 
+// checkAuthoringPacks refuses the one combination no agent may hold: the pen
+// and the scenarios in one definition. A scenario writer must not see code
+// (ADR-0034), and both packs bind catalog(), which a sandbox cannot bind twice.
+func checkAuthoringPacks(d Definition) error {
+	if slices.Contains(d.Packs, PackAuthor) && slices.Contains(d.Packs, PackAuthorScenarios) {
+		return fmt.Errorf("a definition cannot hold both %q and %q: a scenario writer must not see code, and the assistant that writes it must not judge it", PackAuthor, PackAuthorScenarios)
+	}
+	return nil
+}
+
 // checkWorkflowDefinition is everything about a workflow that can be decided
 // without the database.
 func checkWorkflowDefinition(d Definition) error {
@@ -56,6 +66,11 @@ func checkWorkflowDefinition(d Definition) error {
 		return fmt.Errorf("the code is %d bytes, over the %d a workflow may have", len(d.Code), maxWorkflowCodeBytes)
 	case slices.Contains(d.Packs, "ai"):
 		return errors.New(`a workflow cannot use the "ai" pack: judgment belongs in an agent, called with agent()`)
+	case slices.Contains(d.Packs, PackAuthor) || slices.Contains(d.Packs, PackAuthorScenarios):
+		// A workflow's script is its author's; the assistant that writes
+		// workflows is an agent, and a workflow holding its pen would
+		// publish code nobody proposed.
+		return errors.New(`a workflow cannot use an authoring pack ("author", "author.scenarios"): they are for agents`)
 	}
 	names := make(map[string]bool, len(d.Agents))
 	for n := range d.Agents {

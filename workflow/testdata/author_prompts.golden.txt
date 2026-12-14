@@ -1,0 +1,111 @@
+=== pack author ===
+// You write a workflow for a person to review. You cannot confirm criteria or publish: you propose, the engine checks your proposal itself, a person decides.
+// Order: openCase (criteria first, no code) -> a person confirms the criteria -> another writer adds scenarios -> proposeWorkflow.
+// Every function that takes a case id takes it first and optionally; leave it out and the case your workflow instance opened is used.
+type Draft = {
+  description: string;
+  code: string;                  // the workflow script; catalog() lists its vocabulary
+  agents: string[];              // agents the script calls with agent(), by name as catalog() lists them
+  packs: string[];               // only packs catalog() lists
+  allow_irreversible?: string[]; // irreversible functions the script may call without asking
+  limits?: { max_calls_per_script?: number; max_children?: number; phase_timeout_seconds?: number };
+};
+type Criterion = { id: string; text: string; added_after_freeze?: boolean };
+type CaseState = { id: string; status: "criteria" | "confirmed" | "closed"; hash: string; criteria: Criterion[] };
+type Iface = { input?: any; agents?: string[]; signals?: string[]; stages?: string[]; roles?: string[]; effects?: string[] };
+
+// What you may use: agents, packs with their classes, effects, roles and the workflow builtins, as declarations.
+declare function catalog(): string;
+// Starts a case for the workflow definition. criteria: what must hold, one sentence each; the engine numbers them K1, K2, ...
+declare function openCase(spec: { definition: string; intent: string; criteria: string[]; interface?: Iface }): CaseState;
+// Replaces the criteria while no person has confirmed them. After the confirmation they can only grow.
+declare function reviseCriteria(criteria: string[], interface?: Iface): CaseState;
+declare function reviseCriteria(caseId: string, criteria: string[], interface?: Iface): CaseState;
+// Appends criteria. After the confirmation each is marked added_after_freeze: no person has looked at it.
+declare function addCriteria(criteria: string[]): CaseState;
+declare function addCriteria(caseId: string, criteria: string[]): CaseState;
+// The case: criteria, scenarios (names and criteria), the base version's code and the engine's findings on your latest proposals.
+declare function caseInfo(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: Iface; scenarios: { name: string; criteria: string[] }[]; base: { version: number; code?: string }; proposals: { id: string; revision: number; status: "checking" | "ready" | "blocked" | "published" | "declined" | "stale"; blockers: string[]; decline_reason?: string }[] };
+// What a proposal would refuse before any scenario runs: the shape, the script, the packs, the agents. Needs confirmed criteria.
+declare function checkWorkflow(draft: Draft): { ok: boolean; problems: string[]; agents: { [name: string]: number } };
+declare function checkWorkflow(caseId: string, draft: Draft): { ok: boolean; problems: string[]; agents: { [name: string]: number } };
+// Runs the case's scenarios (or the named ones; at most 20) against the draft here and now, runs times each (1 to 3). Needs confirmed criteria.
+type SimResult = { ran: number; passed: number; failed: number; timed_out: boolean; results: { name: string; passed: boolean; detail?: string }[] };
+declare function simulate(draft: Draft, scenarios?: string[], runs?: number): SimResult;
+declare function simulate(caseId: string, draft: Draft, scenarios?: string[], runs?: number): SimResult;
+// The engine's full check run now: scenarios, criteria, every stage and way out of a branch, every deliberate change of your code. timed_out is true when it stopped early.
+type Coverage = { status: "ready" | "blocked"; blockers: string[]; criteria: { id: string; covered: boolean }[]; obligations: number; mutants: { killed: number; survived: number; invalid: number; capped: boolean }; timed_out: boolean };
+declare function coverage(draft: Draft): Coverage;
+declare function coverage(caseId: string, draft: Draft): Coverage;
+// Stores the draft as the next revision and queues the engine's check. The verdict comes as the signal authoring.checked and in caseInfo.
+// The scenarios must be another writer's; your own cannot judge your code.
+declare function proposeWorkflow(draft: Draft): { id: string; revision: number; status: "checking" };
+declare function proposeWorkflow(caseId: string, draft: Draft): { id: string; revision: number; status: "checking" };
+
+--- functions (class, stance) ---
+author.catalog (read, max 40960 bytes): no simulation
+author.openCase (write, max 8192 bytes): simulated
+author.reviseCriteria (write, max 8192 bytes): simulated
+author.addCriteria (write, max 8192 bytes): simulated
+author.caseInfo (read, untrusted, max 98304 bytes): no simulation
+author.checkWorkflow (read, max 16384 bytes): no simulation
+author.simulate (read, untrusted, max 16384 bytes): no simulation
+author.coverage (read, untrusted, max 16384 bytes): no simulation
+author.proposeWorkflow (write, max 4096 bytes): simulated
+
+=== pack author.scenarios ===
+// You write the scenarios that judge a workflow you never see. You see the intent, the criteria and the names the workflow uses, and what the engine's check found missing.
+// You cannot confirm criteria, propose or publish. Scenarios come after a person confirmed the criteria, and they are only added, never changed.
+// Every function that takes a case id takes it first and optionally; leave it out and the case your workflow instance opened is used.
+type Scenario = {
+  name: string;                  // unique in the case
+  workflow: string;              // the case's definition
+  criteria?: string[];           // ids of the criteria it is evidence for, "K1", "K2", ...
+  input: any;                    // what the workflow is started with
+  expect: { status?: string; stages?: string[]; approvals?: any; effects?: any; never?: any[]; output?: any };
+  // plus the same answers a scenario file has: approvals, signals, agents (scripted replies), effects
+};
+type Criterion = { id: string; text: string; added_after_freeze?: boolean };
+
+// What exists to write scenarios about: agents, effects, roles and the workflow builtins, as declarations.
+declare function catalog(): string;
+// The case: intent, criteria, the names the workflow uses (interface), the scenarios already there (names and criteria) and gaps, the labels of what the engine's latest check found no scenario for.
+declare function caseBrief(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: { input?: any; agents: string[]; signals: string[]; stages: string[]; roles: string[]; effects: string[] }; scenarios: { name: string; criteria: string[] }[]; proposal?: { revision: number; status: string }; gaps: string[] };
+// Checks one scenario's shape (an object, or its YAML text) without storing it; submitting also checks the workflow name, the criteria ids and that the name is new. ok is false with the problem to fix.
+declare function checkScenario(s: Scenario | string): { ok: boolean; problem?: string; name?: string; criteria?: string[] };
+// Appends scenarios, all or none. Each needs an expect that checks something, scripted models only, no shadow or replay.
+declare function submitScenarios(scenarios: (Scenario | string)[]): { accepted: number; total: number };
+declare function submitScenarios(caseId: string, scenarios: (Scenario | string)[]): { accepted: number; total: number };
+
+--- functions (class, stance) ---
+author.scenarios.catalog (read, max 40960 bytes): no simulation
+author.scenarios.caseBrief (read, untrusted, max 32768 bytes): no simulation
+author.scenarios.checkScenario (compute, max 4096 bytes): compute: real in a simulation
+author.scenarios.submitScenarios (write, max 4096 bytes): simulated
+
+=== catalog (a fixed tenant) ===
+// Agents: agent(name, input) runs one and returns its answer. List the names you call in the draft's agents.
+// klassifizieren@2: Classifies an invoice.
+declare function agent(name: "klassifizieren", input: any): { betrag: number; kategorie: "miete" | "material"; notiz?: string; positionen?: string[] };
+// zusammenfassen@1
+declare function agent(name: "zusammenfassen", input: any): string;
+
+// Packs a draft may name in packs (each function's class in brackets):
+// pack "createInvoice" [createInvoice: write]
+declare function createInvoice(customer: string, amount: number): { id: string };
+// pack "notify" [external], an effect: delivered after the step commits, the script gets only a receipt
+declare function notify(to: string, text: string): { id: string; status: "queued" };
+
+// Roles approve(role) may name: finance, management
+
+// The workflow vocabulary. There is no await; every call is synchronous.
+declare function agent(name: string, input: any): any;       // runs a child agent and returns its answer; name must be in "agents"
+declare function approve(role: string, data?: any, opts?: { ttl?: number }): boolean; // asks a person with that role; false for a no
+declare function all(branches: (() => any)[], opts?: { timeout?: number }): any[];  // each branch is () => agent(name, input)
+declare function race(branches: (() => any)[], opts?: { timeout?: number }): { index: number; value: any };
+declare function signal(name: string, opts?: { timeout?: number }): any;  // waits for a message sent to this instance; null on timeout
+declare function stage(name: string): void;                  // a named section; only as a top-level statement
+declare function when(label: string, condition: boolean): boolean;  // wraps the test of every if, switch and ?:
+declare function sleep(ms: number): void;
+declare function ms(duration: string): number;               // ms("2d")
+declare function continueAsNew(input: any): never;           // return continueAsNew(x)

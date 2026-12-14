@@ -136,6 +136,9 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	if err := checkPacks(o, in.Definition.Packs); err != nil {
 		return nil, err
 	}
+	if err := checkAuthoringPacks(in.Definition); err != nil {
+		return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
+	}
 	if err := checkSimAgents(in.Scenario, in.Definition, in.Agents); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
 	}

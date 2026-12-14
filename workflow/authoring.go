@@ -447,7 +447,7 @@ func sameRequest(oldKind, oldHash *string, kind, hash string) bool {
 // ReviseCriteria replaces the criteria (and the interface) while no person
 // has confirmed them. After that they only grow, through AddCriteria, so what
 // was confirmed stays what it was.
-func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface, idemKey string) (Case, error) {
+func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface *Interface, idemKey string) (Case, error) {
 	if err := authorOrAdmin(actor, "revising criteria"); err != nil {
 		return Case{}, err
 	}
@@ -457,13 +457,17 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 	if err := checkCriterionTexts(criteria); err != nil {
 		return Case{}, err
 	}
-	ni, err := normalizeInterface(iface)
-	if err != nil {
-		return Case{}, err
+	var ni *Interface
+	if iface != nil {
+		n, err := normalizeInterface(*iface)
+		if err != nil {
+			return Case{}, err
+		}
+		ni = &n
 	}
 	var out Case
 	kind, hash := idemPrint("revise", []any{criteria, ni})
-	err = e.withTx(ctx, func(tx pgx.Tx) error {
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
@@ -479,9 +483,14 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 			return fmt.Errorf("%w: case %s is %s; criteria a person confirmed are not rewritten, add to them instead", ErrState, c.ID, c.Status)
 		}
 		c.Criteria = numbered(criteria, 0, actor.Name, false)
-		c.Interface = ni
-		c.CriteriaHash = criteriaHash(c.Criteria, ni)
-		ifaceJSON, _ := json.Marshal(ni)
+		// Nil keeps the interface the case has: a script that revises only the
+		// wording must not erase the names the scenario writer relies on, and
+		// the current one is read here, under the lock.
+		if ni != nil {
+			c.Interface = *ni
+		}
+		c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+		ifaceJSON, _ := json.Marshal(c.Interface)
 		if err := storeCriteria(ctx, tx, c); err != nil {
 			return err
 		}
@@ -720,6 +729,22 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 
 // checkCaseScenario is what a scenario must be to count in a case.
 func checkCaseScenario(sc *scenario.Scenario, c Case) error {
+	if err := checkScenarioShape(sc, c.DefinitionID); err != nil {
+		return err
+	}
+	for _, id := range sc.Criteria {
+		if !slices.ContainsFunc(c.Criteria, func(k CaseCriterion) bool { return k.ID == id }) {
+			return invalidf("it names criterion %s, which this case does not have (it has %s)", id, criterionIDs(c.Criteria))
+		}
+	}
+	return nil
+}
+
+// checkScenarioShape is what a scenario must be wherever it is judged, with no
+// case in sight: the pure half of checkCaseScenario, which a scenario writer's
+// checkScenario() runs without touching the engine. workflowID is the
+// definition the scenario must name; "" skips that one check.
+func checkScenarioShape(sc *scenario.Scenario, workflowID string) error {
 	// The specific refusals come before Validate, which would say the same
 	// thing in more general words (or, for a real model, in words about a
 	// feature that is not coming to this case).
@@ -730,20 +755,12 @@ func checkCaseScenario(sc *scenario.Scenario, c Case) error {
 		return invalidf("a replay scenario reads recorded production; it is not evidence a proposal may rest on")
 	case sc.Model == scenario.ModelReal:
 		return invalidf("a scenario with a real model spends money and is not repeatable; script the model")
-	case sc.Workflow != c.DefinitionID:
-		return invalidf("it must name workflow: %s, the definition of this case", c.DefinitionID)
+	case workflowID != "" && sc.Workflow != workflowID:
+		return invalidf("it must name workflow: %s, the definition of this case", workflowID)
 	case sc.Expect == nil || !expectsSomething(sc.Expect):
 		return invalidf("it has no expect that checks anything (status, stages, approvals, effects, calls, never, answer, agents or output): a scenario that expects nothing passes whatever the code does")
 	}
-	if err := sc.Validate(); err != nil {
-		return err
-	}
-	for _, id := range sc.Criteria {
-		if !slices.ContainsFunc(c.Criteria, func(k CaseCriterion) bool { return k.ID == id }) {
-			return invalidf("it names criterion %s, which this case does not have (it has %s)", id, criterionIDs(c.Criteria))
-		}
-	}
-	return nil
+	return sc.Validate()
 }
 
 // expectsSomething is the proposal check's rule (checksSomething) stated on

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -286,6 +287,9 @@ func New(opts Options) (*Engine, error) {
 	if err := validateEffects(opts.Effects, opts.Capabilities); err != nil {
 		return nil, err
 	}
+	if err := checkAuthoringOptions(&opts); err != nil {
+		return nil, err
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -294,6 +298,16 @@ func New(opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{opts: opts, pool: opts.Pool, store: pgstore.New(opts.Pool), runs: newRuns(), log: opts.Logger, tracer: tracerFor(opts.TracerProvider)}
+
+	if opts.Authoring != nil {
+		// The engine's own capabilities, laid over a copy of the host's map:
+		// the host's is its own, and the two names are refused above, so
+		// nothing is replaced.
+		caps := make(map[string]agentloop.Capability, len(opts.Capabilities)+2)
+		maps.Copy(caps, opts.Capabilities)
+		maps.Copy(caps, e.authoringCapabilities())
+		e.opts.Capabilities = caps
+	}
 
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &phaseWorker{e: e})
@@ -499,6 +513,9 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 		}
 	default:
 		return Definition{}, fmt.Errorf("%w: definition %s: kind must be %q or %q, not %q", ErrInvalidDefinition, d.ID, KindAgent, KindWorkflow, d.Kind)
+	}
+	if err := checkAuthoringPacks(d); err != nil {
+		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 	}
 	if err := checkTriggers(&d); err != nil {
 		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)

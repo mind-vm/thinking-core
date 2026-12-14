@@ -238,10 +238,9 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 		if c.Status != CaseConfirmed {
 			return fmt.Errorf("%w: "+notConfirmedMsg, ErrState, c.ID)
 		}
-		if def.ID != draftID && def.ID != c.DefinitionID {
-			return invalidf("the draft is for %s, but case %s is for %s", def.ID, c.ID, c.DefinitionID)
+		if err := adoptCase(&def, c); err != nil {
+			return err
 		}
-		def.ID = c.DefinitionID
 		if len(c.Scenarios) == 0 {
 			return invalidf("case %s has no scenarios yet; a draft is checked by what scenarios show of it", c.ID)
 		}
@@ -250,31 +249,9 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 				return fmt.Errorf("%w: %s wrote scenario %q; the scenarios that judge a draft come from another writer", ErrForbidden, actor.Name, s.Scenario.Name)
 			}
 		}
-		if err := e.checkProposalPacks(def.Packs); err != nil {
-			return err
-		}
-		if err := checkWorkflowDefinition(def); err != nil {
-			return fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
-		}
-		// Pinned now and stored as name@version: a bare name would mean the
-		// latest at publish, and a check against @1 must not publish against @2.
-		pins, err := pinAgents(ctx, tx, tenantID, def.Agents)
-		if err != nil {
-			return fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
-		}
-		def.Agents = pins
-		def.CodeHash = CodeHash(def.Code)
-		agentDefs, err := simAgentDefs(ctx, tx, tenantID, def)
+		pins, agentDefs, err := e.pinDraft(ctx, tx, tenantID, &def)
 		if err != nil {
 			return err
-		}
-		// An agent the workflow calls reaches through its own packs, so the
-		// host's list binds those too: a draft that named no pack could
-		// otherwise call an agent that has them all.
-		for _, name := range slices.Sorted(maps.Keys(agentDefs)) {
-			if err := e.checkProposalPacks(agentDefs[name].Packs); err != nil {
-				return invalidf("agent %s@%d: %v", name, agentDefs[name].Version, err)
-			}
 		}
 		var policy string
 		if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); err != nil {
@@ -329,6 +306,52 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	}
 	p, err := scanProposal(e.pool.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, id))
 	return p.Proposal, err
+}
+
+// adoptCase gives a draft the id of the case's definition. A draft that named
+// no id is for the case's; one that named another is a mistake to report, not
+// a workflow to publish under a different name.
+func adoptCase(def *Definition, c Case) error {
+	if def.ID != draftID && def.ID != c.DefinitionID {
+		return invalidf("the draft is for %s, but case %s is for %s", def.ID, c.ID, c.DefinitionID)
+	}
+	def.ID = c.DefinitionID
+	return nil
+}
+
+// pinDraft is what a draft must pass to be proposed, short of the case's own
+// rules: its packs, its script, and the agents it calls, pinned now and stored
+// as name@version (a bare name would mean the latest at publish, and a check
+// against @1 must not publish against @2). One function for the proposal and
+// for the assistant's checkWorkflow, so a draft that checks green is not one
+// the proposal then refuses. def is updated in place with the pins and the
+// code hash.
+func (e *Engine) pinDraft(ctx context.Context, tx pgx.Tx, tenantID string, def *Definition) (map[string]int, map[string]Definition, error) {
+	if err := e.checkProposalPacks(def.Packs); err != nil {
+		return nil, nil, err
+	}
+	if err := checkWorkflowDefinition(*def); err != nil {
+		return nil, nil, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
+	}
+	pins, err := pinAgents(ctx, tx, tenantID, def.Agents)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
+	}
+	def.Agents = pins
+	def.CodeHash = CodeHash(def.Code)
+	agentDefs, err := simAgentDefs(ctx, tx, tenantID, *def)
+	if err != nil {
+		return nil, nil, err
+	}
+	// An agent the workflow calls reaches through its own packs, so the
+	// host's list binds those too: a draft that named no pack could
+	// otherwise call an agent that has them all.
+	for _, name := range slices.Sorted(maps.Keys(agentDefs)) {
+		if err := e.checkProposalPacks(agentDefs[name].Packs); err != nil {
+			return nil, nil, invalidf("agent %s@%d: %v", name, agentDefs[name].Version, err)
+		}
+	}
+	return pins, agentDefs, nil
 }
 
 // checkProposalPacks refuses packs the host did not list for authoring, and
