@@ -204,3 +204,15 @@ func TestAgentPolicy_UnreadableForeignSourceAsks(t *testing.T) {
 		t.Errorf("verdict = %v, want approve: a source that cannot be read clears nothing", d.Verdict)
 	}
 }
+
+// The first step of a foreign start names where it came from. The webhook text
+// is pinned byte for byte because existing prompts and goldens carry it; the
+// MCP text is its own so a model is not told a webhook woke it.
+func TestStartMessage_ForeignBodyNamesItsOrigin(t *testing.T) {
+	for origin, want := range map[string]string{"": "(started by webhook)", OriginWebhook: "(started by webhook)", OriginMCP: "(started over MCP)"} {
+		msg, _, err := startMessage(Definition{ID: "w", Kind: KindWorkflow}, StartSpec{Input: json.RawMessage(`null`), Foreign: true, Origin: origin})
+		if err != nil || msg != want {
+			t.Errorf("origin %q: message = %q, %v, want %q", origin, msg, err, want)
+		}
+	}
+}

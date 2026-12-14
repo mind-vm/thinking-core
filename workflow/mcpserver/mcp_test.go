@@ -110,6 +110,17 @@ func sampleArgs(f fixture) map[string]any {
 		"case_brief":       map[string]any{"case_id": noCase},
 		"check_scenario":   map[string]any{"scenario": map[string]any{"name": "s"}},
 		"submit_scenarios": map[string]any{"case_id": noCase, "scenarios": []any{map[string]any{"name": "s"}}},
+
+		"instance_detail":  map[string]any{"id": f.instance},
+		"instance_steps":   map[string]any{"id": f.instance},
+		"instance_events":  map[string]any{"id": f.instance},
+		"instance_signals": map[string]any{"id": f.instance},
+		"approvals_list":   map[string]any{},
+		"start_instance":   map[string]any{"definition": "wf", "input": map[string]any{}},
+		"signal":           map[string]any{"instance": f.instance, "name": "go"},
+		"pause":            map[string]any{"id": f.instance},
+		"resume":           map[string]any{"id": f.instance},
+		"kill":             map[string]any{"id": f.instance},
 	}
 }
 
@@ -478,6 +489,8 @@ func TestErrorMapping(t *testing.T) {
 		{err: errors.Join(workflow.ErrState, errors.New("it is paused")), want: "it is paused"},
 		{err: errors.Join(workflow.ErrForbidden, errors.New("not yours")), want: "not yours"},
 		{err: errors.Join(workflow.ErrQuota, errors.New("too many")), want: "too many"},
+		{err: errors.Join(workflow.ErrInvalidDefinition, errors.New("line 3: bad")), want: "line 3: bad"},
+		{err: errors.Join(workflow.ErrUnknownPack, errors.New("pack nope")), want: "pack nope"},
 	} {
 		logs := &syncBuf{}
 		srv, err := newServer(context.Background(), fakeEngine{err: c.err}, Config{Token: "t", Tools: []string{"read"}, Logger: slog.New(slog.NewJSONHandler(logs, nil))})
@@ -506,7 +519,8 @@ func TestErrorMapping(t *testing.T) {
 func TestEngineAPIMethodSetIsTheAllowList(t *testing.T) {
 	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "ListAgents", "AgentCounts",
 		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationCoverage",
-		"AuthorTools", "StartSimulation", "Review"}
+		"AuthorTools", "StartSimulation", "Review",
+		"Steps", "Events", "Signals", "ApprovalsPage", "Start", "Signal", "Pause", "Resume", "Kill"}
 	typ := reflect.TypeFor[engineAPI]()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {
