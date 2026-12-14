@@ -21,9 +21,9 @@ accuracy or prompt size.**
 
 - **Same accuracy on the shared models.** 115/120 before, 115/120 now. Four of
   five models are at 24/24 now (DeepSeek, Devstral, GLM, Qwen); step 2 had
-  three. The one that dropped is gpt-oss-20b (24/24 → 19/24), see below.
+  two. The one that dropped is gpt-oss-20b (24/24 → 19/24), see below.
 - **Same prompt size.** Median prompt tokens over those 120 runs: 2,435 → 2,646.
-  Per model the medians sit within 1% except DeepSeek (2,547 → 3,660) and
+  Per model the medians sit within 3% except DeepSeek (2,547 → 3,660) and
   gpt-oss-20b (1,052 → 3,209), the two whose runs got longer.
 - **Turns up a little, median unchanged.** Median 2 in both; mean 1.93 → 2.41,
   all of it DeepSeek (2.5 → 3.0 mean) and gpt-oss-20b (1.3 → 2.8).
@@ -32,7 +32,7 @@ accuracy or prompt size.**
 
 ## Correct answers, thinking-core only
 
-| model | step 2 (v0.10) | now (v0.16.1) | median prompt tok (2 → now) | median turns (2 → now) |
+| model | step 2 (v0.10) | now (v0.16.1) | median prompt tok (step 2 → now) | median turns (step 2 → now) |
 |---|---:|---:|---:|---:|
 | deepseek-v4.1-flash | 23/24 | 24/24 | 2,547 → 3,660 | 2 → 2.5 |
 | devstral-small | 21/24 | 24/24 | 2,479 → 2,563 | 2 → 2 |
@@ -58,9 +58,8 @@ scattered, and the ones now are all gpt-oss (below).
 `agentloop: model returned an empty response` (lookup, top_enterprise_h1 ×2,
 manager_march, overdue_enterprise_usage); two of gpt-oss-120b's ended with a
 sentence about writing a script instead of a script ("We need to call
-require('mcp/data').getCustomer. Let's write script."). Both are the model
-answering in the reasoning channel and not producing the turn, not a lost carry
-or a protocol failure. Whether the empty responses are new to v0.16.1 or the
+require('mcp/data').getCustomer. Let's write script."). Both are a model not
+producing its turn, not a lost carry or a protocol failure. Whether the empty responses are new to v0.16.1 or the
 endpoint's (the step 1 driver pinned `ReasoningEffort: "low"` for gpt-oss-20b;
 this bench sets none, in step 2 or now) was not separated: the runs were not
 repeated on the old loop. Without gpt-oss-20b, the shared four are 96/96 now
@@ -68,8 +67,8 @@ against 91/96 before.
 
 **DeepSeek takes about one more turn.** 24/24 at a median of 2.5 turns and
 3.7k prompt tokens, where step 2 was 23/24 at 2 turns and 2.5k. The extra turn
-is the model's (it checks its result before answering); it is not an error
-loop and no run hit a cap or an error.
+was not traced to a cause; it is not an error loop, and no DeepSeek run hit a
+cap or an error.
 
 ## Substitutions and spend
 
