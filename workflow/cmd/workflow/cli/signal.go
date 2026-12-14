@@ -25,7 +25,7 @@ flags:
 // runSignal sends one signal straight through the engine, like the other
 // administrative commands: the person at the terminal holds the database URL,
 // which is more than the tenant token the API route would ask for.
-func runSignal(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runSignal(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := newFlags("signal", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, signalUsage); fs.PrintDefaults() }
 	tenant := fs.String("tenant", "", "tenant id")
@@ -55,7 +55,10 @@ func runSignal(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		var raw []byte
 		var err error
 		if pos[1] == "-" {
-			raw, err = io.ReadAll(os.Stdin)
+			if stdin == nil {
+				stdin = os.Stdin
+			}
+			raw, err = io.ReadAll(stdin)
 		} else {
 			raw, err = os.ReadFile(pos[1])
 		}

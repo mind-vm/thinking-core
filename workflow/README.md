@@ -422,9 +422,18 @@ Authoring is opt-in. A host sets `Options.Authoring` (`cli.Options.Authoring` fo
 the served command) with the packs a proposal may name; without it no proposal
 can be made. The roles are `author` (open cases, write criteria, submit
 scenarios, propose) and `publisher` (confirm criteria, publish, decline).
-`CreatePrincipal` refuses `author` together with `publisher`, `shadow` or
-`replay`: the one who writes code stays away from the decision and from
-production data. The in-process assistant acts as `agent:<id>` with `simulator`
+`workflow serve --authoring-packs a,b` (or `WORKFLOW_AUTHORING_PACKS`) sets
+the same list without code; each name must be a capability or effect of the
+binary, or the command exits naming it, and every process that proposes must
+use the same list as the workers that check. `CreatePrincipal` refuses `author`
+together with `publisher`, `shadow`, `replay`, `mcp.contents` or `mcp.ops`: the
+one who writes code stays away from the decision and from production data. The
+two `mcp.` roles are reserved names for the MCP server's tiers (the HTTP API
+does not honour them). A scenario file exported from a replay carries a `case:`
+block (instance, replay, exported_at); `StartSimulation` refuses it for every caller,
+admin and replay included, since the stored report is readable by the simulator
+role and the answers in it are recorded production data. That
+is an accident guard, not a boundary: `workflow simulate` on the file (or replaying the instance) is the way to run it. The in-process assistant acts as `agent:<id>` with `simulator`
 and `author`, never as an administrator. Names starting `authoring.` are
 reserved for the engine. The worked example is
 `examples/rechnungsfreigabe/autor`.

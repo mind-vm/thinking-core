@@ -27,8 +27,8 @@ const maxBody = 1 << 20
 // runs a phase.
 type Config struct {
 	Engine *workflow.Engine
-	// Pool is the engine's database; the API reads tenants from it to
-	// authenticate.
+	// Pool is the engine's database. Tokens are resolved by the engine, so the
+	// API itself no longer reads it; the field stays for callers that set it.
 	Pool *pgxpool.Pool
 	// Hub supplies live wake-ups to the streams; the caller runs it.
 	Hub    *Hub

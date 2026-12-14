@@ -263,3 +263,55 @@ func CheckDefinition(d Definition) error {
 	}
 	return checkWorkflowDefinition(d)
 }
+
+// DefinitionSummary is one definition id as a list shows it: no code, no
+// schema, nothing that needs the definition's body to be read.
+type DefinitionSummary struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// Latest is the highest version; Versions are all of them, ascending.
+	Latest   int   `json:"latest"`
+	Versions []int `json:"versions"`
+	// Retired and WatchOpen describe the latest version.
+	Retired   bool `json:"retired"`
+	WatchOpen bool `json:"watch_open"`
+}
+
+// maxDefinitions bounds the list, like the other list reads; a tenant past it
+// reads the rest by id.
+const maxDefinitions = 1000
+
+// Definitions lists the tenant's definitions by id, with the versions each
+// has. It reads no code, so a caller allowed to list may still not be one who
+// may read a definition.
+func (e *Engine) Definitions(ctx context.Context, tenantID string) ([]DefinitionSummary, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := e.pool.Query(ctx,
+		`SELECT id, kind, version, retired_at IS NOT NULL, watch_ended_at IS NULL
+		 FROM definitions WHERE tenant_id = $1 ORDER BY id, version`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list definitions: %w", err)
+	}
+	defer rows.Close()
+	out := []DefinitionSummary{}
+	for rows.Next() {
+		var id, kind string
+		var version int
+		var retired, watch bool
+		if err := rows.Scan(&id, &kind, &version, &retired, &watch); err != nil {
+			return nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].ID != id {
+			if n == maxDefinitions {
+				break
+			}
+			out = append(out, DefinitionSummary{ID: id, Kind: kind, Versions: []int{}})
+		}
+		d := &out[len(out)-1]
+		d.Versions = append(d.Versions, version)
+		d.Latest, d.Retired, d.WatchOpen = version, retired, watch
+	}
+	return out, rows.Err()
+}

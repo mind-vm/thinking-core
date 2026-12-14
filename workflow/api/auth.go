@@ -2,12 +2,9 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/mind-vm/thinking-core/workflow"
 )
@@ -49,10 +46,7 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 // auth resolves the bearer token to a tenant and an actor before any /v1
 // handler runs. /healthz stays open so a load balancer needs no secret.
 //
-// The lookup is by the token's SHA-256, which is what the tenants and
-// principals tables store. That makes the comparison an index lookup on a
-// hash of a 256-bit random token: how long it takes says nothing about how
-// close a guess was.
+// Resolving the token is Engine.Authenticate; only X-Actor is the API's own.
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -64,17 +58,17 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			unauthorized(w, "missing bearer token")
 			return
 		}
-		sum := sha256.Sum256([]byte(token))
-		c, found, err := s.lookup(r, sum[:])
+		tenant, actor, err := s.eng.Authenticate(r.Context(), token)
+		if errors.Is(err, workflow.ErrNotFound) {
+			unauthorized(w, "unknown bearer token")
+			return
+		}
 		if err != nil {
 			s.log.Error("workflow/api: token lookup", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		if !found {
-			unauthorized(w, "unknown bearer token")
-			return
-		}
+		c := caller{tenant: tenant, actor: actor}
 		// X-Actor is the tenant client's word for which of its own people
 		// acted. A principal already is one, and letting it name another would
 		// let it sign decisions as somebody else.
@@ -87,28 +81,6 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
 	})
-}
-
-func (s *Server) lookup(r *http.Request, hash []byte) (caller, bool, error) {
-	var tenant string
-	err := s.pool.QueryRow(r.Context(), `SELECT id::text FROM tenants WHERE token_hash = $1`, hash).Scan(&tenant)
-	if err == nil {
-		return caller{tenant: tenant, actor: workflow.Actor{Admin: true}}, true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return caller{}, false, err
-	}
-	var name string
-	var roles []string
-	err = s.pool.QueryRow(r.Context(),
-		`SELECT tenant_id::text, name, roles FROM principals WHERE token_hash = $1 AND revoked_at IS NULL`, hash).Scan(&tenant, &name, &roles)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return caller{}, false, nil
-	}
-	if err != nil {
-		return caller{}, false, err
-	}
-	return caller{tenant: tenant, actor: workflow.Actor{Name: name, Roles: roles}}, true, nil
 }
 
 func unauthorized(w http.ResponseWriter, msg string) {

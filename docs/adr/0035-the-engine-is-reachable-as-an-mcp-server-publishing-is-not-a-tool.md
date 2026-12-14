@@ -128,7 +128,9 @@ resume and kill. A layer that calls the engine in process gets none of them.
   simulation, it would put them into a report that a `simulator` can read. The
   export therefore writes a top-level `case` block (instance, replay,
   exported_at), and the engine's `StartSimulation` refuses a scenario with that
-  block unless the actor is admin or holds `replay` or `shadow`. The in-process
+  block for every actor, admin, `replay` and `shadow` included: the stored
+  report is read through `Simulation()`, which takes no actor, so a server-side
+  run would put the production answers in front of any `simulator`. The in-process
   run and the CLI stay allowed: the file is local and the operator already has
   the data. This is an accident guard, not a security boundary. A person can
   strip the block. It stops a model, or a careless script, from running such a

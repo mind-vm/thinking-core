@@ -46,6 +46,10 @@ type Options struct {
 	// may name only the packs listed here. Nil in the stock binary, so that a
 	// database row cannot switch the assistant on.
 	Authoring *workflow.Authoring
+
+	// Stdin is what a command that reads standard input reads; nil is
+	// os.Stdin. A server speaking over stdio needs a reader a test can hold.
+	Stdin io.Reader
 }
 
 // EnvDatabaseURL names the Postgres connection string every command reads.
@@ -109,6 +113,8 @@ commands:
 
 environment:
   WORKFLOW_DATABASE_URL   Postgres connection string
+  WORKFLOW_AUTHORING_PACKS
+                          packs a proposed workflow may name (serve --authoring-packs)
   OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_CHAT_MODEL, OPENAI_MAX_RETRIES
                           the model workers think with (roles worker, all)
 `
@@ -146,7 +152,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "proposal":
 		err = runProposal(ctx, args[1:], stdout, stderr, opts)
 	case "signal":
-		err = runSignal(ctx, args[1:], stdout, stderr)
+		err = runSignal(ctx, args[1:], opts.Stdin, stdout, stderr)
 	case "migrate-instances":
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
 	case "shadow":
@@ -426,6 +432,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	jobTimeout := fs.Duration("job-timeout", 0, "cap on one job, above phase-window + phase-timeout (default 10m)")
 	rescueAfter := fs.Duration("rescue-after", 0, "a running job older than this is taken from its presumed-dead worker, above job-timeout (default job-timeout + 1m)")
 	grace := fs.Duration("shutdown-timeout", 30*time.Second, "how long running phases may finish after SIGTERM")
+	authoringPacks := fs.String("authoring-packs", "", authoringPacksUsage)
 	memLimit := fs.Uint64("memory-limit", 0, "bytes of memory the worker may use before it exits (roles all, worker); 0 reads the container's cgroup limit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -442,6 +449,13 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		return fmt.Errorf("--role must be all, server or worker, not %q", *role)
 	}
 
+	authoringSet := false
+	fs.Visit(func(f *flag.Flag) { authoringSet = authoringSet || f.Name == "authoring-packs" })
+	authoring, err := authoringFor(*authoringPacks, authoringSet, opts)
+	if err != nil {
+		return err
+	}
+
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	pool, err := connect(ctx)
 	if err != nil {
@@ -454,7 +468,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 	}
 
-	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: opts.Authoring,
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: authoring,
 		PhaseTimeout: *phaseTimeout, PhaseWindow: *phaseWindow, JobTimeout: *jobTimeout, RescueStuckJobsAfter: *rescueAfter}
 	if work {
 		client, err := llm.NewOpenAI(llm.ConfigFromEnv())

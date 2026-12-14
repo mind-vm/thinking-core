@@ -35,6 +35,10 @@ func (a *replayAPI) simulateCase(file string, draft *Definition) scenario.Result
 	if err := sc.Validate(); err != nil {
 		a.t.Fatalf("the exported case does not validate: %v\n%s", err, file)
 	}
+	// The server refuses a file that says it came from production (see the
+	// guard test); what is tested here is the run, so the block is dropped as
+	// the person who owns the file could.
+	sc.Case = nil
 	rec, err := a.eng.StartSimulation(context.Background(), a.tenant.ID, Actor{Admin: true}, SimulationRequest{Scenario: sc, Definition: draft})
 	if err != nil {
 		a.t.Fatalf("StartSimulation: %v\n%s", err, file)

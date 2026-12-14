@@ -143,6 +143,10 @@ type authorFacade struct {
 	tenant  string
 	session string
 	actor   Actor
+	// principal is set when a person's token drives the facade (AuthorTools)
+	// and not an agent: it then reaches every case of the tenant, as it does
+	// over HTTP, since there is no workflow instance whose case could be meant.
+	principal bool
 }
 
 // authoringAPI is every engine method the assistant calls. It has no
@@ -215,6 +219,9 @@ func (f *authorFacade) caseOf(ctx context.Context, id string) (Case, error) {
 // reach is its own instance's case, or one it opened itself that no instance
 // owns.
 func (f *authorFacade) ownsCase(ctx context.Context, c Case) error {
+	if f.principal {
+		return nil
+	}
 	var parent *string
 	if notFoundIfNotUUID(f.session) == nil {
 		err := f.e.pool.QueryRow(ctx, `SELECT parent_id::text FROM agents WHERE id = $1 AND tenant_id = $2`, f.session, f.tenant).Scan(&parent)
@@ -336,22 +343,32 @@ func draftArg(c sandbox.Call, maxRest int) (caseID string, draft json.RawMessage
 	if !ok {
 		return "", nil, nil, fmt.Errorf("%s: the draft is an object {description, code, agents, packs, allow_irreversible?, limits?}", c.Name)
 	}
+	b, err := workflowDraft(c.Name, m)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return caseID, b, args[1:], nil
+}
+
+// workflowDraft gives a draft object as the JSON a proposal takes, with kind
+// set and the size bounded; name is the caller in the messages.
+func workflowDraft(name string, m map[string]any) (json.RawMessage, error) {
 	m = cloneMap(m)
 	switch k, _ := m["kind"].(string); k {
 	case "":
 		m["kind"] = KindWorkflow
 	case KindWorkflow:
 	default:
-		return "", nil, nil, fmt.Errorf("%s: a draft is a workflow; leave kind out", c.Name)
+		return nil, fmt.Errorf("%s: a draft is a workflow; leave kind out", name)
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("%s: the draft is not JSON: %v", c.Name, err)
+		return nil, fmt.Errorf("%s: the draft is not JSON: %v", name, err)
 	}
 	if len(b) > maxDraftBytes {
-		return "", nil, nil, fmt.Errorf("%s: the draft is %d bytes, over the %d a proposal may have", c.Name, len(b), maxDraftBytes)
+		return nil, fmt.Errorf("%s: the draft is %d bytes, over the %d a proposal may have", name, len(b), maxDraftBytes)
 	}
-	return caseID, b, args[1:], nil
+	return b, nil
 }
 
 func cloneMap(m map[string]any) map[string]any {
