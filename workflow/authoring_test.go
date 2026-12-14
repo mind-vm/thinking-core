@@ -97,13 +97,13 @@ func TestAuthoring_RoleMatrix(t *testing.T) {
 	if c.Status != CaseCriteria || c.BaseVersion != 0 || len(c.Criteria) != 2 || c.Criteria[0].ID != "K1" || c.Criteria[1].ID != "K2" {
 		t.Fatalf("opened case = %+v", c)
 	}
-	if _, err = r.eng.ReviseCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, Interface{}); !errors.Is(err, ErrForbidden) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, Interface{}, ""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("simulator revises: %v", err)
 	}
-	if _, err = r.eng.ReviseCriteria(ctx, tid, publisherActor, c.ID, []string{"x"}, Interface{}); !errors.Is(err, ErrForbidden) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, publisherActor, c.ID, []string{"x"}, Interface{}, ""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("publisher revises: %v", err)
 	}
-	_, err = r.eng.AddCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"})
+	_, err = r.eng.AddCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, "")
 	forbidden("simulator adds", err)
 	_, err = r.eng.ConfirmCriteria(ctx, tid, simulatorActor, c.ID, c.CriteriaHash)
 	forbidden("simulator confirms", err)
@@ -118,6 +118,10 @@ func TestAuthoring_RoleMatrix(t *testing.T) {
 	forbidden("simulator lists", err)
 	_, err = r.eng.CloseCase(ctx, tid, simulatorActor, c.ID)
 	forbidden("simulator closes", err)
+	// 403 before 404: a caller that may not touch cases learns nothing about
+	// which ids exist.
+	_, err = r.eng.CloseCase(ctx, tid, simulatorActor, uuid.NewString())
+	forbidden("simulator closes an unknown case", err)
 
 	for _, a := range []Actor{authorActor, publisherActor, rootActor} {
 		if got, err := r.eng.Case(ctx, tid, a, c.ID); err != nil || got.ID != c.ID {
@@ -127,14 +131,14 @@ func TestAuthoring_RoleMatrix(t *testing.T) {
 
 	// The publisher confirms; the author cannot submit before that, and a
 	// publisher cannot submit at all.
-	_, err = r.eng.SubmitScenarios(ctx, tid, simulatorActor, c.ID, []*scenario.Scenario{okScenario("a")})
+	_, err = r.eng.SubmitScenarios(ctx, tid, simulatorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "")
 	forbidden("simulator submits", err)
-	_, err = r.eng.SubmitScenarios(ctx, tid, publisherActor, c.ID, []*scenario.Scenario{okScenario("a")})
+	_, err = r.eng.SubmitScenarios(ctx, tid, publisherActor, c.ID, []*scenario.Scenario{okScenario("a")}, "")
 	forbidden("publisher submits", err)
 	if _, err = r.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, c.CriteriaHash); err != nil {
 		t.Fatalf("publisher confirms: %v", err)
 	}
-	if _, err = r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a", "K1")}); err != nil {
+	if _, err = r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a", "K1")}, ""); err != nil {
 		t.Fatalf("author submits: %v", err)
 	}
 
@@ -144,14 +148,14 @@ func TestAuthoring_RoleMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin opens: %v", err)
 	}
-	if _, err = r.eng.AddCriteria(ctx, tid, rootActor, ac.ID, []string{"third"}); err != nil {
+	if _, err = r.eng.AddCriteria(ctx, tid, rootActor, ac.ID, []string{"third"}, ""); err != nil {
 		t.Fatalf("admin adds: %v", err)
 	}
 	ac, _ = r.eng.Case(ctx, tid, rootActor, ac.ID)
 	if _, err = r.eng.ConfirmCriteria(ctx, tid, Actor{Name: "root2", Admin: true}, ac.ID, ac.CriteriaHash); err != nil {
 		t.Fatalf("another admin confirms: %v", err)
 	}
-	if _, err = r.eng.SubmitScenarios(ctx, tid, rootActor, ac.ID, []*scenario.Scenario{okScenario("x")}); err != nil {
+	if _, err = r.eng.SubmitScenarios(ctx, tid, rootActor, ac.ID, []*scenario.Scenario{okScenario("x")}, ""); err != nil {
 		t.Fatalf("admin submits: %v", err)
 	}
 	if _, err = r.eng.CloseCase(ctx, tid, rootActor, ac.ID); err != nil {
@@ -174,7 +178,7 @@ func TestAuthoring_ConfirmIsBoundToTheHashAndAnotherPerson(t *testing.T) {
 	ctx, tid := context.Background(), r.tenant.ID
 	c := r.openCase(authorActor)
 	stale := c.CriteriaHash
-	c2, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"a refusal means no invoice"})
+	c2, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"a refusal means no invoice"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,10 +210,10 @@ func TestAuthoring_ConfirmIsBoundToTheHashAndAnotherPerson(t *testing.T) {
 	}
 
 	// Revising after the freeze is refused; adding is allowed and flagged.
-	if _, err = r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"softer"}, Interface{}); !errors.Is(err, ErrState) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"softer"}, Interface{}, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("revise after confirm: %v", err)
 	}
-	added, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"late one"})
+	added, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"late one"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +235,11 @@ func TestAuthoring_ReviseBeforeConfirmReplaces(t *testing.T) {
 	r := newRig(t, nil)
 	ctx, tid := context.Background(), r.tenant.ID
 	c := r.openCase(authorActor)
-	got, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"only one"}, Interface{Stages: []string{"s", "s"}})
+	got, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"only one"}, Interface{Stages: []string{"s", "s"}}, "")
 	if err != nil || len(got.Criteria) != 1 || got.CriteriaHash == c.CriteriaHash || len(got.Interface.Stages) != 1 {
 		t.Fatalf("revise: %+v, %v", got, err)
 	}
-	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{" "}, Interface{}); !errors.Is(err, ErrInvalid) {
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{" "}, Interface{}, ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("empty criterion: %v", err)
 	}
 }
@@ -245,7 +249,7 @@ func TestAuthoring_SubmitScenariosRules(t *testing.T) {
 	ctx, tid := context.Background(), r.tenant.ID
 	c := r.openCase(authorActor)
 
-	_, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")})
+	_, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "")
 	if !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "not confirmed yet") {
 		t.Fatalf("before the freeze: %v", err)
 	}
@@ -270,52 +274,58 @@ func TestAuthoring_SubmitScenariosRules(t *testing.T) {
 		sc   *scenario.Scenario
 		want string
 	}{
-		"shadow":      {shadow, "shadow"},
-		"replay":      {replay, "replay"},
-		"real":        {real, "real model"},
-		"no expect":   {noExpect, "no expect"},
-		"unknown id":  {okScenario("k9", "K9"), "K9"},
-		"other wf":    {other, "workflow: wf"},
-		"agent":       {agent, "workflow: wf"},
-		"invalid":     {&scenario.Scenario{Workflow: "wf", Input: json.RawMessage(`null`), Expect: &scenario.Expect{}}, "name"},
-		"empty entry": {nil, "empty"},
+		"shadow":       {shadow, "shadow"},
+		"replay":       {replay, "replay"},
+		"real":         {real, "real model"},
+		"no expect":    {noExpect, "no expect"},
+		"unknown id":   {okScenario("k9", "K9"), "K9"},
+		"other wf":     {other, "workflow: wf"},
+		"agent":        {agent, "workflow: wf"},
+		"invalid":      {&scenario.Scenario{Workflow: "wf", Input: json.RawMessage(`null`), Expect: &scenario.Expect{Status: scenario.StatusCompleted}}, "name"},
+		"empty entry":  {nil, "empty"},
+		"empty expect": {&scenario.Scenario{Name: "e", Workflow: "wf", Input: json.RawMessage(`null`), Expect: &scenario.Expect{AllowGaps: true}}, "checks anything"},
 	} {
-		_, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{tc.sc})
+		_, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{tc.sc}, "")
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want ErrInvalid mentioning %q", name, err, tc.want)
 		}
 	}
 
-	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a", "K1", "K2"), okScenario("b")}); err != nil {
+	none := okScenario("none")
+	none.Expect = &scenario.Expect{Stages: []string{}}
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{none}, ""); err != nil {
+		t.Errorf("an expect of \"no stages\" says something: %v", err)
+	}
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a", "K1", "K2"), okScenario("b")}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// A duplicate, inside a batch or against what is there, refuses the whole
 	// batch and stores none of it.
 	for _, batch := range [][]*scenario.Scenario{{okScenario("a")}, {okScenario("new"), okScenario("new")}, {okScenario("fresh"), okScenario("b")}} {
-		if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, batch); !errors.Is(err, ErrInvalid) {
+		if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, batch, ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("duplicate %v: %v", batch[0].Name, err)
 		}
 	}
 	got, _ := r.eng.Case(ctx, tid, authorActor, c.ID)
-	if len(got.Scenarios) != 2 {
-		t.Fatalf("%d scenarios stored, want 2 (a refused batch stores nothing)", len(got.Scenarios))
+	if len(got.Scenarios) != 3 {
+		t.Fatalf("%d scenarios stored, want 3 (a refused batch stores nothing)", len(got.Scenarios))
 	}
-	if s := got.Scenarios[0]; s.By != "alice" || s.At.IsZero() || s.Scenario.Name != "a" {
+	if s := got.Scenarios[1]; s.By != "alice" || s.At.IsZero() || s.Scenario.Name != "a" {
 		t.Errorf("stored entry = %+v", s)
 	}
 
 	// A criterion added after the freeze can be named at once.
-	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"late"}); err != nil {
+	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"late"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("late", "K3")}); err != nil {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("late", "K3")}, ""); err != nil {
 		t.Errorf("a late criterion: %v", err)
 	}
 	// A closed case takes nothing.
 	if _, err := r.eng.CloseCase(ctx, tid, publisherActor, c.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("after")}); !errors.Is(err, ErrState) {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("after")}, ""); !errors.Is(err, ErrState) {
 		t.Errorf("closed: %v", err)
 	}
 }
@@ -333,20 +343,20 @@ func TestAuthoring_AgentThatCanWriteCodeDoesNotWriteScenarios(t *testing.T) {
 	asWriter := Actor{Name: agentActorPrefix + r.childOf(inst, writer), Roles: []string{AuthorRole}}
 	asCoder := Actor{Name: agentActorPrefix + r.childOf(inst, coder), Roles: []string{AuthorRole}}
 
-	if _, err := r.eng.SubmitScenarios(ctx, tid, asCoder, c.ID, []*scenario.Scenario{okScenario("a")}); !errors.Is(err, ErrForbidden) {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, asCoder, c.ID, []*scenario.Scenario{okScenario("a")}, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an agent with the author pack: %v", err)
 	}
-	if _, err := r.eng.SubmitScenarios(ctx, tid, asWriter, c.ID, []*scenario.Scenario{okScenario("a")}); err != nil {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, asWriter, c.ID, []*scenario.Scenario{okScenario("a")}, ""); err != nil {
 		t.Fatalf("the scenario writer: %v", err)
 	}
 	// Even the admin flag does not turn a coder into a scenario writer.
 	asCoder.Admin = true
-	if _, err := r.eng.SubmitScenarios(ctx, tid, asCoder, c.ID, []*scenario.Scenario{okScenario("b")}); !errors.Is(err, ErrForbidden) {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, asCoder, c.ID, []*scenario.Scenario{okScenario("b")}, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an admin-flagged coder: %v", err)
 	}
 	// An agent name that is no agent is no caller.
 	ghost := Actor{Name: agentActorPrefix + uuid.NewString(), Roles: []string{AuthorRole}}
-	if _, err := r.eng.SubmitScenarios(ctx, tid, ghost, c.ID, []*scenario.Scenario{okScenario("c")}); !errors.Is(err, ErrForbidden) {
+	if _, err := r.eng.SubmitScenarios(ctx, tid, ghost, c.ID, []*scenario.Scenario{okScenario("c")}, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an unknown agent: %v", err)
 	}
 }
@@ -404,10 +414,10 @@ func TestAuthoring_CrossTenantIs404(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"case":    second(r.eng.Case(ctx, other.ID, rootActor, c.ID)),
-		"revise":  second(r.eng.ReviseCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, Interface{})),
-		"add":     second(r.eng.AddCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"})),
+		"revise":  second(r.eng.ReviseCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, Interface{}, "")),
+		"add":     second(r.eng.AddCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, "")),
 		"confirm": second(r.eng.ConfirmCriteria(ctx, other.ID, Actor{Name: "p", Roles: []string{PublisherRole}}, c.ID, c.CriteriaHash)),
-		"submit":  second(r.eng.SubmitScenarios(ctx, other.ID, rootActor, c.ID, []*scenario.Scenario{okScenario("a")})),
+		"submit":  second(r.eng.SubmitScenarios(ctx, other.ID, rootActor, c.ID, []*scenario.Scenario{okScenario("a")}, "")),
 		"close":   second(r.eng.CloseCase(ctx, other.ID, rootActor, c.ID)),
 		"garbage": second(r.eng.Case(ctx, r.tenant.ID, rootActor, "not-a-uuid")),
 	} {
@@ -538,5 +548,157 @@ func TestAuthoring_ConfirmSignalIsInTheSameTransaction(t *testing.T) {
 	}
 	if got, _ := r.eng.Case(ctx, tid, rootActor, c.ID); got.Status != CaseCriteria {
 		t.Errorf("case is %s after a failed commit", got.Status)
+	}
+}
+
+func TestAuthoring_RetriedWritesAreTheSameWrite(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	c := r.openCase(authorActor)
+
+	rev1, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev2, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"different"}, Interface{}, "rev-1")
+	if err != nil || rev2.CriteriaHash != rev1.CriteriaHash || len(rev2.Criteria) != 2 {
+		t.Fatalf("a retried revise: %+v, %v", rev2, err)
+	}
+	a1, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"three"}, "add-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"three"}, "add-1")
+	if err != nil || len(a2.Criteria) != 3 || a2.CriteriaHash != a1.CriteriaHash {
+		t.Fatalf("a retried add: %d criteria, %v", len(a2.Criteria), err)
+	}
+	if _, err := r.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, a1.CriteriaHash); err != nil {
+		t.Fatal(err)
+	}
+	// After the confirmation the retry still says "it happened", and does not
+	// run into the frozen case or add a flagged copy.
+	a3, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"three"}, "add-1")
+	if err != nil || len(a3.Criteria) != 3 {
+		t.Fatalf("a retried add after the confirmation: %d criteria, %v", len(a3.Criteria), err)
+	}
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, Interface{}, "rev-1"); err != nil {
+		t.Errorf("a retried revise after the confirmation: %v", err)
+	}
+	s1, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "sub-1")
+	if err != nil || len(s2.Scenarios) != len(s1.Scenarios) {
+		t.Fatalf("a retried submit: %d scenarios, %v", len(s2.Scenarios), err)
+	}
+	// Without a key the same submit is the duplicate it looks like.
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("the same scenario without a key: %v", err)
+	}
+	// A key belongs to one case.
+	other := r.openCase(authorActor)
+	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, other.ID, []string{"x"}, "add-1"); !errors.Is(err, ErrState) {
+		t.Errorf("a key used on another case: %v", err)
+	}
+}
+
+func TestAuthoring_ConcurrentOpenWithOneKeyIsOneCase(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	spec := caseSpec("wf")
+	spec.IdempotencyKey = "same"
+	var wg sync.WaitGroup
+	ids := make([]string, 8)
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := r.eng.OpenCase(ctx, tid, authorActor, spec)
+			if err != nil {
+				t.Errorf("open: %v", err)
+				return
+			}
+			ids[i] = c.ID
+		}()
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != ids[0] {
+			t.Fatalf("ids = %v, want one", ids)
+		}
+	}
+	if n := r.count(`SELECT count(*) FROM authoring_cases`); n != 1 {
+		t.Errorf("%d cases", n)
+	}
+}
+
+// What a person decided does not hang on the signal that tells a workflow
+// about it, and no outside sender can take the engine's names.
+func TestAuthoring_ConfirmDoesNotDependOnDelivery(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	r.defineWF("owner", `return signal("authoring.criteria");`)
+	// No worker runs, so the instance never waits: a signal for it is only
+	// buffered, and the buffer can be filled.
+	inst := r.startInstance("owner", `null`)
+	helper := r.defineAgent("helper", "m")
+	caller := Actor{Name: agentActorPrefix + r.childOf(inst, helper), Roles: []string{AuthorRole}}
+	c, err := r.eng.OpenCase(ctx, tid, caller, caseSpec("wf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, spec := range []SignalSpec{
+		{InstanceID: inst.ID, Name: "authoring.criteria"},
+		{InstanceID: inst.ID, Name: "authoring.criteria", Source: "webhook"},
+		{InstanceID: inst.ID, Name: "authoring.criteria", Source: SourceEngine},
+		{InstanceID: inst.ID, Name: "authoring.criteria", IdempotencyKey: "authoring:" + c.ID + ":criteria"},
+	} {
+		if _, err := r.eng.Signal(ctx, tid, spec); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v: err = %v, want ErrInvalid", spec, err)
+		}
+	}
+	// A key under the prefix is refused even with another name, so nobody can
+	// pre-empt the engine's key with a conflicting message.
+	r.defineWF("noisy", `return signal("noise");`)
+	if _, err := r.eng.Signal(ctx, tid, SignalSpec{InstanceID: inst.ID, Name: "noise", IdempotencyKey: "authoring:x"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a reserved key: %v", err)
+	}
+
+	// Fill the buffer with signals the instance has not taken.
+	for i := range maxBufferedSignals {
+		if _, err := r.pool.Exec(ctx,
+			`INSERT INTO signals (tenant_id, agent_id, name, payload, payload_hash, source, sent_by) VALUES ($1, $2, 'authoring.criteria', '{}', $3, 'api', 'x')`,
+			tid, inst.ID, []byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := r.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, c.CriteriaHash)
+	if err != nil || got.Status != CaseConfirmed {
+		t.Fatalf("confirm with a full buffer: %v, %s", err, got.Status)
+	}
+	if n := r.count(`SELECT count(*) FROM signals WHERE agent_id = $1 AND source = 'engine'`, inst.ID); n != 0 {
+		t.Errorf("%d engine signals went into a full buffer", n)
+	}
+}
+
+func TestAuthoring_ConfirmSignalSaysItIsTheEngines(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	r.defineWF("owner", `return signal("authoring.criteria");`)
+	inst := r.startInstance("owner", `null`)
+	helper := r.defineAgent("helper", "m")
+	caller := Actor{Name: agentActorPrefix + r.childOf(inst, helper), Roles: []string{AuthorRole}}
+	c, err := r.eng.OpenCase(ctx, tid, caller, caseSpec("wf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, c.CriteriaHash); err != nil {
+		t.Fatal(err)
+	}
+	sigs := r.signals(inst.ID)
+	if len(sigs) != 1 || sigs[0].Source != SourceEngine || sigs[0].SentBy != "pat" {
+		t.Fatalf("signals = %+v", sigs)
 	}
 }

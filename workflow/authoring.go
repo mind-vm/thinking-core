@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
@@ -38,7 +39,17 @@ const (
 )
 
 // Signals the engine sends the instance that opened a case.
-const SignalCriteria = "authoring.criteria"
+const (
+	SignalCriteria = "authoring.criteria"
+	// authoringKeyPrefix and authoringSignalPrefix belong to the engine: a
+	// sender that could use them could take the key or the buffer the
+	// confirmation needs, and a workflow could not tell its word from the
+	// engine's.
+	authoringKeyPrefix    = "authoring:"
+	authoringSignalPrefix = "authoring."
+	// SourceEngine marks a signal the engine sent itself.
+	SourceEngine = "engine"
+)
 
 const (
 	maxCriteria       = 50
@@ -347,13 +358,57 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, id))
 		return err
 	})
+	var pgErr *pgconn.PgError
+	if spec.IdempotencyKey != "" && errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		// A concurrent open with the same key committed between the look and
+		// the insert; the retry's answer is that case.
+		prev, rerr := scanCase(e.pool.QueryRow(ctx,
+			`SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND idem_key = $2`, tenantID, spec.IdempotencyKey))
+		if rerr != nil {
+			return Case{}, err
+		}
+		if prev.DefinitionID != spec.DefinitionID {
+			return Case{}, fmt.Errorf("%w: the idempotency key was used for a case on %s", ErrState, prev.DefinitionID)
+		}
+		return prev, nil
+	}
 	return out, err
+}
+
+// claimWrite makes a retried write the same write. A call that ran before its
+// result reached the caller runs again (the loop is at-least-once), and a
+// criterion added twice or a scenario submitted twice is not what was meant.
+// The key is claimed in the write's own transaction, so it exists exactly when
+// the change does. A repeat answers with the case as it is now, even if a
+// confirmation came in between: the answer to "did it happen" is yes.
+func claimWrite(ctx context.Context, tx pgx.Tx, tenantID string, c Case, key string) (fresh bool, err error) {
+	if key == "" {
+		return true, nil
+	}
+	if len(key) > maxIdempotencyKey {
+		return false, invalidf("the idempotency key is %d bytes, over the %d it may have", len(key), maxIdempotencyKey)
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO authoring_writes (tenant_id, idem_key, case_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, tenantID, key, c.ID)
+	if err != nil {
+		return false, fmt.Errorf("workflow: claim write key: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	var other string
+	if err := tx.QueryRow(ctx, `SELECT case_id::text FROM authoring_writes WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key).Scan(&other); err != nil {
+		return false, fmt.Errorf("workflow: read write key: %w", err)
+	}
+	if other != c.ID {
+		return false, fmt.Errorf("%w: the idempotency key was used for another case", ErrState)
+	}
+	return false, nil
 }
 
 // ReviseCriteria replaces the criteria (and the interface) while no person
 // has confirmed them. After that they only grow, through AddCriteria, so what
 // was confirmed stays what it was.
-func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface) (Case, error) {
+func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface, idemKey string) (Case, error) {
 	if err := authorOrAdmin(actor, "revising criteria"); err != nil {
 		return Case{}, err
 	}
@@ -372,6 +427,13 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
+		}
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+			if err != nil {
+				return err
+			}
+			out = c
+			return nil
 		}
 		if c.Status != CaseCriteria {
 			return fmt.Errorf("%w: case %s is %s; criteria a person confirmed are not rewritten, add to them instead", ErrState, c.ID, c.Status)
@@ -395,7 +457,7 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 // AddCriteria appends criteria. Before the confirmation they are part of what
 // is confirmed; after it they are marked, so a reader of the proposal sees
 // which criteria no person has looked at. Nothing is edited or removed.
-func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string) (Case, error) {
+func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, idemKey string) (Case, error) {
 	if err := authorOrAdmin(actor, "adding criteria"); err != nil {
 		return Case{}, err
 	}
@@ -410,6 +472,13 @@ func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, 
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
+		}
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+			if err != nil {
+				return err
+			}
+			out = c
+			return nil
 		}
 		if c.Status == CaseClosed {
 			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
@@ -506,11 +575,23 @@ func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Ca
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"case": c.ID, "hash": c.CriteriaHash})
-	_, err = e.signalIn(ctx, tx, tenantID, SignalSpec{
-		InstanceID: ag.ID, Name: SignalCriteria, Payload: payload,
-		IdempotencyKey: "authoring:" + c.ID + ":criteria", By: by,
-	})
-	return err
+	// The confirmation is the fact; the signal is only how a waiting workflow
+	// hears of it. A refused delivery (a full buffer, a payload over the
+	// limit, a key someone else holds) must not undo what a person decided, so
+	// it runs in a savepoint and its failure is logged and left.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := e.signalIn(ctx, sp, tenantID, SignalSpec{
+		InstanceID: ag.ID, Name: SignalCriteria, Payload: payload, Source: SourceEngine,
+		IdempotencyKey: authoringKeyPrefix + c.ID + ":criteria", By: by,
+	}); err != nil {
+		sp.Rollback(ctx) //nolint:errcheck // the delivery error is the one to report
+		e.log.Warn("authoring: the owner was not told the criteria are confirmed", "case", c.ID, "instance", ag.ID, "err", err)
+		return nil
+	}
+	return sp.Commit(ctx)
 }
 
 const notConfirmedMsg = "criteria of case %s are not confirmed yet; code and scenarios come after a person confirmed them (Fachkonzept §17)"
@@ -524,7 +605,7 @@ const notConfirmedMsg = "criteria of case %s are not confirmed yet; code and sce
 // An assistant that can also write code does not write the scenarios: the
 // second pair of eyes is the point, so a caller whose definition enables the
 // author pack is refused here, whatever roles it holds.
-func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, scenarios []*scenario.Scenario) (Case, error) {
+func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, scenarios []*scenario.Scenario, idemKey string) (Case, error) {
 	if err := authorOrAdmin(actor, "submitting scenarios"); err != nil {
 		return Case{}, err
 	}
@@ -539,6 +620,13 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
+		}
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+			if err != nil {
+				return err
+			}
+			out = c
+			return nil
 		}
 		if c.Status != CaseConfirmed {
 			return fmt.Errorf("%w: "+notConfirmedMsg, ErrState, c.ID)
@@ -598,8 +686,8 @@ func checkCaseScenario(sc *scenario.Scenario, c Case) error {
 		return invalidf("a scenario with a real model spends money and is not repeatable; script the model")
 	case sc.Workflow != c.DefinitionID:
 		return invalidf("it must name workflow: %s, the definition of this case", c.DefinitionID)
-	case sc.Expect == nil:
-		return invalidf("it has no expect: a scenario that expects nothing passes whatever the code does")
+	case sc.Expect == nil || !expectsSomething(sc.Expect):
+		return invalidf("it has no expect that checks anything (status, stages, approvals, effects, calls, never, answer, agents or output): a scenario that expects nothing passes whatever the code does")
 	}
 	if err := sc.Validate(); err != nil {
 		return err
@@ -610,6 +698,15 @@ func checkCaseScenario(sc *scenario.Scenario, c Case) error {
 		}
 	}
 	return nil
+}
+
+// expectsSomething is the proposal check's rule (checksSomething) stated on
+// the file: the gaps check every run gets does not count, so an expect that
+// names none of these would pass for any draft. A non-nil empty list does
+// count; it says "none".
+func expectsSomething(e *scenario.Expect) bool {
+	return e.Status != "" || e.WaitingFor != nil || e.Approvals != nil || e.Effects != nil || len(e.Calls) > 0 ||
+		len(e.Never) > 0 || e.Answer != nil || e.Stages != nil || len(e.Agents) > 0 || len(e.Output) > 0
 }
 
 func criterionIDs(cs []CaseCriterion) string {
@@ -696,6 +793,11 @@ func (e *Engine) Cases(ctx context.Context, tenantID string, actor Actor, status
 // opened it may close its own, since walking away from a case is not a
 // decision about code.
 func (e *Engine) CloseCase(ctx context.Context, tenantID string, actor Actor, id string) (Case, error) {
+	// Before the lookup, so that who may not touch cases at all hears 403 and
+	// not a 404 that would tell them which ids exist.
+	if err := requireRole(actor, "closing a case", AuthorRole, PublisherRole); err != nil {
+		return Case{}, err
+	}
 	var out Case
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		c, err := lockCase(ctx, tx, tenantID, id)

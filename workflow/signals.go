@@ -260,6 +260,9 @@ func checkKeyShape(key string) error {
 // buffered for an instance that does not exist, and a key that names another
 // instance next month does not inherit what was sent to this one.
 func (e *Engine) Signal(ctx context.Context, tenantID string, spec SignalSpec) (Signal, error) {
+	if spec.Source == SourceEngine {
+		return Signal{}, invalidf("the source of a signal is api or webhook, got %q", spec.Source)
+	}
 	var out Signal
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -287,9 +290,12 @@ func (e *Engine) signalIn(ctx context.Context, tx pgx.Tx, tenantID string, spec 
 	switch spec.Source {
 	case "":
 		spec.Source = "api"
-	case "api", "webhook":
+	case "api", "webhook", SourceEngine:
 	default:
 		return Signal{}, invalidf("the source of a signal is api or webhook, got %q", spec.Source)
+	}
+	if spec.Source != SourceEngine && (strings.HasPrefix(spec.Name, authoringSignalPrefix) || strings.HasPrefix(spec.IdempotencyKey, authoringKeyPrefix)) {
+		return Signal{}, invalidf("signal names starting %q and idempotency keys starting %q are the engine's own", authoringSignalPrefix, authoringKeyPrefix)
 	}
 	byID, byKey := spec.InstanceID != "", spec.Definition != "" || spec.Key != ""
 	switch {

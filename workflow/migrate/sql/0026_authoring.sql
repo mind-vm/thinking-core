@@ -70,3 +70,18 @@ CREATE TABLE proposals (
     UNIQUE (tenant_id, idem_key)
 );
 CREATE INDEX proposals_tenant ON proposals (tenant_id, created_at DESC);
+
+-- A retried write (add criteria, submit scenarios, revise) must be the same
+-- write. The key is claimed in the write's transaction.
+CREATE TABLE authoring_writes (
+    tenant_id  uuid NOT NULL REFERENCES tenants ON DELETE CASCADE,
+    idem_key   text NOT NULL,
+    case_id    uuid NOT NULL REFERENCES authoring_cases ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, idem_key)
+);
+
+-- The engine sends a signal of its own when criteria are confirmed; a workflow
+-- tells it from a person's by this source.
+ALTER TABLE signals DROP CONSTRAINT signals_source_check;
+ALTER TABLE signals ADD CONSTRAINT signals_source_check CHECK (source IN ('api', 'webhook', 'engine'));
