@@ -304,6 +304,63 @@ Entschieden am 14.12.2026, vor dem Bau ([ADR-0033](../adr/0033-a-replay-answers-
   also war die reale Seite beendeter Instanzen leer. Vergessen heißt erledigt,
   nicht ersetzt.
 
+## Abweichungen und Entscheidungen (Stand Phase 2.6)
+
+Entschieden am 14.12.2026, vor dem Bau ([ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md)).
+
+- **Die Engine prüft, nicht der Assistent.** Was Teil C verlangt, steht im
+  Code der Engine. Ein geänderter Prompt kann es nicht aufheben. Ein Bericht,
+  den der Assistent mitbringt, wird weder gespeichert noch gezeigt.
+- **Der Assistent ruft die Engine direkt auf.** Er ist ein fester Akteur mit
+  den Rollen `simulator` und `author`, nie Admin. Er hat kein HTTP-Token. Die
+  Rollenprüfung sitzt in jeder Engine-Methode, nicht nur in der API.
+- **Zwei neue Rollen.** `author` eröffnet Fälle, schreibt Kriterien, reicht
+  Szenarien ein und schlägt vor. `publisher` bestätigt Kriterien,
+  veröffentlicht und lehnt ab. Ein Prinzipal darf `author` nicht zusammen mit
+  `publisher` oder `shadow` tragen.
+- **Ein Vorschlag ist keine Version.** Fälle und Vorschläge haben eigene
+  Tabellen. Erst das Veröffentlichen legt eine Version an, über denselben Weg
+  wie heute, in einer Transaktion mit dem Zustand des Vorschlags.
+- **Kriterien zuerst, durch Zustand erzwungen.** Ohne bestätigten Fall gibt es
+  kein Prüfen, Simulieren, Einreichen und Vorschlagen. Die Bestätigung hängt am
+  Hash der Kriterien. Wer bestätigt, darf kein `author` sein und den Fall nicht
+  eröffnet haben. Danach kommen nur Kriterien hinzu, markiert als nachträglich.
+- **Der Szenario-Agent sieht nie Code.** Er bekommt Absicht, Kriterien, eine
+  Schnittstelle und die Lücken als Beschriftung. Wer vorschlägt, darf kein
+  Szenario eingereicht haben.
+- **Die Prüfung hat feste Reihenfolge.** Erst läuft jedes Szenario einmal.
+  Schlägt eines fehl, laufen keine Gegenproben. Dann zählt jedes Kriterium,
+  dann die Pflicht zur Abdeckung, dann die Gegenproben.
+- **`idle` ist nicht abgedeckt.** Es heißt „die Läufe sagen es nicht“. Nur
+  `done` zählt. Sonst würde aus „unbekannt“ ein „bewiesen“.
+- **Vier Gegenproben.** Bedingung verneinen, Grenze verschieben (`>` mit `>=`,
+  `<` mit `<=`), `approve(...)` zu `true`, Aufruf eines Effects streichen. Ein
+  Überlebender blockiert und sagt, was die Szenarien übersehen haben, nie den
+  Code. Eine ungültige Gegenprobe steht als Hinweis in der Liste und blockiert
+  nicht.
+- **Was ebenfalls blockiert.** Ein Abbruch durch den Elternlauf ist ein Fehler,
+  nie `ready`. Ein Szenario ohne `expect` zählt nichts. Eine leere
+  Kriterienliste blockiert. Sind alle Gegenproben ungültig, blockiert die
+  Prüfung ebenfalls, denn sie hat nichts geprüft.
+- **Bekannte Grenze.** Eine Freigabe in einem `all()`- oder `race()`-Thunk lässt
+  sich nicht zu `true` ändern. Diese Gegenprobe ist ungültig. Der Zweig bleibt
+  trotzdem Pflicht der Abdeckung.
+- **Korrektur am Beispiel.** Streicht man beim Leitbeispiel das Szenario der
+  Ablehnung, bleibt der Zweig „abgelehnt“ unabgedeckt. Die Gegenprobe
+  `approve` zu `true` überlebt dann nicht, ein anderes Szenario tötet sie.
+  Die Abdeckung fängt die Lücke, nicht die Gegenprobe.
+- **Kein Überschreiben.** Der Weg aus einem Überlebenden ist ein Szenario. Ein
+  Override wäre ein eigener ADR mit Prüfpfad.
+- **Veröffentlichen schließt stille Abweichungen.** Wurde seit dem Vorschlag
+  eine neue Version veröffentlicht, wird der Vorschlag `stale` (Konflikt). Die
+  Auslöser (Cron, Webhook) und die Beobachtung kommen von der Basisversion.
+  Agents sind beim Vorschlag auf `name@version` festgelegt. Wer veröffentlicht,
+  darf nicht vorgeschlagen haben.
+- **Keine Härtung in 2.6.** Schritt 5 aus Abschnitt 16 entfällt. Ohne
+  API-Schlüssel sind Szenarien nur geskriptet.
+- **Kein Core-Release.** Alles liegt im Workflow-Modul. Release
+  `workflow/v0.10.0`, denn 2.2b liefert `v0.9.0`.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -639,6 +696,8 @@ geht er live:
    und lässt erneut laufen, bis alles grün ist oder sein Budget erschöpft ist.
 5. **Härtung:** Modell-Probe der beteiligten Agents (Modus 2). Wenn vorhanden,
    kommen Wiederholungen echter vergangener Fälle hinzu (Modus 4).
+   *Zurückgestellt: nicht Teil von Phase 2.6, siehe „Abweichungen und
+   Entscheidungen (Stand Phase 2.6)“.*
 6. **Vorlage:** Der Mensch sieht drei Dinge: den Code als Diff zur
    Vorversion, den Bericht aller Läufe und die Abdeckung (welcher Zweig und
    welche Stufe in welchem Szenario lief).
@@ -686,11 +745,19 @@ eigenen Packs:
 | Funktion | Klasse | Zweck |
 | --- | --- | --- |
 | `catalog()` | Read | Agents, Funktionen, Effects, Rollen des Tenants |
-| `checkWorkflow(code)` | Compute | AST, Determinismus, Typen gegen den Katalog |
-| `simulate(code, szenario, {runs})` | Compute | Teil A; läuft isoliert und kostet nur Budget |
-| `coverage(code, berichte)` | Compute | Zweige und Stufen ohne Szenario |
-| `proposeWorkflow(code, szenarien, bericht)` | Write | legt einen Entwurf zur Freigabe ab |
-| `publishWorkflow(version)` | gibt es für den Assistenten nicht | nur ein Mensch mit Rolle |
+| `openCase(...)`, `reviseCriteria(...)`, `addCriteria(...)` | Write | Fall eröffnen, Kriterien schreiben und ergänzen |
+| `caseInfo(caseId?)`, `caseBrief(caseId?)` | Read, nicht vertrauenswürdig | Fall lesen; `caseBrief` für den Szenario-Agent, ohne Code |
+| `checkWorkflow(caseId?, entwurf)` | Read | AST, Determinismus, Typen; liest die Agents aus der Datenbank, deshalb nicht Compute |
+| `simulate(caseId?, entwurf, szenarien?)` | Read | Teil A; höchstens 20 Szenarien und 3 Läufe je Aufruf |
+| `coverage(caseId?, entwurf)` | Read | Zweige und Stufen ohne Szenario |
+| `checkScenario(s)` | Compute | prüft ein Szenario, rein |
+| `submitScenarios(...)` | Write | Szenarien in den Fall einreichen (Szenario-Agent) |
+| `proposeWorkflow(caseId?, entwurf)` | Write | legt einen Vorschlag zur Freigabe ab; die Engine prüft ihn selbst |
+| `publishWorkflow(version)` | gibt es für den Assistenten nicht | nur ein Mensch mit Rolle `publisher` |
+
+Alle Funktionen sind in einer Simulation entweder ausdrücklich ausgenommen
+(Read) oder liefern eine erfundene Kennung, ohne die Engine zu berühren
+(Write). Ein simulierter Lauf des Assistenten schreibt nichts.
 
 Er kann also simulieren, so oft sein Budget reicht, aber nichts scharf
 schalten. Rückfragen an den Menschen stellt er mit `ask()`, und seine Arbeit
@@ -931,7 +998,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
-| **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |
+| **2.6 Assistent als Autor** (in Arbeit; [ADR-0034](../adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md); Release `workflow/v0.10.0`) | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung. Von 2.2 nur die Härtung, die für 2.6 nicht nötig ist | 2.3 |
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;

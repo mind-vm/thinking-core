@@ -150,6 +150,7 @@ it bears on.
 | [0031](0031-migrating-a-waiting-instance-rewrites-its-script-after-a-replay-proves-it.md) | Migrating a waiting instance rewrites its script, after a replay proves it | Exploring | Low |
 | [0032](0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md) | A shadow run reads for real only what a pack declares side-effect free | Working | Medium |
 | [0033](0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md) | A replay answers a new version from an ended instance's record and reports where it leaves it | Exploring | Low |
+| [0034](0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md) | An assistant proposes, the engine checks, a person publishes | Exploring | Low |
 
 ## Lineage
 
