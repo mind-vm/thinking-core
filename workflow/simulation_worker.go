@@ -72,7 +72,16 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 	}
 
 	var res scenario.Result
-	if kind == "shadow" {
+	switch kind {
+	case "replay":
+		var sources []replaySource
+		if srcJSON != nil {
+			if err := json.Unmarshal([]byte(*srcJSON), &sources); err != nil {
+				return e.failSimulationRun(ctx, job, fmt.Errorf("stored sources: %w", err))
+			}
+		}
+		res, err = e.replayJob(ctx, args, scJSON, defJSON, polJSON, tenant, sources)
+	case "shadow":
 		var sources []shadowSource
 		if srcJSON != nil {
 			if err := json.Unmarshal([]byte(*srcJSON), &sources); err != nil {
@@ -81,7 +90,7 @@ func (w *simulationWorker) Work(ctx context.Context, job *river.Job[SimulationRu
 			}
 		}
 		res, err = e.shadowJob(ctx, args, scJSON, defJSON, polJSON, tenant, hosts, sources)
-	} else {
+	default:
 		res, err = e.simulateJob(ctx, args, scJSON, defJSON, polJSON)
 	}
 	if err == nil && ctx.Err() != nil {

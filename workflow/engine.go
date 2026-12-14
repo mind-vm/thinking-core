@@ -136,6 +136,11 @@ type Options struct {
 	// report holds) is kept before the sweep deletes it. Default 14 days.
 	ShadowRetention time.Duration
 
+	// ReplayRetention is how long a replay (whose report holds production
+	// data, as a shadow run's does) is kept before the sweep deletes it.
+	// Default 14 days.
+	ReplayRetention time.Duration
+
 	// Now is a clock seam for tests. Default time.Now.
 	Now func() time.Time
 }
@@ -255,6 +260,9 @@ func New(opts Options) (*Engine, error) {
 	}
 	if opts.ShadowRetention <= 0 {
 		opts.ShadowRetention = 14 * 24 * time.Hour
+	}
+	if opts.ReplayRetention <= 0 {
+		opts.ReplayRetention = 14 * 24 * time.Hour
 	}
 	if opts.EffectTimeout <= 0 {
 		// Capped by the job timeout, which a deployment may have shortened

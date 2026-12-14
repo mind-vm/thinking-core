@@ -412,7 +412,7 @@ func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in 
 		}
 		sc.Definition, sc.Agent, sc.Workflow = inline, "", ""
 	}
-	if sourced && len(sc.Input) == 0 {
+	if sourced && len(sc.Input) == 0 && sc.Replay == nil {
 		// Validate wants an input, and a shadow run's comes from the real
 		// instances it replays; each run overwrites this one.
 		sc.Input = json.RawMessage(`"(replayed from a real instance)"`)

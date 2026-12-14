@@ -193,6 +193,11 @@ type LLMReply struct {
 type Answer struct {
 	Returns json.RawMessage `json:"returns,omitempty"`
 	Error   *string         `json:"error,omitempty"`
+	// Never marks a child that did not end before the wait did (a race loser
+	// the engine killed, a branch the timeout killed). It is set only by the
+	// engine's replay, never read from a file (json:"-"), and Error then holds
+	// why it was killed.
+	Never bool `json:"-"`
 }
 
 func (a Answer) set() int {

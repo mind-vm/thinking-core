@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
@@ -262,17 +263,22 @@ func requirePriced(d Definition) error {
 	return nil
 }
 
-// resolveShadowSources reads the real instances to replay and snapshots each,
-// redacted. Every refusal names the instance and what to do instead.
-func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, req ShadowRequest) ([]shadowSource, error) {
-	ids := req.Instances
-	if w := req.Window; w != nil {
+// resolveSourceIDs turns a request's instances or window into the ids to
+// replay. A window takes the newest top-level instances of the definition, and
+// only ended ones when endedOnly (a replay answers from a finished record).
+func resolveSourceIDs(ctx context.Context, q pgstore.Querier, tenantID string, def Definition, instances []string, w *ShadowWindow, defaultLimit int, endedOnly bool) ([]string, error) {
+	ids := instances
+	if w != nil {
 		limit := w.Limit
 		if limit == 0 {
-			limit = MaxShadowSources
+			limit = defaultLimit
 		}
-		rows, err := tx.Query(ctx,
-			`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND parent_id IS NULL
+		ended := ""
+		if endedOnly {
+			ended = ` AND status IN ('completed', 'failed', 'killed')`
+		}
+		rows, err := q.Query(ctx,
+			`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND parent_id IS NULL`+ended+`
 			   AND created_at >= $3 AND created_at < $4 ORDER BY created_at DESC, id LIMIT $5`,
 			tenantID, def.ID, w.Since, w.Until, limit)
 		if err != nil {
@@ -282,27 +288,56 @@ func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID s
 			return nil, err
 		}
 		if len(ids) == 0 {
-			return nil, invalidf("window: no instance of %s was created in it; widen since/until", def.ID)
-		}
-	}
-	signalNames := def.Signals
-	if def.Kind == KindWorkflow && signalNames == nil {
-		// A draft has recorded no names: read them from the code, as publishing does.
-		var err error
-		if signalNames, err = scriptcheck.Signals(def.Code); err != nil {
-			return nil, invalidf("definition %s: %v", def.ID, err)
+			what := "instance"
+			if endedOnly {
+				what = "ended instance"
+			}
+			return nil, invalidf("window: no %s of %s was created in it; widen since/until", what, def.ID)
 		}
 	}
 	seen := map[string]bool{}
-	out := make([]shadowSource, 0, len(ids))
-	for _, id := range ids {
+	for i, id := range ids {
 		if err := notFoundIfNotUUID(id); err != nil {
 			return nil, err
 		}
+		// One spelling: the uuid column finds an uppercase id too, and a list
+		// naming one instance twice in two cases is still a duplicate.
+		id = strings.ToLower(id)
 		if seen[id] {
 			return nil, invalidf("instances: %s is listed twice", id)
 		}
 		seen[id] = true
+		ids[i] = id
+	}
+	return ids, nil
+}
+
+// definitionSignals is the signal names the definition waits for; a draft has
+// recorded none, so they are read from its code, as publishing does.
+func definitionSignals(def Definition) ([]string, error) {
+	if def.Kind != KindWorkflow || def.Signals != nil {
+		return def.Signals, nil
+	}
+	names, err := scriptcheck.Signals(def.Code)
+	if err != nil {
+		return nil, invalidf("definition %s: %v", def.ID, err)
+	}
+	return names, nil
+}
+
+// resolveShadowSources reads the real instances to replay and snapshots each,
+// redacted. Every refusal names the instance and what to do instead.
+func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, req ShadowRequest) ([]shadowSource, error) {
+	ids, err := resolveSourceIDs(ctx, tx, tenantID, def, req.Instances, req.Window, MaxShadowSources, false)
+	if err != nil {
+		return nil, err
+	}
+	signalNames, err := definitionSignals(def)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]shadowSource, 0, len(ids))
+	for _, id := range ids {
 		src, err := e.shadowSourceOf(ctx, tx, tenantID, def, id, signalNames)
 		if err != nil {
 			return nil, err
@@ -312,40 +347,116 @@ func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID s
 	return out, nil
 }
 
-func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, id string, signalNames []string) (shadowSource, error) {
-	var (
-		defID                     string
-		version                   int
-		child                     bool
-		created                   time.Time
-		foreign, body, state, knd *string
-	)
-	err := tx.QueryRow(ctx,
-		`SELECT a.definition_id, a.definition_version, a.parent_id IS NOT NULL, a.created_at, a.foreign_input::text,
+// instanceRow is the columns of an instance that say what it was and how it
+// started, exactly as stored (nothing here is redacted).
+type instanceRow struct {
+	ID, DefID, Status       string
+	Version                 int
+	Child                   bool
+	Created                 time.Time
+	foreign, body, state, k *string
+}
+
+// loadInstanceRow reads one instance of the tenant; another tenant's is
+// ErrNotFound, as everywhere: its existence is not the caller's to know.
+func loadInstanceRow(ctx context.Context, q pgstore.Querier, tenantID, id string) (instanceRow, error) {
+	var r instanceRow
+	err := q.QueryRow(ctx,
+		`SELECT a.id::text, a.definition_id, a.definition_version, a.parent_id IS NOT NULL, a.created_at, a.status, a.foreign_input::text,
 		        (SELECT i.body FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
 		        (SELECT i.initial_state::text FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
 		        (SELECT d.kind FROM definitions d WHERE d.tenant_id = a.tenant_id AND d.id = a.definition_id AND d.version = a.definition_version)
 		 FROM agents a WHERE a.id = $1 AND a.tenant_id = $2`, id, tenantID).
-		Scan(&defID, &version, &child, &created, &foreign, &body, &state, &knd)
+		Scan(&r.ID, &r.DefID, &r.Version, &r.Child, &r.Created, &r.Status, &r.foreign, &r.body, &r.state, &r.k)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Another tenant's instance is not found, as everywhere: its existence
-		// is not the caller's to know.
-		return shadowSource{}, ErrNotFound
+		return instanceRow{}, ErrNotFound
 	}
+	r.Created = r.Created.UTC()
+	return r, err
+}
+
+// workflow says the instance ran as a workflow, which is the kind of the
+// definition version it was started on.
+func (r instanceRow) workflow() bool { return r.k != nil && *r.k == KindWorkflow }
+
+// rawStart is what started an instance, unredacted. A shadow run redacts it
+// before it is stored; a replay compares argument hashes, so it reads it raw at
+// the job and never stores it.
+type rawStart struct {
+	Origin       string
+	Input, State json.RawMessage
+}
+
+func (r instanceRow) start(wf bool) (rawStart, error) {
+	var st rawStart
+	switch {
+	case r.foreign != nil:
+		// The webhook's body, not the constant message the run started with,
+		// and the origin that keeps the taint check treating it as foreign.
+		st.Origin, st.Input = scenario.OriginWebhook, json.RawMessage(*r.foreign)
+	case r.body == nil:
+		return st, invalidf("instances: %s has no first message to replay", r.ID)
+	case wf:
+		if !json.Valid([]byte(*r.body)) {
+			return st, invalidf("instances: %s has an input that is not JSON", r.ID)
+		}
+		st.Input = json.RawMessage(*r.body)
+	default:
+		st.Input, _ = json.Marshal(*r.body)
+		if r.state != nil {
+			st.State = json.RawMessage(*r.state)
+		}
+	}
+	return st, nil
+}
+
+// sourceSignals reads the instance's signals as offsets from its start, those
+// the replayed definition still waits for and the names it no longer does.
+func sourceSignals(ctx context.Context, q pgstore.Querier, id string, created time.Time, names []string, redact func([]byte) (json.RawMessage, error)) (sigs []shadowSignal, ignored []string, err error) {
+	rows, err := q.Query(ctx, `SELECT name, payload::text, created_at FROM signals WHERE agent_id = $1 ORDER BY id`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, payload string
+		var at time.Time
+		if err := rows.Scan(&name, &payload, &at); err != nil {
+			return nil, nil, err
+		}
+		if !slices.Contains(names, name) {
+			if !slices.Contains(ignored, name) {
+				ignored = append(ignored, name)
+			}
+			continue
+		}
+		p, err := redact([]byte(payload))
+		if err != nil {
+			return nil, nil, err
+		}
+		// Offsets from the instance's start; one that arrived "before" it
+		// (clock skew between two writers) is at the start.
+		sigs = append(sigs, shadowSignal{Name: name, Payload: p, AtMs: max(at.Sub(created).Milliseconds(), 0)})
+	}
+	return sigs, ignored, rows.Err()
+}
+
+func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string, def Definition, id string, signalNames []string) (shadowSource, error) {
+	row, err := loadInstanceRow(ctx, tx, tenantID, id)
 	if err != nil {
 		return shadowSource{}, err
 	}
 	switch {
-	case child:
+	case row.Child:
 		// A child's first message is its parent's text; as a top-level input
 		// it would turn a parent's foreign data into what a person typed.
 		return shadowSource{}, invalidf("instances: %s is a child of another instance; replay the top-level instance that started it", id)
-	case defID != def.ID:
-		return shadowSource{}, invalidf("instances: %s is an instance of %s, not of %s", id, defID, def.ID)
-	case (knd != nil && *knd == KindWorkflow) != (def.Kind == KindWorkflow):
+	case row.DefID != def.ID:
+		return shadowSource{}, invalidf("instances: %s is an instance of %s, not of %s", id, row.DefID, def.ID)
+	case row.workflow() != (def.Kind == KindWorkflow):
 		return shadowSource{}, invalidf("instances: %s ran as a different kind than the definition being replayed", id)
 	}
-	src := shadowSource{InstanceID: id, Version: version, CreatedAt: created.UTC()}
+	src := shadowSource{InstanceID: id, Version: row.Version, CreatedAt: row.Created}
 	redact := func(raw []byte) (json.RawMessage, error) {
 		out, err := redactJSONValues(e.opts.Redactor, raw)
 		if err != nil {
@@ -353,32 +464,17 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 		}
 		return out, nil
 	}
-	switch {
-	case foreign != nil:
-		// The webhook's body, not the constant message the run started with,
-		// and the origin that keeps the taint check treating it as foreign.
-		src.Origin = scenario.OriginWebhook
-		if src.Input, err = redact([]byte(*foreign)); err != nil {
+	st, err := row.start(def.Kind == KindWorkflow)
+	if err != nil {
+		return shadowSource{}, err
+	}
+	src.Origin = st.Origin
+	if src.Input, err = redact(st.Input); err != nil {
+		return shadowSource{}, err
+	}
+	if len(st.State) > 0 {
+		if src.State, err = redact(st.State); err != nil {
 			return shadowSource{}, err
-		}
-	case body == nil:
-		return shadowSource{}, invalidf("instances: %s has no first message to replay", id)
-	case def.Kind == KindWorkflow:
-		if !json.Valid([]byte(*body)) {
-			return shadowSource{}, invalidf("instances: %s has an input that is not JSON", id)
-		}
-		if src.Input, err = redact([]byte(*body)); err != nil {
-			return shadowSource{}, err
-		}
-	default:
-		b, _ := json.Marshal(*body)
-		if src.Input, err = redact(b); err != nil {
-			return shadowSource{}, err
-		}
-		if state != nil {
-			if src.State, err = redact([]byte(*state)); err != nil {
-				return shadowSource{}, err
-			}
 		}
 	}
 	if src.Real, err = e.realSideOf(ctx, tx, id, def.Kind, redact); err != nil {
@@ -387,32 +483,8 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 	if def.Kind != KindWorkflow {
 		return src, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT name, payload::text, created_at FROM signals WHERE agent_id = $1 ORDER BY id`, id)
-	if err != nil {
-		return shadowSource{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, payload string
-		var at time.Time
-		if err := rows.Scan(&name, &payload, &at); err != nil {
-			return shadowSource{}, err
-		}
-		if !slices.Contains(signalNames, name) {
-			if !slices.Contains(src.IgnoredSignals, name) {
-				src.IgnoredSignals = append(src.IgnoredSignals, name)
-			}
-			continue
-		}
-		p, err := redact([]byte(payload))
-		if err != nil {
-			return shadowSource{}, err
-		}
-		// Offsets from the instance's start; one that arrived "before" it
-		// (clock skew between two writers) is at the start.
-		src.Signals = append(src.Signals, shadowSignal{Name: name, Payload: p, AtMs: max(at.Sub(created).Milliseconds(), 0)})
-	}
-	return src, rows.Err()
+	src.Signals, src.IgnoredSignals, err = sourceSignals(ctx, tx, id, row.Created, signalNames, redact)
+	return src, err
 }
 
 // realSideOf snapshots what the instance did, for the diff, redacted and
@@ -683,11 +755,11 @@ func (e *Engine) DeleteShadowRun(ctx context.Context, tenantID string, actor Act
 	return nil
 }
 
-// purgeShadowRuns deletes the shadow runs whose retention has passed, reports
-// included. The ledger is a table of its own, so what they spent still counts
+// purgeShadowRuns deletes the shadow runs and replays whose retention has
+// passed, reports included (both hold production data). The ledger is a table of its own, so what they spent still counts
 // against the month.
 func (e *Engine) purgeShadowRuns(ctx context.Context) (int, error) {
-	tag, err := e.pool.Exec(ctx, `DELETE FROM simulations WHERE kind = 'shadow' AND expires_at < $1`, e.now())
+	tag, err := e.pool.Exec(ctx, `DELETE FROM simulations WHERE kind IN ('shadow', 'replay') AND expires_at < $1`, e.now())
 	if err != nil {
 		return 0, err
 	}

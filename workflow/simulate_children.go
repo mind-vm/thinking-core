@@ -59,6 +59,9 @@ type simAgent struct {
 	approvals []scenario.ApprovalEntry
 	inputs    []scenario.InputEntry
 	gap       *scenario.Gap
+	// never is a child a replay recorded as killed: it takes longer than any
+	// wait that ended without it, so the recorded winner wins.
+	never bool
 }
 
 type driveSpec struct {
@@ -227,6 +230,12 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 		if !ran {
 			slots[i].dur = r.clock.Now().Sub(t0)
 			r.clock.Set(t0)
+			if a.never {
+				// Stubbed children all end at duration 0, so a race would go
+				// to whoever is listed first, which a replay must not let a
+				// recorded loser be: production's winner may be a later branch.
+				slots[i].dur = neverEnds
+			}
 		}
 	}
 	ended := make([]bool, len(p.Children))
@@ -349,6 +358,11 @@ func (r *simRun) cancelled(sp stagedSpawn) *simAgent {
 	return a
 }
 
+// neverEnds is how long a recorded-killed child takes in a replay: longer than
+// any recorded wait or timeout, short enough that the clock does not overflow
+// when every child of a wait is one.
+const neverEnds = 100 * 365 * 24 * time.Hour
+
 // killed marks a child the wait ended without as the engine's kill would.
 func (r *simRun) killed(a *simAgent, mode string, timedOut bool) {
 	why, _ := unfinishedChildResult(a.end.ID, a.end.Name, mode, timedOut)["error"].(string)
@@ -408,7 +422,15 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 			break
 		}
 		one := ans.Sequence[n]
-		if one.Error != nil {
+		if one.Never {
+			why := "the agent was killed before it ended"
+			if one.Error != nil {
+				why = *one.Error
+			}
+			a.never = true
+			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusKilled, why
+			a.end.Status, a.end.Failure = StatusKilled, why
+		} else if one.Error != nil {
 			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusFailed, *one.Error
 			a.end.Status, a.end.Failure = StatusFailed, *one.Error
 		} else {
