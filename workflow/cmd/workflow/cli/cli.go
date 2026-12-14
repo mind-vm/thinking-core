@@ -78,6 +78,10 @@ commands:
   inbound secret list --tenant ID  the secrets that still verify: id, created, expires
   signal --tenant ID (--instance ID | --workflow X --key K) NAME [payload.json] [--idempotency-key K]
                                    send a signal to a waiting workflow instance, by id or by its key
+  shadow --tenant ID --scenario FILE [--instance ID]... | [--since 24h [--until T] [--limit N]] [--wait 60s]
+                                   replay real instances through a shadow scenario on the real model
+  tenant shadow-budget --tenant ID (--micros N | --clear)
+                                   set what the tenant's shadow runs may spend a month
   migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
                                    move waiting instances of version N onto version M when a
                                    dry run proves the new code makes the calls they already made
@@ -124,6 +128,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runSignal(ctx, args[1:], stdout, stderr)
 	case "migrate-instances":
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
+	case "shadow":
+		err = runShadow(ctx, args[1:], stdout, stderr)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":
@@ -198,8 +204,11 @@ func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
 }
 
 func runTenant(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "shadow-budget" {
+		return runShadowBudget(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: workflow tenant create --name NAME")
+		return errors.New("usage: workflow tenant create --name NAME\n       workflow tenant shadow-budget --tenant ID (--micros N | --clear)")
 	}
 	fs := newFlags("tenant create", stderr)
 	name := fs.String("name", "", "tenant name")

@@ -74,18 +74,8 @@ func (s *Server) createSimulation(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
-	hasObj := len(req.Scenario) > 0 && string(req.Scenario) != "null"
-	if hasObj == (req.ScenarioYAML != "") {
-		writeError(w, http.StatusBadRequest, "give exactly one of scenario (an object) and scenario_yaml (text)")
-		return
-	}
-	src := []byte(req.ScenarioYAML)
-	if hasObj {
-		src = req.Scenario
-	}
-	sc, err := scenario.Parse(src)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "scenario: "+err.Error())
+	sc, ok := parseScenarioBody(w, req.Scenario, req.ScenarioYAML)
+	if !ok {
 		return
 	}
 	sreq := workflow.SimulationRequest{Scenario: sc, Runs: req.Runs}
@@ -103,6 +93,26 @@ func (s *Server) createSimulation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, simulationOf(rec))
+}
+
+// parseScenarioBody reads the scenario a request carries, as an object or as
+// YAML text, and answers 400 itself when it cannot.
+func parseScenarioBody(w http.ResponseWriter, obj json.RawMessage, yamlText string) (*scenario.Scenario, bool) {
+	hasObj := len(obj) > 0 && string(obj) != "null"
+	if hasObj == (yamlText != "") {
+		writeError(w, http.StatusBadRequest, "give exactly one of scenario (an object) and scenario_yaml (text)")
+		return nil, false
+	}
+	src := []byte(yamlText)
+	if hasObj {
+		src = obj
+	}
+	sc, err := scenario.Parse(src)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "scenario: "+err.Error())
+		return nil, false
+	}
+	return sc, true
 }
 
 // getSimulation answers the simulation, waiting up to ?wait= for it to be
