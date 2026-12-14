@@ -352,6 +352,16 @@ type FuncSpec struct {
 	// non-Compute function states exactly one of Simulate and NoSimulation;
 	// SimulationGaps checks it.
 	NoSimulation string
+
+	// Shadow says why the real handler is safe to run in a shadow run (a
+	// simulation that has a Simulation.Shadow): what it reads, and that it
+	// leaves nothing behind, no read receipt, seen mark, audit entry or
+	// quota. Empty, the default, means a shadow run simulates the call like
+	// any other. Only Read and External may declare it; the gate ignores it
+	// on any other class and ShadowGaps flags it. The reason is a promise by
+	// the pack's author, so a pack that cannot make it (its backend is the
+	// host's) leaves the declaration to the host (DeclareShadow).
+	Shadow string
 }
 
 // GrantKey identifies one approval.

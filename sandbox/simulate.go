@@ -46,27 +46,69 @@ type Simulation struct {
 	State *SimState
 	// Real says which calls may run their real handler when nothing simulated
 	// them. Nil means Compute functions that declare neither Simulate nor
-	// NoSimulation. It can only widen to Read: a Write,
-	// External or Irreversible handler is never run in a simulation, whatever
-	// Real says, so a mistaken predicate costs a gap instead of a mail.
+	// NoSimulation. It can only narrow what the class rules allow, never
+	// widen: Compute is real by default, a Read or External function only
+	// when it declares Shadow in a run that has a Shadow, and a Write or
+	// Irreversible handler is never run in a simulation, whatever Real says,
+	// so a mistaken predicate costs a gap instead of a mail or a production
+	// read nobody declared safe.
 	Real func(FuncSpec) bool
+	// Shadow makes this a shadow run: Read and External functions that
+	// declare FuncSpec.Shadow answer from the real system. Nil keeps every
+	// one of them simulated.
+	Shadow *Shadow
 }
 
-// realAllowed is the one place that decides a handler may run in a
-// simulation. isolate and answer both use it, so the cut-off and the answer
-// order cannot disagree.
+// Shadow is the host's side of a shadow run: where it permits real calls
+// to go.
+type Shadow struct {
+	// Reach says whether an External call may go to target (a URL). Nil
+	// means no External call runs for real. A call is real only when it has
+	// a target and Reach accepts every one, because a function's class says
+	// it leaves the host, not where to.
+	Reach func(target string) bool
+}
+
+// realAllowed says whether a function's real handler may ever run in this
+// simulation. isolate uses it to decide which handlers to take away, so it
+// cannot see a call; realCall adds the per-call check.
 func (sim *Simulation) realAllowed(sp *FuncSpec) bool {
-	if sp.Class != Compute && sp.Class != Read {
+	switch sp.Class {
+	case Compute:
+		// A Compute function that states Simulate or NoSimulation is saying
+		// its real run reaches past the sandbox (ai spends money and sends
+		// data out), so the default does not free it; Real must name it.
+		if sim.Real == nil {
+			return sp.Simulate == nil && sp.NoSimulation == ""
+		}
+		return sim.Real(*sp)
+	case Read, External:
+		if sim.Shadow == nil || sp.Shadow == "" || (sp.Class == External && sim.Shadow.Reach == nil) {
+			return false
+		}
+		return sim.Real == nil || sim.Real(*sp)
+	}
+	return false
+}
+
+// realCall is realAllowed for one call. An External call goes where its
+// targets say, which only the call knows, so every target must be reachable.
+func (sim *Simulation) realCall(sp *FuncSpec, c Call) bool {
+	if !sim.realAllowed(sp) {
 		return false
 	}
-	// A Compute function that states Simulate or NoSimulation is saying its
-	// real run reaches past the sandbox (ai spends money and sends data out),
-	// so the default does not free it; Real must name it.
-	declared := sp.Simulate != nil || sp.NoSimulation != ""
-	if sim.Real == nil {
-		return sp.Class == Compute && !declared
+	if sp.Class != External {
+		return true
 	}
-	return sim.Real(*sp)
+	if len(c.Targets) == 0 {
+		return false
+	}
+	for _, t := range c.Targets {
+		if !sim.Shadow.Reach(t) {
+			return false
+		}
+	}
+	return true
 }
 
 // gapMessage is what the model is told when a simulated call has no answer.
@@ -92,7 +134,10 @@ func (s *Sandbox) isolate(sp *FuncSpec) {
 
 // answer is the handler stage of invoke. A real run runs the handler. A
 // simulated one asks, in order: the scenario, the function's own Simulate, the
-// real handler if Real allows, and otherwise refuses. A Simulate or scenario
+// real handler if Real allows, and otherwise refuses. A Read or External call
+// a shadow run lets through asks for the real handler before Simulate: its
+// Simulate is a stand-in for runs without one, and answering with it would
+// leave the shadow run blind to the system it exists to look at. A Simulate or scenario
 // that says ErrNoSimulation falls through to the next source.
 func (s *Sandbox) answer(spec *FuncSpec, c Call, out *callOutcome) (any, error) {
 	sim := s.gate.Simulation
@@ -115,6 +160,10 @@ func (s *Sandbox) answer(spec *FuncSpec, c Call, out *callOutcome) (any, error) 
 			return res, err
 		}
 	}
+	if spec.Class != Compute && sim.realCall(spec, c) {
+		out.simulated = "real"
+		return s.runHandler(spec, c, out)
+	}
 	if spec.Simulate != nil {
 		res, ok, err := s.guardedAnswer(spec, out, func() (any, error) { return spec.Simulate(c, sim.State) })
 		if ok {
@@ -122,7 +171,7 @@ func (s *Sandbox) answer(spec *FuncSpec, c Call, out *callOutcome) (any, error) 
 			return res, err
 		}
 	}
-	if sim.realAllowed(spec) {
+	if sim.realCall(spec, c) {
 		out.simulated = "real"
 		return s.runHandler(spec, c, out)
 	}
@@ -271,4 +320,54 @@ func SimulationGaps(specs []FuncSpec) []string {
 		}
 	}
 	return gaps
+}
+
+// ShadowGaps lists the specs whose Shadow declaration cannot hold: one on a
+// class that never runs for real in a simulation, or a reason too short to say
+// what is read and why nothing is left behind. It lets a host hold its own
+// packs to the rule, like SimulationGaps.
+func ShadowGaps(specs []FuncSpec) []string {
+	var gaps []string
+	for _, sp := range specs {
+		if sp.Shadow == "" {
+			continue
+		}
+		if sp.Class != Read && sp.Class != External {
+			gaps = append(gaps, sp.Name+": Shadow on a "+sp.Class.String()+" function")
+		} else if len(sp.Shadow) < 20 {
+			gaps = append(gaps, sp.Name+": Shadow needs a reason, got "+fmt.Sprintf("%q", sp.Shadow))
+		}
+	}
+	return gaps
+}
+
+// DeclareShadow returns a copy of p whose named functions declare Shadow. It
+// is how a host vouches for a backend only it knows: a pack that takes a
+// callback (documentSearch, stores, an MCP server) cannot say whether its
+// reads leave a trace, the host can. It panics on a name p does not bind or
+// a function that is not Read or External, because a declaration that
+// silently did nothing would read as safe and be neither.
+func DeclareShadow(p Pack, reason string, names ...string) Pack {
+	if reason == "" {
+		panic("sandbox: DeclareShadow: a reason is required")
+	}
+	funcs := append([]FuncSpec(nil), p.Funcs...)
+	for _, name := range names {
+		found := false
+		for i := range funcs {
+			if funcs[i].Name != name {
+				continue
+			}
+			if funcs[i].Class != Read && funcs[i].Class != External {
+				panic("sandbox: DeclareShadow: " + name + " is " + funcs[i].Class.String() + "; only read and external functions may run real in a shadow run")
+			}
+			funcs[i].Shadow = reason
+			found = true
+		}
+		if !found {
+			panic("sandbox: DeclareShadow: pack " + p.Name + " has no function " + name)
+		}
+	}
+	p.Funcs = funcs
+	return p
 }

@@ -343,3 +343,23 @@ func TestProfileInlineCeilingMatchesTheDefault(t *testing.T) {
 			p.ProjectInlineBytes, DefaultInlineBytes)
 	}
 }
+
+// projectList and projectGet used to state no simulation position, which made
+// them a silent gap in every simulated run. They are pure (the bodies are
+// loaded when the pack is built), so Simulate answers exactly as the handler.
+func TestProjectPackPassesSimulationCoverage(t *testing.T) {
+	s := sandbox.New(Packs([]Doc{{Name: "AGENTS.md", Content: "use tabs"}})...)
+	if gaps := sandbox.SimulationGaps(s.Specs()); gaps != nil {
+		t.Fatalf("functions with no simulation stance: %v", gaps)
+	}
+	s.SetPolicy(sandbox.AllowAll)
+	st, _ := sandbox.NewSimState(nil)
+	s.SetGate(sandbox.GateConfig{Simulation: &sandbox.Simulation{State: st}})
+	out, err := s.Execute(`projectList()[0].name + ":" + projectGet("AGENTS.md")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "AGENTS.md:use tabs" {
+		t.Fatalf("got %q", out)
+	}
+}
