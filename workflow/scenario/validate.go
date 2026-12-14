@@ -77,6 +77,9 @@ func (s *Scenario) Validate() error {
 		}
 	}
 
+	if s.Shadow != nil {
+		validateShadow(s, wf, add)
+	}
 	switch s.ModelKind() {
 	case ModelScripted:
 		// A workflow's script is its author's: the model is never asked, so a
@@ -85,7 +88,9 @@ func (s *Scenario) Validate() error {
 			add("llm", "model scripted needs at least one reply")
 		}
 	case ModelReal:
-		add("model", "%s", modelProbeMsg)
+		if s.Shadow == nil {
+			add("model", "%s", modelProbeMsg)
+		}
 	default:
 		add("model", "%q is not scripted or real", s.Model)
 	}
@@ -393,4 +398,32 @@ func sortedApprovalNames(m map[string]ApprovalAnswers) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// validateShadow is what a shadow scenario may not say. Its sources come from
+// the request, and a file that also set them would run something other than
+// what the real instances did while reading as though it replayed them.
+func validateShadow(s *Scenario, wf bool, add func(path, format string, args ...any)) {
+	if s.Start != nil {
+		add("start", "a shadow run starts at the time its source instance was created; remove start")
+	}
+	if s.Origin != "" {
+		add("origin", "a shadow run takes the origin of its source instance; remove origin")
+	}
+	if !wf {
+		if len(s.LLM) > 0 {
+			add("llm", "a shadow run asks the real model; remove llm")
+		}
+		if s.Model == ModelScripted {
+			add("model", "a shadow run of an agent asks the real model; remove model or set it to real")
+		}
+	}
+	for i, h := range s.Shadow.Hosts {
+		// A bare host name: the engine compares it with the host of a URL
+		// exactly, so a scheme, path or port here would never match and would
+		// read as an allowance.
+		if h == "" || strings.ContainsAny(h, "/:@ \\\t\n?#") {
+			add("shadow.hosts["+strconv.Itoa(i)+"]", "%q is not a bare host name (no scheme, port, path or user)", h)
+		}
+	}
 }

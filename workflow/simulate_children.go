@@ -12,6 +12,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/agentloopmem"
+	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
@@ -42,6 +43,8 @@ type simRun struct {
 	runs   map[string]int
 	models map[string]*scenario.ScriptedLLM
 	called map[string]bool
+	// shadowClient is the real model of a shadow run; nil otherwise.
+	shadowClient *countingClient
 	// sigs are the scenario's signals and what became of each.
 	sigs []*simSignal
 }
@@ -370,6 +373,11 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 			return nil, &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("the scenario runs agent %q with llm:, but no definition for it was given", sp.Name)}
 		}
 		return a, r.runChild(ctx, a, sp, def, ans)
+	case shadowOwnModel(r, haveDef, answered, ans):
+		// A shadow run is asked what the new version does with a real input,
+		// so a child nobody stubbed runs, on the real model: a gap here would
+		// hide everything the child would have done.
+		return a, r.runChild(ctx, a, sp, def, ans)
 	case answered && ans.Error != nil:
 		a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusFailed, *ans.Error
 		a.end.Status, a.end.Failure = StatusFailed, *ans.Error
@@ -384,6 +392,12 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 		a.gap = &scenario.Gap{Name: "agent:" + sp.Name, Seq: int(sp.Seq), Index: sp.Index, Why: why}
 	}
 	return a, nil
+}
+
+// shadowOwnModel says a child runs on the shadow run's real model: it has its
+// definition, nobody stubbed it, and the scenario gave it no replies of its own.
+func shadowOwnModel(r *simRun, haveDef, answered bool, ans scenario.AgentAnswer) bool {
+	return r.shadowClient != nil && haveDef && !(answered && (ans.Error != nil || ans.Returns != nil || len(ans.LLM) > 0))
 }
 
 // stubText is the answer a stub stands for. A child's answer is text, so a
@@ -417,12 +431,19 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 	if err != nil {
 		return &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("agent %q cannot start: %v", sp.Name, err)}
 	}
-	model := r.models[sp.Name]
-	if model == nil {
-		model = scenario.NewScriptedLLM(ans.LLM)
-		r.models[sp.Name] = model
+	var model llm.Client
+	if len(ans.LLM) == 0 && r.shadowClient != nil {
+		model = r.shadowClient
+	} else {
+		scripted := r.models[sp.Name]
+		if scripted == nil {
+			scripted = scenario.NewScriptedLLM(ans.LLM)
+			r.models[sp.Name] = scripted
+		}
+		model = scripted
 	}
 	rec := newSimRecorder(r.steps)
+	rec.shadow = r.in.shadowRun != nil
 	a.rec = rec
 	r.sessions.Put(agentloop.Session{ID: session, Model: def.Model, SystemPrompt: def.sessionPrompt()})
 	// ParentID and ParentSources are what the taint check reads to treat the
@@ -432,27 +453,23 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 		ParentID: simSession, ParentSources: sp.Sources}
 	stage := &effectStage{}
 	l := buildLoop(r.o, ag, def, loopEnv{
-		client:   model,
-		sessions: r.sessions,
-		steps:    r.steps,
-		calls:    sandbox.NewMemoryCallCache(),
-		grants:   sandbox.NewMemoryGrants(),
-		history:  childHistory{self: session, selfRec: rec, parent: simSession, parentRec: r.rec},
-		rules:    func(context.Context) (tenantPolicy, error) { return r.pol, nil },
-		stage:    stage,
-		observer: rec,
-		simulation: &sandbox.Simulation{
-			Scenario: r.answers,
-			State:    r.st,
-			Real:     simReal,
-		},
+		client:      model,
+		sessions:    r.sessions,
+		steps:       r.steps,
+		calls:       sandbox.NewMemoryCallCache(),
+		grants:      sandbox.NewMemoryGrants(),
+		history:     childHistory{self: session, selfRec: rec, parent: simSession, parentRec: r.rec},
+		rules:       func(context.Context) (tenantPolicy, error) { return r.pol, nil },
+		stage:       stage,
+		observer:    rec,
+		simulation:  simulationFor(r.in, r.answers, r.st, r.shadowClient != nil),
 		wrapBuilder: rec.wrapBuilder,
 		wrapPolicy:  rec.wrapPolicy,
 		now:         r.clock.Now,
 		entropy:     seededEntropy(r.sc.SeedValue() + int64(len(r.agents))),
 	})
 	req := agentloop.StepRequest{
-		SessionID: session, Scope: agentloop.Scope{WorkspaceID: simSession},
+		SessionID: session, Scope: agentloop.Scope{WorkspaceID: simScope(r.in)},
 		OnEvent: rec.onEvent, Message: msg,
 	}
 	if state != nil {

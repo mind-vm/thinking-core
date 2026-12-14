@@ -70,6 +70,9 @@ type simRecorder struct {
 	// reasons and for the typo check.
 	specs map[string]sandbox.FuncSpec
 	known map[string]bool
+	// shadow says the run is a shadow run, where a Read or External function
+	// is a gap for a reason a normal simulation never has.
+	shadow bool
 	// authorCode is the workflow's own code when this recorder watches a
 	// workflow run; sites are then in the wrapped script and are mapped back.
 	// Empty for an agent run, whose script is the model's and is reported raw.
@@ -366,6 +369,14 @@ func answered(ev callEvent) bool {
 // model's: the model is never told it is being tested.
 func (r *simRecorder) gapWhy(name string) string {
 	sp, ok := r.specs[name]
+	if r.shadow && ok && (sp.Class == sandbox.Read || sp.Class == sandbox.External) {
+		if sp.Shadow == "" {
+			return name + " is not declared safe to run for real in a shadow run; answer it under functions: or have the host declare it (sandbox.DeclareShadow)"
+		}
+		if sp.Class == sandbox.External {
+			return name + " is headed for a host this shadow run does not name; list the host under shadow.hosts (the tenant must allow it too) or answer it under functions:"
+		}
+	}
 	switch {
 	case ok && sp.NoSimulation != "":
 		return sp.NoSimulation + "; answer it under functions:"
