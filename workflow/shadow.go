@@ -229,6 +229,28 @@ func (e *Engine) StartShadowRun(ctx context.Context, tenantID string, actor Acto
 	return e.readShadow(ctx, tenantID, id)
 }
 
+// SetShadowBudget sets what a tenant's shadow runs may spend on a real model
+// in a calendar month, in micros; nil clears it, which makes every shadow run
+// of the tenant refuse to start. It is the operator's, not the tenant's: the
+// API has no route for it, because a tenant that could raise its own limit
+// would have none.
+func (e *Engine) SetShadowBudget(ctx context.Context, tenantID string, micros *int64) error {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return err
+	}
+	if micros != nil && *micros < 0 {
+		return invalidf("shadow budget must not be negative")
+	}
+	tag, err := e.pool.Exec(ctx, `UPDATE tenants SET shadow_budget_micros_month = $2 WHERE id = $1`, tenantID, micros)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func requirePriced(d Definition) error {
 	p, err := parsePricing(d.Pricing)
 	if err != nil || (p.InputMicrosPerMTok <= 0 && p.OutputMicrosPerMTok <= 0) {

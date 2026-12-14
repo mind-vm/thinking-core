@@ -78,6 +78,10 @@ commands:
   inbound secret list --tenant ID  the secrets that still verify: id, created, expires
   signal --tenant ID (--instance ID | --workflow X --key K) NAME [payload.json] [--idempotency-key K]
                                    send a signal to a waiting workflow instance, by id or by its key
+  shadow --tenant ID --scenario FILE [--instance ID]... | [--since 24h [--until T] [--limit N]] [--wait 60s]
+                                   replay real instances through a shadow scenario on the real model
+  tenant shadow-budget --tenant ID (--micros N | --clear)
+                                   set what the tenant's shadow runs may spend a month
   migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
                                    move waiting instances of version N onto version M when a
                                    dry run proves the new code makes the calls they already made
@@ -124,6 +128,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runSignal(ctx, args[1:], stdout, stderr)
 	case "migrate-instances":
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
+	case "shadow":
+		err = runShadow(ctx, args[1:], stdout, stderr, opts)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":
@@ -185,11 +191,19 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) er
 // adminEngine is an engine for commands that only read and write rows: no
 // workers, so no model is needed.
 func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
+	return adminEngineWith(ctx, Options{})
+}
+
+// adminEngineWith is adminEngine for a command that checks a definition's
+// packs (a shadow run does, at start): without the host's capabilities and
+// effects, a definition the API accepts would be refused here as unknown.
+func adminEngineWith(ctx context.Context, opts Options) (*workflow.Engine, func(), error) {
 	pool, err := connect(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Capabilities: opts.Capabilities, Effects: opts.Effects})
 	if err != nil {
 		pool.Close()
 		return nil, nil, err
@@ -198,8 +212,11 @@ func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
 }
 
 func runTenant(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "shadow-budget" {
+		return runShadowBudget(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: workflow tenant create --name NAME")
+		return errors.New("usage: workflow tenant create --name NAME\n       workflow tenant shadow-budget --tenant ID (--micros N | --clear)")
 	}
 	fs := newFlags("tenant create", stderr)
 	name := fs.String("name", "", "tenant name")

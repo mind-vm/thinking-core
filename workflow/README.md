@@ -43,6 +43,8 @@ beside it).
 | `migrate` | applies River's schema and this module's; idempotent, safe to run concurrently |
 | `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
+| `tenant shadow-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's shadow runs may spend on a real model each month; unset, every shadow run is refused |
+| `shadow --tenant ID --scenario F [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F]` | replays real instances through a scenario with a `shadow:` block on the real model (needs a worker); report JSON on stdout, one line per run on stderr |
 | `definition put --tenant ID --file F` | publishes a new version (an agent, or a workflow: `kind`, `code_file`, `agents`) |
 | `triggers list --tenant ID --definition X` | a workflow's cron triggers: next slot, source version and the last runs |
 | `triggers next --tenant ID --definition X [-n 5]` or `--file F` | the next times each cron trigger fires, so a schedule can be read before it runs (offline with `--file`) |
@@ -374,6 +376,10 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/simulations/{id}?wait=30s` | status, and the report once `done`; waits up to `wait` (at most 60s) and answers the current state when it runs out |
 | `GET /v1/simulations` | the tenant's simulations, newest first, without reports |
 | `GET /v1/simulations/{id}/coverage` | what the simulation's runs covered of its workflow's diagram, as Flowit status JSON: a node some run reached is `done` with the number of runs as badge (`3×`) and the scenario names as message, a node none reached is `skipped` (never `idle`, which clears a status); edges traversed are `done`. Over the definition snapshot the simulation ran against. `404` unknown or another tenant's, `400` for an agent, `409` until it is `done` (queued, running or failed), `403` without the `simulator` role |
+| `POST /v1/shadow-runs` | `{scenario: {...}` or `scenario_yaml: "..."` (with a `shadow:` block), `definition?`, `instances?` (up to 20 real instance ids of the same definition) or `window?: {since, until, limit?}`, neither meaning the scenario's own input`}`; `202`. `400` for a host not in the tenant's `allow_hosts`, a tenant without a shadow budget, an unpriced definition or a bad source; `404` for an instance that is not the tenant's; `429` over `MaxActiveSimulations`; `403` without the tenant token or the `shadow` role |
+| `GET /v1/shadow-runs/{id}?wait=30s` | as a simulation, plus `sources`, `hosts`, `cost_micros` (what the model calls cost so far) and `expires_at`; each run in the report names its replayed instance under `source`. `404` unknown, another tenant's, or not a shadow run |
+| `GET /v1/shadow-runs` | the tenant's shadow runs, newest first, without reports |
+| `DELETE /v1/shadow-runs/{id}` | deletes the run and its report now; `204`. What it spent stays in the month's ledger |
 | `GET /healthz` | no token |
 
 **Coverage.** `workflow simulate --scenario DIR --coverage out.json` writes what the runs of all
@@ -397,6 +403,20 @@ principal with the role `simulator`, and leaves rows in `simulations` and
 ([ADR-0026](../docs/adr/0026-simulations-are-jobs-over-in-memory-runs.md)).
 The definition and `tenants.policy` are copied at POST. The report is the one
 `workflow simulate` prints.
+
+**Shadow runs.** A shadow run replays real instances of a definition through a
+scenario on the real model, reading production only through functions that
+declared that safe ([ADR-0032](../docs/adr/0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md)).
+It is a simulation row of kind `shadow`, so it shares the queue and
+`MaxActiveSimulations`, but it holds production data (what instances were told,
+what real systems answered) and is therefore for the tenant token or the
+`shadow` role only, never the `simulator` role: to a simulator a shadow run does
+not exist, on `/v1/simulations` and `/coverage` alike, and a scenario with a
+`shadow:` block posted there is refused with a pointer to `/v1/shadow-runs`.
+Give the role to people who may read production data, not to an authoring
+assistant. The operator sets the tenant's monthly budget with
+`workflow tenant shadow-budget`; the API has no route for it. A report expires
+after `Options.ShadowRetention` (default 14 days) and can be deleted sooner.
 
 **Stream.** Frames are `id: <events.id>`, `event: <type>`, `data: <agentrun.Event JSON>`,
 so a client of `agentloop serve` reads them unchanged. Besides the step types

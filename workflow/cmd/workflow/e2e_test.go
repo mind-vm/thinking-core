@@ -1313,3 +1313,129 @@ func writeJSONFile(t *testing.T, body string) string {
 	}
 	return p
 }
+
+// TestShadowCLI replays a real instance through the real binary: the budget
+// is the operator's to set (and a run refuses without it), the report is JSON
+// on stdout with one line per run on stderr, and what the run spent is shown.
+func TestShadowCLI(t *testing.T) {
+	pong := fakellm.Script(`answer("pong")`)
+	st := newStackOn(t, "", "", fakellm.New(t, pong, pong))
+	base := st.server()
+	st.worker(nil)
+
+	dir := t.TempDir()
+	defFile := filepath.Join(dir, "d.json")
+	if err := os.WriteFile(defFile, []byte(`{"id":"d","model":"m","pricing":{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.run("definition", "put", "--tenant", st.tenant, "--file", defFile)
+	var src struct{ ID string }
+	if code := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "d", "message": "hello"}, &src); code != 201 {
+		t.Fatalf("start = %d", code)
+	}
+	st.waitStatus(base, src.ID, "completed", wait)
+
+	scn := filepath.Join(dir, "s.yaml")
+	if err := os.WriteFile(scn, []byte("name: pong\nagent: d\ninput: placeholder\nshadow: {}\nexpect:\n  status: completed\n  answer: { equals: pong }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"shadow", "--tenant", st.tenant, "--scenario", scn, "--instance", src.ID, "--wait", "30s"}
+
+	// Fail closed: a tenant nobody gave a budget cannot spend on a shadow run.
+	if _, errs, err := st.runBin(st.realBin, args...); err == nil || !strings.Contains(errs, "no shadow budget") {
+		t.Fatalf("without a budget: err %v, stderr %q", err, errs)
+	}
+	if out := st.run("tenant", "shadow-budget", "--tenant", st.tenant, "--micros", "1000000"); !strings.Contains(out, "1000000") {
+		t.Fatalf("shadow-budget: %q", out)
+	}
+
+	// A report already there with a loose mode ends up private: it is production data.
+	if err := os.WriteFile(filepath.Join(dir, "r.json"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, err := st.runBin(st.realBin, append(args, "--out", filepath.Join(dir, "r.json"))...)
+	if err != nil {
+		t.Fatalf("shadow: %v\n%s", err, errs)
+	}
+	if !strings.Contains(errs, "pong run 1: pass completed") || !strings.Contains(errs, src.ID) {
+		t.Errorf("stderr = %q: one line per run, naming the replayed instance", errs)
+	}
+	if !strings.Contains(errs, "diff: status completed (same)") {
+		t.Errorf("stderr = %q: the diff against the real instance is printed", errs)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("--out given, stdout = %q", out)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "r.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("--out mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "r.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Runs []struct {
+			Status string
+			Answer string
+			Source *struct {
+				InstanceID string `json:"instance_id"`
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil || len(rep.Runs) != 1 || rep.Runs[0].Answer != "pong" ||
+		rep.Runs[0].Source == nil || rep.Runs[0].Source.InstanceID != src.ID {
+		t.Fatalf("report = %v %s", err, raw)
+	}
+
+	// It is a shadow run in the tenant's list, and `shadow` takes a window.
+	var list struct {
+		ShadowRuns []struct{ ID string } `json:"shadow_runs"`
+	}
+	if code := st.api(base, "GET", "/v1/shadow-runs", nil, &list); code != 200 || len(list.ShadowRuns) != 1 {
+		t.Errorf("list = %d %+v", code, list)
+	}
+
+	for what, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no scenario": {[]string{"shadow", "--tenant", st.tenant}, "usage: workflow shadow"},
+		"no tenant":   {[]string{"shadow", "--scenario", scn}, "usage: workflow shadow"},
+		"both forms":  {append(args, "--since", "24h"), "instances or a window"},
+		"limit alone": {[]string{"shadow", "--tenant", st.tenant, "--scenario", scn, "--limit", "3"}, "--limit needs --since"},
+		"bad since":   {[]string{"shadow", "--tenant", st.tenant, "--scenario", scn, "--since", "yesterday"}, "--since"},
+		"budget both": {[]string{"tenant", "shadow-budget", "--tenant", st.tenant, "--micros", "5", "--clear"}, "usage: workflow tenant shadow-budget"},
+		"budget none": {[]string{"tenant", "shadow-budget", "--tenant", st.tenant}, "usage: workflow tenant shadow-budget"},
+	} {
+		if _, errs, err := st.runBin(st.realBin, tc.args...); err == nil || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: err %v, stderr %q, want %q", what, err, errs, tc.want)
+		}
+	}
+	// A definition naming a host pack: the binary that has the pack starts the
+	// run, the stock one refuses it as the API's engine would not.
+	wdef := filepath.Join(dir, "w.json")
+	if err := os.WriteFile(wdef, []byte(`{"id":"w","model":"m","packs":["countWrite"],"pricing":{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.run("definition", "put", "--tenant", st.tenant, "--file", wdef)
+	wscn := filepath.Join(dir, "w.yaml")
+	if err := os.WriteFile(wscn, []byte("name: w\nagent: w\ninput: x\nshadow: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errs, err := st.runBin(st.realBin, "shadow", "--tenant", st.tenant, "--scenario", wscn, "--wait", "1s"); err == nil || !strings.Contains(errs, "countWrite") {
+		t.Errorf("stock binary with a host pack: err %v, stderr %q, want the pack refused", err, errs)
+	}
+	if _, errs, err := st.runBin(st.countBin, "shadow", "--tenant", st.tenant, "--scenario", wscn, "--wait", "1s"); strings.Contains(errs, "countWrite") && strings.Contains(errs, "unknown") {
+		t.Errorf("host binary refused its own pack: %v %q", err, errs)
+	}
+
+	if out := st.run("tenant", "shadow-budget", "--tenant", st.tenant, "--clear"); !strings.Contains(out, "cleared") {
+		t.Errorf("--clear: %q", out)
+	}
+	if _, errs, err := st.runBin(st.realBin, args...); err == nil || !strings.Contains(errs, "no shadow budget") {
+		t.Errorf("after --clear: err %v, stderr %q", err, errs)
+	}
+	if out, _, err := st.runBin(st.realBin, "help"); err != nil || !strings.Contains(out, "shadow --tenant") {
+		t.Errorf("help does not list shadow: %v", err)
+	}
+}
