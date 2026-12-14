@@ -1349,6 +1349,10 @@ func TestShadowCLI(t *testing.T) {
 		t.Fatalf("shadow-budget: %q", out)
 	}
 
+	// A report already there with a loose mode ends up private: it is production data.
+	if err := os.WriteFile(filepath.Join(dir, "r.json"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, errs, err := st.runBin(st.realBin, append(args, "--out", filepath.Join(dir, "r.json"))...)
 	if err != nil {
 		t.Fatalf("shadow: %v\n%s", err, errs)
@@ -1358,6 +1362,9 @@ func TestShadowCLI(t *testing.T) {
 	}
 	if strings.TrimSpace(out) != "" {
 		t.Errorf("--out given, stdout = %q", out)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "r.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("--out mode = %v (%v), want 0600", fi.Mode().Perm(), err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "r.json"))
 	if err != nil {
@@ -1392,6 +1399,7 @@ func TestShadowCLI(t *testing.T) {
 		"no scenario": {[]string{"shadow", "--tenant", st.tenant}, "usage: workflow shadow"},
 		"no tenant":   {[]string{"shadow", "--scenario", scn}, "usage: workflow shadow"},
 		"both forms":  {append(args, "--since", "24h"), "instances or a window"},
+		"limit alone": {[]string{"shadow", "--tenant", st.tenant, "--scenario", scn, "--limit", "3"}, "--limit needs --since"},
 		"bad since":   {[]string{"shadow", "--tenant", st.tenant, "--scenario", scn, "--since", "yesterday"}, "--since"},
 		"budget both": {[]string{"tenant", "shadow-budget", "--tenant", st.tenant, "--micros", "5", "--clear"}, "usage: workflow tenant shadow-budget"},
 		"budget none": {[]string{"tenant", "shadow-budget", "--tenant", st.tenant}, "usage: workflow tenant shadow-budget"},
@@ -1400,6 +1408,24 @@ func TestShadowCLI(t *testing.T) {
 			t.Errorf("%s: err %v, stderr %q, want %q", what, err, errs, tc.want)
 		}
 	}
+	// A definition naming a host pack: the binary that has the pack starts the
+	// run, the stock one refuses it as the API's engine would not.
+	wdef := filepath.Join(dir, "w.json")
+	if err := os.WriteFile(wdef, []byte(`{"id":"w","model":"m","packs":["countWrite"],"pricing":{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.run("definition", "put", "--tenant", st.tenant, "--file", wdef)
+	wscn := filepath.Join(dir, "w.yaml")
+	if err := os.WriteFile(wscn, []byte("name: w\nagent: w\ninput: x\nshadow: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errs, err := st.runBin(st.realBin, "shadow", "--tenant", st.tenant, "--scenario", wscn, "--wait", "1s"); err == nil || !strings.Contains(errs, "countWrite") {
+		t.Errorf("stock binary with a host pack: err %v, stderr %q, want the pack refused", err, errs)
+	}
+	if _, errs, err := st.runBin(st.countBin, "shadow", "--tenant", st.tenant, "--scenario", wscn, "--wait", "1s"); strings.Contains(errs, "countWrite") && strings.Contains(errs, "unknown") {
+		t.Errorf("host binary refused its own pack: %v %q", err, errs)
+	}
+
 	if out := st.run("tenant", "shadow-budget", "--tenant", st.tenant, "--clear"); !strings.Contains(out, "cleared") {
 		t.Errorf("--clear: %q", out)
 	}

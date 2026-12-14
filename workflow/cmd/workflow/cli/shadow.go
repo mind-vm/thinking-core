@@ -40,7 +40,7 @@ flags:
 // person at the terminal holds the database URL, which is more than the
 // tenant token or shadow role the API route would ask for. A worker process
 // with a model must be running; the command only queues and waits.
-func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) error {
 	fs := newFlags("shadow", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, shadowUsage); fs.PrintDefaults() }
 	tenant := fs.String("tenant", "", "tenant id")
@@ -59,6 +59,9 @@ func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	usage := errors.New(shadowUsage[:len(shadowUsage)-len("\nflags:\n")])
 	if *tenant == "" || *scen == "" || fs.NArg() != 0 {
 		return usage
+	}
+	if *limit != 0 && *since == "" {
+		return errors.New("--limit needs --since: it bounds a window")
 	}
 	if len(instances) > 0 && (*since != "" || *until != "" || *limit != 0) {
 		return errors.New("name instances or a window, not both")
@@ -98,7 +101,7 @@ func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		req.Window = w
 	}
 
-	eng, closeFn, err := adminEngine(ctx)
+	eng, closeFn, err := adminEngineWith(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -146,7 +149,7 @@ func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	b = append(b, '\n')
 	if *out != "" {
-		err = os.WriteFile(*out, b, 0o600)
+		err = writePrivate(*out, b)
 	} else {
 		_, err = stdout.Write(b)
 	}
@@ -218,4 +221,23 @@ func runShadowBudget(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	fmt.Fprintf(stdout, "shadow budget of tenant %s is %d micros a month\n", *tenant, *micros)
 	return nil
+}
+
+// writePrivate writes production data so that only its owner can read it. The
+// mode of WriteFile applies to a new file only, so a report written over an
+// existing world-readable file would stay readable: Chmod settles it.
+func writePrivate(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

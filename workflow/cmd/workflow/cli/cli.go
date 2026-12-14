@@ -129,7 +129,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "migrate-instances":
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
 	case "shadow":
-		err = runShadow(ctx, args[1:], stdout, stderr)
+		err = runShadow(ctx, args[1:], stdout, stderr, opts)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":
@@ -191,11 +191,19 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) er
 // adminEngine is an engine for commands that only read and write rows: no
 // workers, so no model is needed.
 func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
+	return adminEngineWith(ctx, Options{})
+}
+
+// adminEngineWith is adminEngine for a command that checks a definition's
+// packs (a shadow run does, at start): without the host's capabilities and
+// effects, a definition the API accepts would be refused here as unknown.
+func adminEngineWith(ctx context.Context, opts Options) (*workflow.Engine, func(), error) {
 	pool, err := connect(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Capabilities: opts.Capabilities, Effects: opts.Effects})
 	if err != nil {
 		pool.Close()
 		return nil, nil, err
