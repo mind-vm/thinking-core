@@ -122,6 +122,9 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		if err := sc.Validate(); err != nil {
 			return usageErr("%s: %v", f, err)
 		}
+		if sc.Replay != nil {
+			return usageErr("%s: %v", f, workflow.ErrReplayScenario)
+		}
 		if sc.Shadow != nil {
 			// Caught here so it is a usage error, not a run that fails later.
 			return usageErr("%s: %v", f, workflow.ErrShadowScenario)

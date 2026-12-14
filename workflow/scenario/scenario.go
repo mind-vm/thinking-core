@@ -100,8 +100,18 @@ type Scenario struct {
 	// come from real instances the request names, not from this file. Which
 	// sources to replay is the request's, so none of it lives here.
 	Shadow *Shadow `json:"shadow,omitempty"`
+	// Replay makes the scenario a replay of ended workflow instances: the
+	// engine answers the new code from what each instance recorded, and takes
+	// the input, origin, signals, approvals and children from the instance too.
+	// Which instances is the request's, so none of it lives here.
+	Replay *Replay `json:"replay,omitempty"`
 	Expect *Expect `json:"expect,omitempty"`
 }
+
+// Replay is the scenario's part of a replay. It has no fields: everything a
+// replay needs comes from the source instance, and a field here would be a
+// second place to say it.
+type Replay struct{}
 
 // Shadow is the scenario's part of a shadow run.
 type Shadow struct {
@@ -211,10 +221,14 @@ type FuncAnswer struct {
 // runs the agent for real, with its pinned definition, its tools and policy,
 // and these replies in place of the model. The replies are one queue for the
 // agent's name, spent in order across all of its runs in the scenario, as a
-// model endpoint scripted by name would spend them.
+// model endpoint scripted by name would spend them. Sequence answers the
+// agent's calls one entry each, in the order the workflow started them, so a
+// workflow that calls one agent twice can be given two different outputs; a
+// call past its end is a gap, not a repeat of the last.
 type AgentAnswer struct {
 	Answer
-	LLM []LLMReply `json:"llm,omitempty"`
+	LLM      []LLMReply `json:"llm,omitempty"`
+	Sequence []Answer   `json:"sequence,omitempty"`
 }
 
 // SignalAnswer is one signal sent to the workflow. At is how long after the

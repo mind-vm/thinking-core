@@ -359,7 +359,7 @@ func (r *simRecorder) stages() []string {
 
 func answered(ev callEvent) bool {
 	switch ev.source {
-	case "scenario", "pack", "real":
+	case "scenario", "pack", "real", "recorded":
 	default:
 		return false
 	}

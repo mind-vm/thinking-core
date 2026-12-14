@@ -24,8 +24,8 @@ expect:
 	}
 
 	for name, tc := range map[string]struct{ doc, want string }{
-		"empty entry":   {agentsHead + "agents:\n  a: {}\n", "agents.a: needs one of returns, error or llm"},
-		"two forms":     {agentsHead + "agents:\n  a: { returns: 1, error: x }\n", "agents.a: returns, error and llm are exclusive"},
+		"empty entry":   {agentsHead + "agents:\n  a: {}\n", "agents.a: needs one of returns, error, llm or sequence"},
+		"two forms":     {agentsHead + "agents:\n  a: { returns: 1, error: x }\n", "agents.a: returns, error, llm and sequence are exclusive"},
 		"bad reply":     {agentsHead + "agents:\n  a: { llm: [ {} ] }\n", "agents.a.llm[0]: needs script or text"},
 		"bad status":    {agentsHead + "expect:\n  agents: [ { name: a, status: exploded } ]\n", "expect.agents[0].status"},
 		"no name":       {agentsHead + "expect:\n  agents: [ { count: 1 } ]\n", "expect.agents[0]: needs an agent name"},

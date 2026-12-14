@@ -43,6 +43,8 @@ type simRun struct {
 	runs   map[string]int
 	models map[string]*scenario.ScriptedLLM
 	called map[string]bool
+	// seqUsed counts, per agent name, the spawns that took a `sequence` entry.
+	seqUsed map[string]int
 	// shadowClient is the real model of a shadow run; nil otherwise.
 	shadowClient *countingClient
 	// sigs are the scenario's signals and what became of each.
@@ -356,6 +358,9 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 	if r.byID == nil {
 		r.byID, r.runs, r.models, r.called = map[string]*simAgent{}, map[string]int{}, map[string]*scenario.ScriptedLLM{}, map[string]bool{}
 	}
+	if r.seqUsed == nil {
+		r.seqUsed = map[string]int{}
+	}
 	def, haveDef := r.in.Agents[sp.Name]
 	if !haveDef {
 		def = Definition{ID: sp.Name, Kind: KindAgent}
@@ -378,6 +383,28 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 		// so a child nobody stubbed runs, on the real model: a gap here would
 		// hide everything the child would have done.
 		return a, r.runChild(ctx, a, sp, def, ans)
+	case answered && ans.Sequence != nil:
+		// Consumed here, once per spawn id (the byID check above returns early
+		// on a re-run after a wait), so the Nth agent() the workflow starts
+		// gets the Nth entry however often a wait lists it.
+		n := r.seqUsed[sp.Name]
+		r.seqUsed[sp.Name] = n + 1
+		if n >= len(ans.Sequence) {
+			why := fmt.Sprintf("agent %q was started %d times, but its sequence has %d answers; add one to agents.%s.sequence", sp.Name, n+1, len(ans.Sequence), sp.Name)
+			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentMissing, scenario.StatusFailed, why
+			a.end.Status, a.end.Failure = StatusFailed, why
+			a.gap = &scenario.Gap{Name: "agent:" + sp.Name, Seq: int(sp.Seq), Index: sp.Index, Why: why}
+			break
+		}
+		one := ans.Sequence[n]
+		if one.Error != nil {
+			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusFailed, *one.Error
+			a.end.Status, a.end.Failure = StatusFailed, *one.Error
+		} else {
+			text := stubText(one.Returns)
+			a.entry.Source, a.entry.Status, a.entry.Answer = scenario.AgentStub, scenario.StatusCompleted, text
+			a.end.Status, a.end.Output = StatusCompleted, &text
+		}
 	case answered && ans.Error != nil:
 		a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusFailed, *ans.Error
 		a.end.Status, a.end.Failure = StatusFailed, *ans.Error
@@ -397,7 +424,7 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 // shadowOwnModel says a child runs on the shadow run's real model: it has its
 // definition, nobody stubbed it, and the scenario gave it no replies of its own.
 func shadowOwnModel(r *simRun, haveDef, answered bool, ans scenario.AgentAnswer) bool {
-	return r.shadowClient != nil && haveDef && !(answered && (ans.Error != nil || ans.Returns != nil || len(ans.LLM) > 0))
+	return r.shadowClient != nil && haveDef && !(answered && (ans.Error != nil || ans.Returns != nil || len(ans.LLM) > 0 || ans.Sequence != nil))
 }
 
 // stubText is the answer a stub stands for. A child's answer is text, so a
@@ -583,9 +610,13 @@ func (r *simRun) merge(res *scenario.Result, isEffect func(string) bool) int {
 // unused functions: a typo in a name would otherwise hide as a gap.
 func (r *simRun) unusedAgents(unused []string) []string {
 	var extra []string
-	for name := range r.sc.Agents {
+	for name, ans := range r.sc.Agents {
 		if !r.called[name] {
 			extra = append(extra, "agents."+name)
+			continue
+		}
+		for i := r.seqUsed[name]; i < len(ans.Sequence); i++ {
+			extra = append(extra, fmt.Sprintf("agents.%s.sequence[%d]", name, i))
 		}
 	}
 	if len(extra) == 0 {

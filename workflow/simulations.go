@@ -304,6 +304,9 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 	}
 	runs := max(req.Runs, 1)
 
+	if req.Scenario.Replay != nil {
+		return SimulationRecord{}, invalidf("scenario: replay: a replay answers from an ended instance's record; start it with POST /v1/replays or `workflow replay`")
+	}
 	if req.Scenario.Shadow != nil {
 		// A shadow run reads production and spends the tenant's model budget;
 		// it has its own route, role and budget, so a scenario run through
