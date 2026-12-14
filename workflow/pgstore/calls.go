@@ -36,9 +36,8 @@ func (c *Calls) Forget(ctx context.Context, session string, seq int64) error {
 }
 
 // ForScript returns every live record of one script run by call index: what a
-// replay of that script is answered from. A host that wants to ask "would
-// another script be answered the same way" reads them all at once rather than
-// call by call.
+// waiting script's re-run is answered from, which is what a migration judges.
+// An ended script's records are forgotten, not gone; RecordOf reads those.
 func (c *Calls) ForScript(ctx context.Context, session string, seq int64) (map[int]sandbox.CallRecord, error) {
 	return c.script(ctx, session, seq, ` AND forgotten_at IS NULL`)
 }

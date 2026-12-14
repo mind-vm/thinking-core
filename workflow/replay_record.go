@@ -74,14 +74,17 @@ func readReplayRecord(ctx context.Context, q pgstore.Querier, instanceID string)
 	}
 	if args.Seed == 0 {
 		h := fnv.New64a()
-		fmt.Fprintf(h, "%s\x00%d", instanceID, step.Seq)
+		// The stored session id, not the caller's spelling: the uuid column
+		// finds an uppercase id too, and production hashed its own
+		// lowercase one.
+		fmt.Fprintf(h, "%s\x00%d", step.SessionID, step.Seq)
 		args.Seed = h.Sum64()
 	}
 	rec.Seq, rec.Seed, rec.ClockMs = step.Seq, args.Seed, args.ClockMs
-	if rec.Calls, err = store.Calls().RecordOf(ctx, instanceID, step.Seq); err != nil {
+	if rec.Calls, err = store.Calls().RecordOf(ctx, step.SessionID, step.Seq); err != nil {
 		return rec, "", err
 	}
-	if rec.Old, err = oldCallAccounts(ctx, q, instanceID, step.Seq); err != nil {
+	if rec.Old, err = oldCallAccounts(ctx, q, step.SessionID, step.Seq); err != nil {
 		return rec, "", err
 	}
 	rec.Fingerprint = fingerprintOf(rec.Calls)

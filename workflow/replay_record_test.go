@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,6 +191,12 @@ func TestReplayRecord_SeedZeroTakesProductionsFallback(t *testing.T) {
 	}
 	if out.R != want.R {
 		t.Errorf("production drew %v, the record's seed draws %v", out.R, want.R)
+	}
+	// The uuid column finds an uppercase id too; the fallback must still be
+	// what production hashed, its own lowercase id.
+	upper, why := r.readRecord(strings.ToUpper(ag.ID))
+	if why != "" || upper.Seed != rec.Seed {
+		t.Errorf("uppercase id: why %q seed %d, want %d", why, upper.Seed, rec.Seed)
 	}
 }
 
