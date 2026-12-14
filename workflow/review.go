@@ -79,6 +79,9 @@ type Review struct {
 	// PolicyChanged says the tenant's policy is not the one the check ran
 	// under: what it proved is about rules that no longer hold.
 	PolicyChanged bool `json:"policy_changed"`
+	// Mermaid is the draft's diagram as text, for ?format=mermaid; the JSON
+	// carries the same picture as Diagram.
+	Mermaid string `json:"-"`
 }
 
 // Review builds the Vorlage of a proposal. Author, publisher and admin may
@@ -164,6 +167,7 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 		return Review{}, err
 	}
 	r.Diagram = dg.Envelope(diagram.Meta{Workflow: draft.ID, CodeHash: p.CodeHash})
+	r.Mermaid = dg.Mermaid()
 	var bg *diagram.Graph
 	if base != nil {
 		if bg, err = DiagramOf(e.opts, *base, baseAgents); err != nil {

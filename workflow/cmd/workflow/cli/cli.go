@@ -92,6 +92,10 @@ commands:
   migrate-instances --tenant ID --workflow X --from N --to M (--dry-run | --apply) [--instance ID]...
                                    move waiting instances of version N onto version M when a
                                    dry run proves the new code makes the calls they already made
+  case list|show|confirm|close --tenant ID [--case ID] [--hash H]
+                                   authoring cases (ADR-0034): read the criteria, confirm the hash you read
+  proposal list|show|publish|decline --tenant ID [--proposal ID] [--text|--format mermaid] [--reason T]
+                                   a proposal's Vorlage, and the person's decision on it
   principal create --tenant ID --name NAME --roles a,b
                                    create a principal and print its token (once)
   principal revoke --tenant ID --name NAME
@@ -131,6 +135,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runInbound(ctx, args[1:], stdout, stderr)
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
+	case "case":
+		err = runCase(ctx, args[1:], stdout, stderr, opts)
+	case "proposal":
+		err = runProposal(ctx, args[1:], stdout, stderr, opts)
 	case "signal":
 		err = runSignal(ctx, args[1:], stdout, stderr)
 	case "migrate-instances":
