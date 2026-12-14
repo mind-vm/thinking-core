@@ -160,7 +160,9 @@ func (s *Sandbox) answer(spec *FuncSpec, c Call, out *callOutcome) (any, error) 
 			return res, err
 		}
 	}
-	if spec.Class != Compute && sim.realCall(spec, c) {
+	// Decided once: a Reach that counts or logs must see one question per call.
+	real := sim.realCall(spec, c)
+	if spec.Class != Compute && real {
 		out.simulated = "real"
 		return s.runHandler(spec, c, out)
 	}
@@ -171,7 +173,7 @@ func (s *Sandbox) answer(spec *FuncSpec, c Call, out *callOutcome) (any, error) 
 			return res, err
 		}
 	}
-	if sim.realCall(spec, c) {
+	if real {
 		out.simulated = "real"
 		return s.runHandler(spec, c, out)
 	}
@@ -346,10 +348,13 @@ func ShadowGaps(specs []FuncSpec) []string {
 // callback (documentSearch, stores, an MCP server) cannot say whether its
 // reads leave a trace, the host can. It panics on a name p does not bind or
 // a function that is not Read or External, because a declaration that
-// silently did nothing would read as safe and be neither.
+// silently did nothing would read as safe and be neither. External says only
+// that a call leaves the host, not that it reads: declaring http (any method)
+// would send real POSTs and DELETEs to every host Reach allows, so declare
+// only functions whose every call is a read.
 func DeclareShadow(p Pack, reason string, names ...string) Pack {
-	if reason == "" {
-		panic("sandbox: DeclareShadow: a reason is required")
+	if len(reason) < 20 {
+		panic("sandbox: DeclareShadow: a reason saying what is read and why nothing is left behind is required")
 	}
 	funcs := append([]FuncSpec(nil), p.Funcs...)
 	for _, name := range names {

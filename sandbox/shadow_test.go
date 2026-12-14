@@ -215,6 +215,7 @@ func TestDeclareShadow(t *testing.T) {
 		"unknown": func() { DeclareShadow(p, shadowReason, "nope") },
 		"write":   func() { DeclareShadow(p, shadowReason, "w") },
 		"empty":   func() { DeclareShadow(p, "", "a") },
+		"short":   func() { DeclareShadow(p, "it is fine", "a") },
 	} {
 		func() {
 			defer func() {
@@ -271,5 +272,35 @@ func TestShadowFetchRefusesCrossHostRedirect(t *testing.T) {
 	logs, _, err = exec(s, `log(fetch("`+a.URL+`/hop").body)`)
 	if err != nil || logs != "same-host ok" {
 		t.Fatalf("same-host redirect: logs %q err %v", logs, err)
+	}
+}
+
+// A Reach narrower than a host (a path prefix) must hold for the redirect
+// target too, or a 302 on the same host walks around it.
+func TestShadowFetchRedirectMustPassReachAgain(t *testing.T) {
+	var hitsAdmin atomic.Int32
+	var a *httptest.Server
+	a = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin") {
+			hitsAdmin.Add(1)
+			_, _ = w.Write([]byte("admin"))
+			return
+		}
+		http.Redirect(w, r, a.URL+"/admin/x", http.StatusFound)
+	}))
+	defer a.Close()
+
+	s := New(FetchPack(t.Context()))
+	s.SetPolicy(AllowAll)
+	st, _ := NewSimState(nil)
+	s.SetGate(GateConfig{Simulation: &Simulation{State: st,
+		Shadow: &Shadow{Reach: func(u string) bool { return strings.HasPrefix(u, a.URL+"/readonly/") }}}})
+
+	logs, _, err := exec(s, `try { log(fetch("`+a.URL+`/readonly/r").body) } catch (e) { log(e.message) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hitsAdmin.Load() != 0 || !strings.Contains(logs, "may not reach") {
+		t.Fatalf("logs %q, admin hit %d times", logs, hitsAdmin.Load())
 	}
 }

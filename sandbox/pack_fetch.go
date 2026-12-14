@@ -67,7 +67,7 @@ declare function allowUrls(domains: string | string[]): boolean;`,
 						headers = extractHeaders(opts["headers"])
 					}
 					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("fetch: %s", rawURL), Detail: rawURL})
-					result, err := doFetchRequest(ctx, rawURL, "GET", "", headers, c.Simulated() != nil)
+					result, err := doFetchRequest(ctx, rawURL, "GET", "", headers, simulatedRedirects(c))
 					if err != nil {
 						sb.Emit(Event{Kind: EventError, Summary: "fetch error", Detail: err.Error()})
 						return nil, fmt.Errorf("fetch: %w", err)
@@ -105,7 +105,7 @@ declare function allowUrls(domains: string | string[]): boolean;`,
 						headers = extractHeaders(opts["headers"])
 					}
 					sb.Emit(Event{Kind: EventFetch, Summary: fmt.Sprintf("http.%s: %s", strings.ToLower(method), rawURL), Detail: rawURL})
-					result, err := doFetchRequest(ctx, rawURL, method, body, headers, c.Simulated() != nil)
+					result, err := doFetchRequest(ctx, rawURL, method, body, headers, simulatedRedirects(c))
 					if err != nil {
 						sb.Emit(Event{Kind: EventError, Summary: "http error", Detail: err.Error()})
 						return nil, fmt.Errorf("http: %w", err)
@@ -323,7 +323,7 @@ func extractHeaders(v any) map[string]string {
 // headers are caller-supplied request headers (e.g. Authorization for a
 // bearer token, Content-Type for a JSON body). They're applied after the
 // default User-Agent so a caller can override it if it really wants to.
-func doFetchRequest(ctx context.Context, rawURL, method, body string, headers map[string]string, sameHostOnly bool) (map[string]any, error) {
+func doFetchRequest(ctx context.Context, rawURL, method, body string, headers map[string]string, checkRedirect func(*http.Request, []*http.Request) error) (map[string]any, error) {
 	if method == "" {
 		method = "GET"
 	}
@@ -347,19 +347,8 @@ func doFetchRequest(ctx context.Context, rawURL, method, body string, headers ma
 		req.Header.Set(k, v)
 	}
 	client := http.DefaultClient
-	if sameHostOnly {
-		// The host's allowlist judged the first URL; a redirect is a second
-		// one nobody judged, and following it would let a shadow run's
-		// "real GET to an allowed host" land on any other.
-		client = &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if next.URL.Host != via[0].URL.Host {
-				return fmt.Errorf("refusing to follow a redirect from %s to %s: a simulated run stays on the host it was pointed at", via[0].URL.Host, next.URL.Host)
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		}}
+	if checkRedirect != nil {
+		client = &http.Client{CheckRedirect: checkRedirect}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -377,4 +366,32 @@ func doFetchRequest(ctx context.Context, rawURL, method, body string, headers ma
 		"body":    string(respBody),
 		"headers": respHeaders,
 	}, nil
+}
+
+// simulatedRedirects is the redirect rule of a simulated run, nil in a real
+// one. The host's allowlist judged the first URL; a redirect is a second one
+// nobody judged, and following it would let a shadow run's "real GET to an
+// allowed host" land on any other. So a redirect must stay on the same host
+// and, in a shadow run, pass Reach again: a Reach that allows only a path
+// prefix or https would otherwise be walked around by a 302 on the same host.
+func simulatedRedirects(c Call) func(*http.Request, []*http.Request) error {
+	if c.Simulated() == nil {
+		return nil
+	}
+	var reach func(string) bool
+	if sh := c.sb.gate.Simulation.Shadow; sh != nil {
+		reach = sh.Reach
+	}
+	return func(next *http.Request, via []*http.Request) error {
+		if next.URL.Host != via[0].URL.Host {
+			return fmt.Errorf("refusing to follow a redirect from %s to %s: a simulated run stays on the host it was pointed at", via[0].URL.Host, next.URL.Host)
+		}
+		if reach != nil && !reach(next.URL.String()) {
+			return fmt.Errorf("refusing to follow a redirect to %s: this run may not reach it", next.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 }
