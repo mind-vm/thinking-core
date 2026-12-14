@@ -195,3 +195,4 @@ resume and kill. A layer that calls the engine in process gets none of them.
   that listens on a local address. This closes the caveat that the database URL
   outranks the token for remote clients: they hold only a token. stdio stays as
   it is. Status stays Working until the HTTP build ships.
+- 2026-12-14 — HTTP built (PR #162). `serve --mcp` mounts `/v1/mcp`. Found while building: the SDK calls its server factory on every request, so a session was built and logged twice until it was cached per session; `http.CrossOriginProtection` lets cross-origin GETs through, so Origin is checked explicitly; `--mcp-allowed-origins` does not give browsers access (documented as unsupported, malformed entries fail startup). Verified with a real HTTP client: 21 tools, no publish tool.
