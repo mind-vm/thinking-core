@@ -53,7 +53,7 @@ func (s *server) startInstance(ctx context.Context, c caller, in startArgs) (any
 		Definition: in.Definition, Version: in.Version, Input: in.Input, Key: in.Key,
 		// What an MCP client sends is a model's text. Foreign makes the engine
 		// treat it so (taint, policy, shadow); the origin is only the record.
-		Foreign: true, Origin: workflow.OriginMCP, OriginRef: s.sessionID, StartedBy: c.actor.Name,
+		Foreign: true, Origin: workflow.OriginMCP, OriginRef: c.session, StartedBy: c.actor.Name,
 	})
 	if err != nil {
 		return nil, err

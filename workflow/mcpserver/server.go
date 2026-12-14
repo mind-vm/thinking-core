@@ -106,11 +106,15 @@ type Config struct {
 }
 
 type server struct {
-	eng       engineAPI
-	token     string
+	eng engineAPI
+	// tokenOf and sessionOf say whose token and which session a call belongs
+	// to. Over stdio they are constants of the process; over HTTP they read the
+	// call's own request, because one server then serves many principals and a
+	// field set at startup would be the first caller's for everyone.
+	tokenOf   func(*sdk.CallToolRequest) string
+	sessionOf func(*sdk.CallToolRequest) string
 	tenant    string
 	name      string
-	sessionID string
 	log       *slog.Logger
 }
 
@@ -146,15 +150,23 @@ func newServer(ctx context.Context, eng engineAPI, cfg Config) (*sdk.Server, err
 			return nil, fmt.Errorf("mcpserver: tier %q needs the principal %q to hold %s", t, actor.Name, roleList(tierRoles[t]))
 		}
 	}
-	s := &server{eng: eng, token: cfg.Token, tenant: tenant, name: actor.Name, sessionID: cfg.SessionID, log: log}
+	s := &server{eng: eng, tenant: tenant, name: actor.Name, log: log,
+		tokenOf:   func(*sdk.CallToolRequest) string { return cfg.Token },
+		sessionOf: func(*sdk.CallToolRequest) string { return cfg.SessionID }}
+	srv := s.build(tiers)
+	log.Info("mcp server ready", "principal", actor.Name, "tenant", tenant, "tiers", tiers, "session", cfg.SessionID)
+	return srv, nil
+}
+
+// build registers exactly the tools of the tiers on a new SDK server.
+func (s *server) build(tiers []string) *sdk.Server {
 	srv := sdk.NewServer(&sdk.Implementation{Name: "workflow", Version: "1"}, nil)
 	for _, t := range allTools() {
 		if slices.Contains(tiers, t.tier) {
 			t.install(s, srv, t)
 		}
 	}
-	log.Info("mcp server ready", "principal", actor.Name, "tenant", tenant, "tiers", tiers, "session", cfg.SessionID)
-	return srv, nil
+	return srv
 }
 
 // validateTiers refuses what would put the wrong capabilities in one session.
@@ -197,22 +209,23 @@ func roleList(roles []string) string {
 
 // caller is who a tool call acts as, resolved afresh for that call.
 type caller struct {
-	tenant string
-	actor  workflow.Actor
+	tenant  string
+	actor   workflow.Actor
+	session string
 }
 
 // resolve looks the token up again, so a revocation or a role change takes
 // effect on the next call without restarting the server, and applies the
 // tool's guard. Every handler goes through it; none reads s.name or the
 // startup roles for a decision.
-func (s *server) resolve(ctx context.Context, tool string) (caller, error) {
-	tenant, actor, err := s.eng.Authenticate(ctx, s.token)
+func (s *server) resolve(ctx context.Context, req *sdk.CallToolRequest, tool string) (caller, error) {
+	tenant, actor, err := s.eng.Authenticate(ctx, s.tokenOf(req))
 	switch {
 	case errors.Is(err, workflow.ErrNotFound):
 		return caller{}, clientError("the token is no longer valid; restart the MCP server with a current one")
 	case err != nil:
 		return caller{}, err
-	case actor.Admin || tenant != s.tenant:
+	case actor.Admin || tenant != s.tenant || actor.Name != s.name:
 		return caller{}, clientError("the token no longer belongs to the principal this server started with")
 	}
 	g, ok := toolGuards[tool]
@@ -223,7 +236,7 @@ func (s *server) resolve(ctx context.Context, tool string) (caller, error) {
 	if !g.allows(actor) {
 		return caller{}, clientError("the principal " + actor.Name + " needs " + g.describe() + " for " + tool)
 	}
-	return caller{tenant: tenant, actor: actor}, nil
+	return caller{tenant: tenant, actor: actor, session: s.sessionOf(req)}, nil
 }
 
 // clientError is an error whose text the client is meant to read.

@@ -26,6 +26,7 @@ import (
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/api"
 	"github.com/mind-vm/thinking-core/workflow/internal/memwatch"
+	"github.com/mind-vm/thinking-core/workflow/mcpserver"
 	"github.com/mind-vm/thinking-core/workflow/migrate"
 )
 
@@ -119,6 +120,7 @@ environment:
   WORKFLOW_AUTHORING_PACKS
                           packs a proposed workflow may name (serve and mcp --authoring-packs)
   WORKFLOW_MCP_TOKEN      the principal's token for the mcp command
+  WORKFLOW_MCP_HTTP       1 turns on serve --mcp (the MCP tools at /v1/mcp)
   OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_CHAT_MODEL, OPENAI_MAX_RETRIES
                           the model workers think with (roles worker, all)
 `
@@ -440,6 +442,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	grace := fs.Duration("shutdown-timeout", 30*time.Second, "how long running phases may finish after SIGTERM")
 	authoringPacks := fs.String("authoring-packs", "", authoringPacksUsage)
 	memLimit := fs.Uint64("memory-limit", 0, "bytes of memory the worker may use before it exits (roles all, worker); 0 reads the container's cgroup limit")
+	mcpHTTP := fs.Bool("mcp", os.Getenv(EnvMCPHTTP) == "1", "also serve the MCP tools at /v1/mcp, one principal per bearer token (roles all, server; $"+EnvMCPHTTP+"=1)")
+	mcpOrigins := fs.String("mcp-allowed-origins", "", "comma separated origins (scheme://host[:port]) admitted when a request carries an Origin header: same-origin pages and non-browser clients; any other Origin is refused and there is no CORS, so cross-origin browser pages are not supported")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -453,6 +457,15 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		work = true
 	default:
 		return fmt.Errorf("--role must be all, server or worker, not %q", *role)
+	}
+	if *mcpHTTP && !serveAPI {
+		return errors.New("--mcp mounts on the API listener: use --role all or server")
+	}
+	if *mcpHTTP {
+		// Before the database and the listener: a typo should cost nothing.
+		if err := mcpserver.ValidateAllowedOrigins(splitList(*mcpOrigins)); err != nil {
+			return fmt.Errorf("--mcp-allowed-origins: %w", err)
+		}
 	}
 
 	authoringSet := false
@@ -521,8 +534,15 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 			return err
 		}
 		// No WriteTimeout: it would cut every SSE stream at that age.
+		handler, err := withMCP(api.New(api.Config{Engine: eng, Pool: pool, Hub: hub, Logger: log}), eng, *mcpHTTP, splitList(*mcpOrigins), log)
+		if err != nil {
+			_ = ln.Close()
+			stopHub()
+			<-hubDone
+			return err
+		}
 		httpSrv = &http.Server{
-			Handler:           api.New(api.Config{Engine: eng, Pool: pool, Hub: hub, Logger: log}),
+			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 			BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		}

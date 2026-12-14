@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -173,4 +174,74 @@ func TestMCPRefusals(t *testing.T) {
 	if code, errText := run([]string{"WORKFLOW_MCP_TOKEN=" + good}); code == 0 || !strings.Contains(errText, "workflow migrate") {
 		t.Errorf("old schema: exit %d, stderr %q", code, errText)
 	}
+}
+
+// TestMCPHTTP runs `serve --mcp` as a binary and speaks to /v1/mcp with a
+// real client. Without --mcp the path must not be served at all.
+func TestMCPHTTP(t *testing.T) {
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
+	tok := principalToken(t, st, "ops", "mcp.contents,mcp.ops")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	off := start(t, st.env, st.realBin, "serve", "--role=server", "--listen", "127.0.0.1:0", "--migrate=false")
+	offBase := "http://" + strings.TrimPrefix(off.waitLine("listening on "), "listening on ")
+	req, _ := http.NewRequest(http.MethodPost, offBase+"/v1/mcp", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("/v1/mcp without --mcp: %d, want 404", res.StatusCode)
+	}
+
+	// A malformed origin stops startup and names the entry.
+	bad := exec.Command(st.realBin, "serve", "--role=server", "--mcp", "--mcp-allowed-origins", "null", "--listen", "127.0.0.1:0", "--migrate=false")
+	bad.Env = append(os.Environ(), st.env...)
+	if out, err := bad.CombinedOutput(); err == nil || !strings.Contains(string(out), `"null"`) {
+		t.Errorf("serve with a malformed origin: %v\n%s", err, out)
+	}
+
+	p := start(t, st.env, st.realBin, "serve", "--role=server", "--mcp", "--listen", "127.0.0.1:0", "--migrate=false")
+	base := "http://" + strings.TrimPrefix(p.waitLine("listening on "), "listening on ")
+	hc := &http.Client{Transport: bearerTransport{tok}}
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "e2e", Version: "1"}, nil).Connect(ctx,
+		&sdk.StreamableClientTransport{Endpoint: base + "/v1/mcp?tools=read,contents,ops", HTTPClient: hc, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	var names []string
+	for tl, err := range cs.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, tl.Name)
+	}
+	for _, want := range []string{"instances_list", "start_instance"} {
+		if !strings.Contains(strings.Join(names, " "), want) {
+			t.Errorf("tools/list lacks %s: %v", want, names)
+		}
+	}
+	res2, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "instances_list", Arguments: map[string]any{}})
+	if err != nil || res2.IsError {
+		t.Fatalf("instances_list: %v %+v", err, res2)
+	}
+	t.Logf("tools/list: %d tools; instances_list: %s", len(names), res2.Content[0].(*sdk.TextContent).Text)
+	// A tool the endpoint never had is a protocol error, not a lookup that works.
+	if _, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "publish_proposal", Arguments: map[string]any{"proposal": "x"}}); err == nil {
+		t.Error("publish_proposal answered")
+	} else {
+		t.Logf("publish lookup refused: %v", err)
+	}
+}
+
+type bearerTransport struct{ token string }
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
 }

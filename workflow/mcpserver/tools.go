@@ -91,7 +91,7 @@ func add[In any](s *server, srv *sdk.Server, t tool, fn func(ctx context.Context
 					return fail(err), nil
 				}
 			}
-			c, err := s.resolve(ctx, t.name)
+			c, err := s.resolve(ctx, req, t.name)
 			if err != nil {
 				return fail(s.fail(t.name, err)), nil
 			}

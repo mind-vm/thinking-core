@@ -1,5 +1,5 @@
 ---
-description: Run the workflow engine as an MCP server over stdio — tiers of tools for reading, authoring, scenario writing, contents and operations, acting as a principal.
+description: Run the workflow engine as an MCP server over stdio or HTTP — tiers of tools for reading, authoring, scenario writing, contents and operations, acting as a principal.
 sidebar:
   order: 9
 ---
@@ -120,4 +120,61 @@ Locally, against a development database:
 export WORKFLOW_DATABASE_URL=postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable
 workflow migrate
 claude mcp add workflow --env WORKFLOW_DATABASE_URL="$WORKFLOW_DATABASE_URL" --env WORKFLOW_MCP_TOKEN=<token> -- workflow mcp --tools read,contents
+```
+
+## Over HTTP: `serve --mcp`
+
+For a client that cannot start a process beside the engine, the API listener
+can serve the same tools at `/v1/mcp` (streamable HTTP). It is off by default:
+
+```sh
+workflow serve --role=server --mcp --mcp-allowed-origins https://app.example   # or WORKFLOW_MCP_HTTP=1
+```
+
+The client holds only a principal's token, never the database URL, which closes
+the caveat above for remote clients. The rules differ from stdio in these ways:
+
+- **The token is the `Authorization: Bearer` header of every request**, checked
+  by the same code as the API. The tenant's own token, an unknown one and a
+  revoked one are `401`. A session is bound to its token: another token
+  presenting the session id gets `403`. The token is also resolved again on
+  every tool call, so a revocation or a role change takes effect at once.
+- **Tiers are chosen per session**, on the initialize request:
+  `/v1/mcp?tools=read,contents` (default `read,author`). The same exclusivity
+  and role rules as `--tools` apply, a refusal names the reason, and a later
+  request cannot change them.
+- **Origin.** `--mcp-allowed-origins` (comma separated, `scheme://host[:port]`)
+  admits requests that carry an `Origin` header from those origins: same-origin
+  pages and non-browser clients. Any other `Origin` is `403`, and so is a
+  cross-site browser fetch. There is no CORS handling (no preflight answer), so
+  cross-origin browser pages are not supported. Clients that are not browsers
+  send no `Origin` and need no entry. A malformed entry, `null` included, stops
+  `serve` at startup and names the entry. On a loopback listener a request
+  whose `Host` is not loopback is `403` (DNS rebinding).
+- **Limits.** Request bodies are capped at 1 MiB and an idle session closes
+  after 30 minutes.
+- An instance started over HTTP has origin `mcp` and `origin_ref` equal to the
+  session id.
+- The endpoint is plain HTTP on the API's listener: put TLS in front of it
+  before it leaves a trusted network, as for the API.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http workflow "https://workflow.example/v1/mcp?tools=read,author" \
+  --header "Authorization: Bearer <the principal's token>"
+```
+
+or in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "workflow": {
+      "type": "http",
+      "url": "https://workflow.example/v1/mcp?tools=read,author",
+      "headers": { "Authorization": "Bearer ${WORKFLOW_MCP_TOKEN}" }
+    }
+  }
+}
 ```

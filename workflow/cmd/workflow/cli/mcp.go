@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -21,6 +22,25 @@ import (
 // EnvMCPToken carries the principal's token to `workflow mcp`. There is no
 // --token flag: argv is visible to every user of the machine in ps.
 const EnvMCPToken = "WORKFLOW_MCP_TOKEN"
+
+// EnvMCPHTTP turns on `serve --mcp`.
+const EnvMCPHTTP = "WORKFLOW_MCP_HTTP"
+
+// withMCP mounts the MCP endpoint beside the API. It is composed here and not
+// in api.New so that the api package stays free of the MCP SDK.
+func withMCP(apiHandler http.Handler, eng *workflow.Engine, on bool, origins []string, log *slog.Logger) (http.Handler, error) {
+	if !on {
+		return apiHandler, nil
+	}
+	h, err := mcpserver.HTTPHandler(eng, mcpserver.HTTPConfig{Logger: log, AllowedOrigins: origins})
+	if err != nil {
+		return nil, fmt.Errorf("--mcp-allowed-origins: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/mcp", h)
+	mux.Handle("/", apiHandler)
+	return mux, nil
+}
 
 const mcpUsage = `usage: workflow mcp [--tools read,author] [--authoring-packs a,b] [--token-file FILE]
 
