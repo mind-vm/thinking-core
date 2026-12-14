@@ -113,3 +113,6 @@ relax and expensive to be wrong about, which is why it starts strict.
   [ADR-0023](0023-suspend-as-the-one-way-to-wait.md); effects
   ([ADR-0024](0024-outbox-for-effects.md)) get a `Simulate` that returns the
   receipt in the engine's change.
+- 2026-12-14 — A `Read` no longer becomes real through `Real` alone: a shadow
+  run frees only what the function declares (`FuncSpec.Shadow`), and `Real` can
+  only narrow. See [ADR-0032](0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md).

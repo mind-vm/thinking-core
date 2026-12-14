@@ -65,6 +65,9 @@ Phase 2 macht aus diesem Prinzip zwei Regeln:
 - **Read ist in Simulationen nie echt**, auch nicht mit `Real`, bis der
   Schattenlauf (2.5) die Regeln dafür klärt. Write, External und
   Irreversible laufen in einer Simulation unter keinen Umständen echt.
+  Die Regeln stehen jetzt im Abschnitt „Abweichungen und Entscheidungen
+  (Stand Phase 2.5)“ und in [ADR-0032](../adr/0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md):
+  Ein Read ist nur im Schattenlauf echt, und nur, wenn sein Pack es erklärt.
 - **Compute mit erklärter Haltung ist nicht echt.** Eine Compute-Funktion,
   die `Simulate` oder `NoSimulation` angibt (z. B. `ai`, `aiJSON`), läuft in
   einer Simulation nur echt, wenn der Host es ausdrücklich erlaubt. `ask` und
@@ -191,6 +194,56 @@ Was unten steht, gilt, bis die Phase ausgeliefert ist.
 4. **Verpasste Cron-Zeitpunkte:** standardmäßig einmal nachholen, je Auslöser
    auf „überspringen“ stellbar.
 
+## Abweichungen und Entscheidungen (Stand Phase 2.5)
+
+Grundlage ist [ADR-0032](../adr/0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md).
+Was unten steht, gilt, bis die Phase ausgeliefert ist.
+
+**Read-Semantik**
+
+- **Read ist nie von sich aus echt.** Eine Funktion läuft im Schattenlauf nur
+  echt, wenn ihr Pack einen Grund angibt (`FuncSpec.Shadow`): was sie liest und
+  warum sie nichts hinterlässt (keine Lesebestätigung, kein Audit-Eintrag,
+  kein Kontingent). Ohne Angabe wird simuliert. Erlaubt ist das nur für `Read`
+  und `External`.
+- **`Real` kann nur einschränken.** Bisher konnte der Host mit `Real` allein
+  ein Read freigeben. Das entfällt (bricht die Schnittstelle, steht in der
+  Tag-Nachricht des Core). Write und Irreversible laufen nie echt.
+- **External ist echt, wenn jedes Ziel erreichbar ist.** Der Host entscheidet
+  das je Aufruf (`Shadow.Reach`). Ohne Ziel ist der Aufruf nicht echt.
+- **Reihenfolge der Antwort:** Szenario, echt, `Simulate` des Packs, Lücke.
+  Sonst käme ein Read mit reinem `Simulate` nie an das echte System.
+- **`fetch` folgt keinem Weiterleiten auf einen anderen Host.** Sonst liest
+  ein erlaubter Host über eine Weiterleitung einen fremden.
+- **Eingebaute Packs:** erklärt ist nur `fetch` (GET ohne Inhalt). Nicht
+  erklärt: `http`, Dateizugriffe (der Baum ist mit simulierten Schreibzugriffen
+  geteilt), `secret`, MCP-Tools, Browser, Suche und Speicher. Ein Host
+  erklärt eigene Funktionen mit `DeclareShadow`. Ein Test hält die Tabelle fest.
+
+**Schattenlauf in der Engine**
+
+- **Ein Schattenlauf ist eine Art Simulation**, mit Block `shadow: {hosts}` im
+  Szenario. Die Eingaben kommen aus echten Instanzen derselben Definition
+  (Liste oder Zeitfenster, höchstens 20), nicht aus der Datei.
+- **Hosts müssen in der Allowlist des Tenants stehen.**
+- **Abwehr bleibt echt:** Prüfung, Policy, Taint, Freigaben. Freigaben
+  beantwortet nur das Szenario. Effects liefern eine Quittung, `Deliver` wird
+  nie aufgerufen. In Freigaben, Agents, Outbox, Ereignisse und Webhook-
+  Zustellungen wird nichts geschrieben.
+- **Ein Webhook-Start behält seine Herkunft.** Sonst würde fremder Text zu
+  vertrauter Nutzereingabe. Kinder-Instanzen sind als Quelle verboten.
+- **Rolle `shadow`** (und Admin) starten, lesen, listen und löschen. Die Rolle
+  `simulator` sieht keinen Schattenlauf; das erzwingt die Engine, nicht nur
+  die API. Der Assistent aus 2.6 bekommt die Rolle nie.
+- **Budget:** Ein Monatsbudget je Tenant. Ohne Budget wird jeder Start
+  abgelehnt. Eigenes Konto, das Aufbewahrung nicht verkleinert; Agent-Budgets
+  bleiben unberührt.
+- **Aufbewahrung:** Standard 14 Tage, danach wird gelöscht.
+- **Vergleich mit der echten Instanz** gehört dazu (Phase 2.5, PR 5).
+- **Wiederholung (2.2b) bleibt getrennt.**
+- **Grenze:** Ein simuliertes Schreiben wird von einem echten Lesen nicht
+  gesehen. Das ist dokumentiert, nicht gelöst.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -234,9 +287,9 @@ Seam mit eigener Regel und kein Flag.
 | Klasse | Szenario-Test | Schattenlauf |
 | --- | --- | --- |
 | `Compute` | echt | echt |
-| `Read` | Simulation nötig | echt (darf die echten Systeme lesen) |
+| `Read` | Simulation nötig | echt, **nur wenn das Pack es erklärt** (entschieden, Phase 2.5); sonst Simulation nötig |
 | `Write` | Simulation nötig | Simulation nötig |
-| `External` | Simulation nötig | Simulation nötig, außer Hosts, die das Szenario ausdrücklich freigibt |
+| `External` | Simulation nötig | echt nur für Hosts, die das Szenario freigibt, der Tenant erlaubt und der Host je Aufruf prüft (entschieden, Phase 2.5); sonst Simulation nötig |
 | `Irreversible` | Simulation nötig | Simulation nötig |
 | `Effect` | `Deliver` wird nie aufgerufen | `Deliver` wird nie aufgerufen |
 
@@ -303,8 +356,9 @@ nur die fremde Welt.
    - Weil Modelle schwanken, läuft jedes Szenario N-mal. Ergebnis ist eine
      Quote („19 von 20 korrekt“), keine Garantie. Die Auswertung folgt dem
      Bench.
-3. **Schattenlauf:**
+3. **Schattenlauf** (entschieden, Phase 2.5):
    - Lesen geht an die echten Systeme, alles andere ist simuliert.
+   - Gelesen wird nur, was das Pack als frei von Seiteneffekten erklärt.
    - Damit lässt sich ein neuer Agent oder Workflow vor dem Go-live gegen
      echte Fälle laufen lassen („Was hätte er mit den Rechnungen von gestern
      gemacht?“).
@@ -372,7 +426,10 @@ Aufrufbar ist das so:
   Code-Check und Outbox.
 - **Der Schattenlauf liest echte Daten.** Er braucht dieselben Rollen,
   Budgets und Datenschutzregeln wie ein echter Lauf, und sein Bericht enthält
-  diese Daten.
+  diese Daten. Entschieden: eigene Rolle `shadow`, eigenes Monatsbudget,
+  Aufbewahrung 14 Tage, Bericht für `simulator` unsichtbar.
+- **Ein Schattenlauf sieht eigene simulierte Schreibzugriffe nicht.** Er liest
+  den echten Stand. Deshalb sind Dateizugriffe nie echt.
 
 ## Teil B: Workflows als Code
 
@@ -839,8 +896,9 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
    kommen aufgezeichnete Antworten dazu.
 4. ~~Kosten der Modell-Probe~~ — entschieden, siehe unten. Offen bleibt nur
    die Höhe eines Monatsbudgets pro Tenant für Simulationen; es kommt mit 2.2.
-5. **Schattenlauf in der Produktion:** Ist das gewünscht, oder reicht die
-   Wiederholung aufgezeichneter Läufe?
+5. ~~Schattenlauf in der Produktion~~ — entschieden am 14.12.2026: ja
+   (Product Owner). Die Wiederholung aufgezeichneter Läufe (2.2b) bleibt
+   daneben bestehen.
 
 Entschieden am 12.12.2026:
 - **Keine blockierende Probezeit**, sondern Beobachtung der ersten Instanzen
