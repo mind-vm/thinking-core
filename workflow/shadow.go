@@ -267,7 +267,7 @@ func requirePriced(d Definition) error {
 // replay. A window takes the newest top-level instances of the definition, and
 // only ended ones when endedOnly (a replay answers from a finished record).
 func resolveSourceIDs(ctx context.Context, q pgstore.Querier, tenantID string, def Definition, instances []string, w *ShadowWindow, defaultLimit int, endedOnly bool) ([]string, error) {
-	ids := instances
+	ids := slices.Clone(instances)
 	if w != nil {
 		limit := w.Limit
 		if limit == 0 {

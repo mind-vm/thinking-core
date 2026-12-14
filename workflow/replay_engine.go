@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
@@ -446,15 +447,16 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 	// Children by agent name in the order they were started. A name the
 	// replayed version does not declare is dropped: it could never be asked.
 	in.children = map[string][]scenario.Answer{}
+	deliveredErr := deliveredChildErrors(rec.Calls)
 	rows, err = q.Query(ctx,
-		`SELECT definition_id, status, output, failure FROM agents WHERE parent_id = $1 ORDER BY parent_seq, parent_index`, row.ID)
+		`SELECT id::text, definition_id, status, output, failure FROM agents WHERE parent_id = $1 ORDER BY parent_seq, parent_index`, row.ID)
 	if err != nil {
 		return in, "", err
 	}
 	for rows.Next() {
-		var name, status string
+		var cid, name, status string
 		var output, failure *string
-		if err := rows.Scan(&name, &status, &output, &failure); err != nil {
+		if err := rows.Scan(&cid, &name, &status, &output, &failure); err != nil {
 			rows.Close()
 			return in, "", err
 		}
@@ -476,18 +478,67 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 			}
 			a.Error = &why
 		default:
-			// Killed, or not ended when the instance was: it never delivered an
-			// answer, and what the script was told is why it was cut off.
-			why := "the agent was killed before it ended"
-			if failure != nil && *failure != "" {
-				why = *failure
+			// Killed, or not ended when the instance was. What the script was
+			// told is in the wait that delivered it; with no such wait the
+			// parent itself was killed while waiting, and the child never
+			// answered anything.
+			told, delivered := deliveredErr[cid]
+			switch {
+			case !delivered:
+				a.Pending = true
+			case unfinishedText[told]:
+				// Cut off by the wait itself (a race lost, a timeout).
+				a.Never, a.Error = true, &told
+			default:
+				// Ended killed on its own (an operator) before the wait was decided.
+				a.Killed, a.Error = true, &told
 			}
-			a.Never, a.Error = true, &why
 		}
 		in.children[name] = append(in.children[name], a)
 	}
 	rows.Close()
 	return in, "", rows.Err()
+}
+
+// unfinishedText is what a wait tells the script about a child it ended
+// without (the engine's own wording).
+var unfinishedText = func() map[string]bool {
+	m := map[string]bool{}
+	for _, mode := range []string{waitModeRace, waitModeCancel, waitModeAll} {
+		for _, timedOut := range []bool{false, true} {
+			s, _ := unfinishedChildResult("", "", mode, timedOut)["error"].(string)
+			m[s] = true
+		}
+	}
+	return m
+}()
+
+// deliveredChildErrors reads what each delivered wf.wait told the script about
+// the children that did not end well, by child id. A child absent from every
+// delivered wait was never reported to the script.
+func deliveredChildErrors(calls map[int]sandbox.CallRecord) map[string]string {
+	out := map[string]string{}
+	for _, c := range calls {
+		if c.Name != "wf.wait" || c.Err != "" {
+			continue
+		}
+		var v struct {
+			Results []struct {
+				ID    string `json:"id"`
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			} `json:"results"`
+		}
+		if json.Unmarshal(c.Result, &v) != nil {
+			continue
+		}
+		for _, r := range v.Results {
+			if !r.OK {
+				out[r.ID] = r.Error
+			}
+		}
+	}
+	return out
 }
 
 // replayJob runs one run of a replay: the stored scenario answered from the

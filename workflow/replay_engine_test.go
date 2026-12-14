@@ -562,3 +562,82 @@ func TestReplayEngine_RaceKeepsProductionsWinner(t *testing.T) {
 		t.Errorf("replay = %+v", res.Replay)
 	}
 }
+
+// A parent killed while it waits for a child never saw the wait decided, so the
+// replay of identical code leaves it suspended at the same call: no divergence,
+// and no wait resolved on the virtual clock (a child that "never ends" must not
+// push time forward).
+func TestReplayEngine_ParentKilledWhileWaitingStaysSuspended(t *testing.T) {
+	a := newReplayAPI(t, map[string][]string{"hang-m": {fakellm.Hang}}, nil)
+	a.defineAgent("hung", "hang-m")
+	a.defineParent("wf", `const r = agent("hung", "x"); return r;`, []string{"hung"})
+	a.run()
+	ag := a.startInstance("wf", `null`)
+	a.waitChildren(ag.ID, 1)
+	eventually(t, "the child to ask the model", wait, func() bool { return len(a.llm.Requests()) == 1 })
+	if err := a.eng.Kill(context.Background(), a.tenant.ID, ag.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	a.waitStatus(ag.ID, StatusKilled, wait)
+
+	rec := a.mustReplay(replayOf("wf"), ag.ID)
+	res := onlyRun(t, a.awaitReplay(rec.ID))
+	if res.Replay == nil || res.Replay.Divergence != nil {
+		t.Fatalf("replay = %+v (status %s: %s): identical code diverged from a killed wait", res.Replay, res.Status, res.Failure)
+	}
+	if res.Status != scenario.StatusWaiting {
+		t.Errorf("status = %s, want waiting at the call production was killed in", res.Status)
+	}
+	if res.Duration.SimulatedMs > 60_000 {
+		t.Errorf("the virtual clock moved %d ms", res.Duration.SimulatedMs)
+	}
+}
+
+// A child an operator killed while the parent waited with all() is an ended
+// child the script was told about, not one the wait never decided: the replay
+// delivers it at once, as production did, and the clock stays put.
+func TestReplayEngine_ChildKilledByAnOperatorIsDeliveredNotNever(t *testing.T) {
+	a := newReplayAPI(t, map[string][]string{
+		"ok-m": {fakellm.Script(`answer("fine")`)}, "hang-m": {fakellm.Hang},
+	}, nil)
+	a.defineAgent("ok", "ok-m")
+	a.defineAgent("hung", "hang-m")
+	a.defineParent("wf", `
+try { all([() => agent("ok", "x"), () => agent("hung", "y")]); return "no error"; }
+catch (e) { return "caught: " + e.message; }`, []string{"ok", "hung"})
+	a.run()
+	ag := a.startInstance("wf", `null`)
+	cs := a.waitChildren(ag.ID, 2)
+	eventually(t, "both children to ask", wait, func() bool { return len(a.llm.Requests()) == 2 })
+	for _, c := range cs {
+		if c.DefinitionID == "hung" {
+			if err := a.eng.Kill(context.Background(), a.tenant.ID, c.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a.waitStatus(ag.ID, StatusCompleted, wait)
+
+	res := onlyRun(t, a.awaitReplay(a.mustReplay(replayOf("wf"), ag.ID).ID))
+	if res.Status != scenario.StatusCompleted || res.Replay == nil || res.Replay.Divergence != nil {
+		t.Fatalf("status %s replay %+v: %s", res.Status, res.Replay, res.Failure)
+	}
+	if res.Diff == nil || res.Diff.OutputSame == nil || !*res.Diff.OutputSame {
+		t.Errorf("diff = %+v: the script was told something else than in production: %s vs %s", res.Diff, *a.agent(ag.ID).Output, res.Output)
+	}
+	if res.Duration.SimulatedMs > 60_000 {
+		t.Errorf("the virtual clock moved %d ms", res.Duration.SimulatedMs)
+	}
+}
+
+// Naming an instance twice in two spellings is refused without rewriting the
+// caller's slice.
+func TestResolveSourceIDs_LeavesTheCallersSliceAlone(t *testing.T) {
+	in := []string{"AAAAAAAA-0000-4000-8000-000000000000"}
+	if _, err := resolveSourceIDs(context.Background(), nil, "", Definition{}, in, nil, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if in[0] != "AAAAAAAA-0000-4000-8000-000000000000" {
+		t.Errorf("the caller's slice became %q", in[0])
+	}
+}

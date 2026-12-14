@@ -62,6 +62,9 @@ type simAgent struct {
 	// never is a child a replay recorded as killed: it takes longer than any
 	// wait that ended without it, so the recorded winner wins.
 	never bool
+	// pending is a child the recorded instance never saw end, because it was
+	// killed while waiting for it: the wait that lists it stays suspended.
+	pending bool
 }
 
 type driveSpec struct {
@@ -230,7 +233,9 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 		if !ran {
 			slots[i].dur = r.clock.Now().Sub(t0)
 			r.clock.Set(t0)
-			if a.never {
+			if a.pending {
+				slots[i].dur = neverEnds
+			} else if a.never && (p.Mode != waitModeAll || p.TimeoutMs > 0) {
 				// Stubbed children all end at duration 0, so a race would go
 				// to whoever is listed first, which a replay must not let a
 				// recorded loser be: production's winner may be a later branch.
@@ -254,6 +259,13 @@ func (r *simRun) resolveWait(ctx context.Context, s *sandbox.Suspension, stage *
 			decided = sl.dur
 		case p.Mode == waitModeAll && sl.dur > decided:
 			decided = sl.dur
+		}
+	}
+	for _, sl := range slots {
+		if sl.a != nil && sl.a.pending && decided >= neverEnds {
+			// Production's wait was never decided (its parent was killed in it),
+			// and a decision here would be one it never made: stay suspended.
+			return nil, &driveOut{status: scenario.StatusWaiting, waiting: &scenario.WaitingForInfo{Kind: "agents", Call: "wf.wait", Agent: sl.a.end.Name}}
 		}
 	}
 	timedOut := false
@@ -422,12 +434,16 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 			break
 		}
 		one := ans.Sequence[n]
-		if one.Never {
+		if one.Pending {
+			a.pending = true
+			a.entry.Source, a.entry.Status = scenario.AgentStub, scenario.StatusWaiting
+			a.end.Status = StatusRunning
+		} else if one.Never || one.Killed {
 			why := "the agent was killed before it ended"
 			if one.Error != nil {
 				why = *one.Error
 			}
-			a.never = true
+			a.never = one.Never
 			a.entry.Source, a.entry.Status, a.entry.Failure = scenario.AgentStub, scenario.StatusKilled, why
 			a.end.Status, a.end.Failure = StatusKilled, why
 		} else if one.Error != nil {
