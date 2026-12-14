@@ -1,0 +1,256 @@
+{
+  "author": [],
+  "contents": [],
+  "ops": [],
+  "read": [
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one version of a definition: its code, agents, packs and schemas. Omit version for the latest.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the definition id",
+            "type": "string"
+          },
+          "version": {
+            "description": "a version number; omit for the latest",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "definition_get"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List the tenant's definitions: id, kind, latest version, all version numbers, whether the latest is retired and whether its watch is open. Reads no code.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "name": "definitions_list"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "The diagram of a workflow version as FlowJSON or Mermaid text. Omit version for the latest.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "description": "flowjson (default) or mermaid",
+            "type": "string"
+          },
+          "id": {
+            "description": "the workflow's id",
+            "type": "string"
+          },
+          "version": {
+            "description": "a version number; omit for the latest",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "diagram"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Where a workflow instance is on its diagram: each node's status and the edges that have one.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the instance or simulation id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "flow_state"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "How many instances there are by status and by origin, optionally for one definition.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "description": "count only this definition's instances",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "instance_counts"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one instance's state without its contents: status, stage, what it waits for, origin and who started it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the instance or simulation id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "instance_get"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List instances, newest first, without their contents (no output, failure text or business key). Filter by definition, status and origin (api, cron, webhook, child, mcp, unknown).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "description": "only instances of this definition",
+            "type": "string"
+          },
+          "limit": {
+            "description": "at most this many, up to 200; default 50",
+            "type": "integer"
+          },
+          "origin": {
+            "description": "api, cron, webhook, child, mcp or unknown",
+            "type": "string"
+          },
+          "status": {
+            "description": "created, running, waiting, sleeping, paused, completed, failed or killed",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "instances_list"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "What a finished simulation covered of its workflow's diagram. Needs the simulator role.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the instance or simulation id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "simulation_coverage"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A simulation's status and counts, with each run's pass or fail and a clipped failure text. Not the full report. Needs the simulator role.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the instance or simulation id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "simulation_get"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List recent simulations, newest first, without reports. Needs the simulator role.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "at most this many, up to 200; default 50",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "simulations_list"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A definition's cron triggers with their next fire time and last runs.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "description": "the workflow's id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "definition"
+        ],
+        "type": "object"
+      },
+      "name": "triggers"
+    }
+  ],
+  "scenarios": []
+}
