@@ -59,16 +59,41 @@ scattered, and the ones now are all gpt-oss (below).
 manager_march, overdue_enterprise_usage); two of gpt-oss-120b's ended with a
 sentence about writing a script instead of a script ("We need to call
 require('mcp/data').getCustomer. Let's write script."). Both are a model not
-producing its turn, not a lost carry or a protocol failure. Whether the empty responses are new to v0.16.1 or the
-endpoint's (the step 1 driver pinned `ReasoningEffort: "low"` for gpt-oss-20b;
-this bench sets none, in step 2 or now) was not separated: the runs were not
-repeated on the old loop. Without gpt-oss-20b, the shared four are 96/96 now
+producing its turn, not a lost carry or a protocol failure. The cause is the endpoint, not the loop: see
+[gpt-oss-20b](#gpt-oss-20b-the-endpoint-not-the-loop). Without gpt-oss-20b, the shared four are 96/96 now
 against 91/96 before.
 
 **DeepSeek takes about one more turn.** 24/24 at a median of 2.5 turns and
 3.7k prompt tokens, where step 2 was 23/24 at 2 turns and 2.5k. The extra turn
 was not traced to a cause; it is not an error loop, and no DeepSeek run hit a
 cap or an error.
+
+## gpt-oss-20b: the endpoint, not the loop
+
+Isolated on 2026-12-14, `gpt-oss-20b@eu` only, 24 runs each, same seed, about
+$0.01 in all:
+
+| loop | correct | empty-response failures |
+|---|---:|---:|
+| v0.10 (`bf69760`, the commit step 2 was measured on) | 19/24 | 2 |
+| v0.16.1 (first run above) | 19/24 | 5 |
+| v0.16.1 (rerun) | 20/24 | 3 |
+
+The old loop fails the same way, so the regression is not the refactor. The
+run-to-run spread on one loop (5, then 3 failures) is as large as the
+difference between loops. What changed since 2026-11-29 is the endpoint:
+step 2 reached this model through `flexai/gpt-oss-20b@eu`, which is no longer
+served, and the same name now resolves to another provider.
+
+A raw request (a bench-like prompt, 12 tries, non-streaming) shows what the
+loop receives: 1 of 12 replies came back with `finish_reason: "stop"`,
+`content` empty and a non-empty `reasoning_content` (898 characters), and the
+other 11 carried a short fenced block. So the endpoint sometimes ends a turn
+with the reasoning and no text. The loop does what it should with that
+(`agentloop/think.go:176-201`): it retries an empty turn a bounded number of
+times, then fails with `ErrEmptyResponse`; nothing there to fix. A run fails
+when the retries all come back empty, which is why five of 24 runs fail while
+one reply in twelve does.
 
 ## Substitutions and spend
 
@@ -105,6 +130,4 @@ cap or an error.
 
 Phase 2.8 changes no prompt, and this closes the standing "Bench for v0.10.x
 pending": the refactored loop holds step 2's accuracy and prompt size on the
-models both runs share. The gpt-oss-20b regression is open and unexplained;
-a rerun on the old loop (or with `ReasoningEffort: "low"`) would say whether it
-is the loop or the endpoint.
+models both runs share. The gpt-oss-20b drop is the endpoint: the old loop fails the same way.
