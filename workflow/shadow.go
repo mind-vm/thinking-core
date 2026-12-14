@@ -73,6 +73,9 @@ type shadowSource struct {
 	Signals []shadowSignal  `json:"signals,omitempty"`
 	// IgnoredSignals are names the replayed definition no longer waits for.
 	IgnoredSignals []string `json:"ignored_signals,omitempty"`
+	// Real is what the instance itself did, for the diff. A pointer so a run
+	// queued before it existed has none, and its report simply has no diff.
+	Real *scenario.RealSide `json:"real,omitempty"`
 }
 
 type shadowSignal struct {
@@ -352,6 +355,9 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 			}
 		}
 	}
+	if src.Real, err = e.realSideOf(ctx, tx, id, def.Kind, redact); err != nil {
+		return shadowSource{}, err
+	}
 	if def.Kind != KindWorkflow {
 		return src, nil
 	}
@@ -381,6 +387,117 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 		src.Signals = append(src.Signals, shadowSignal{Name: name, Payload: p, AtMs: max(at.Sub(created).Milliseconds(), 0)})
 	}
 	return src, rows.Err()
+}
+
+// realSideOf snapshots what the instance did, for the diff, redacted and
+// bounded. Only its own calls, effects and approvals: a child's are its own
+// instance's, and the child's start is counted in Agents.
+func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, redact func([]byte) (json.RawMessage, error)) (*scenario.RealSide, error) {
+	real := &scenario.RealSide{
+		Calls: []string{}, Effects: []scenario.RealEffect{}, Approvals: []scenario.RealApproval{}, Agents: map[string]int{},
+	}
+	var output *string
+	if err := tx.QueryRow(ctx, `SELECT status, output FROM agents WHERE id = $1`, id).Scan(&real.Status, &output); err != nil {
+		return nil, err
+	}
+	switch real.Status {
+	case "completed", "failed", "killed":
+	default:
+		real.Incomplete = true
+	}
+
+	var raw []byte
+	switch {
+	case kind == KindWorkflow && output != nil:
+		raw = []byte(*output)
+		if !json.Valid(raw) {
+			raw, _ = json.Marshal(*output)
+		}
+	case kind != KindWorkflow:
+		var answer *string
+		// The agent's answer is its last response step, as the loop reports it.
+		if err := tx.QueryRow(ctx,
+			`SELECT content FROM steps WHERE session_id = $1 AND step_type = 'response' ORDER BY seq DESC LIMIT 1`, id).
+			Scan(&answer); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if answer != nil {
+			raw, _ = json.Marshal(*answer)
+		}
+	}
+	switch {
+	case len(raw) == 0:
+	case len(raw) > scenario.MaxRealOutput:
+		real.OutputTruncated = true
+	default:
+		var err error
+		if real.Output, err = redact(raw); err != nil {
+			return nil, err
+		}
+	}
+
+	// A call recorded as forgotten belongs to a script run that was replaced;
+	// the diff wants the calls of the run that counted.
+	rows, err := tx.Query(ctx,
+		`SELECT name FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NULL ORDER BY script_seq, call_index LIMIT $2`,
+		id, scenario.MaxRealCalls+1)
+	if err != nil {
+		return nil, err
+	}
+	if real.Calls, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, err
+	}
+	if len(real.Calls) > scenario.MaxRealCalls {
+		real.Calls, real.CallsTruncated = real.Calls[:scenario.MaxRealCalls], true
+	}
+
+	rows, err = tx.Query(ctx, `SELECT name, args::text FROM outbox WHERE agent_id = $1 ORDER BY script_seq, call_index LIMIT $2`, id, scenario.MaxRealEffects)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var name, args string
+		if err := rows.Scan(&name, &args); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		a, err := redact([]byte(args))
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		real.Effects = append(real.Effects, scenario.RealEffect{Name: name, Args: a})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = tx.Query(ctx, `SELECT func, status FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index LIMIT $2`, id, scenario.MaxRealApprovals)
+	if err != nil {
+		return nil, err
+	}
+	if real.Approvals, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (scenario.RealApproval, error) {
+		var a scenario.RealApproval
+		return a, r.Scan(&a.Func, &a.Status)
+	}); err != nil {
+		return nil, err
+	}
+
+	rows, err = tx.Query(ctx, `SELECT definition_id, count(*) FROM agents WHERE parent_id = $1 GROUP BY definition_id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var def string
+		var n int
+		if err := rows.Scan(&def, &n); err != nil {
+			return nil, err
+		}
+		real.Agents[def] = n
+	}
+	return real, rows.Err()
 }
 
 // shadowRunScenario is the stored scenario for one source: its input, origin,

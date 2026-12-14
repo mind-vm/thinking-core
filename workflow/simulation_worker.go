@@ -173,7 +173,15 @@ func (e *Engine) shadowJob(ctx context.Context, args SimulationRunArgs, scJSON, 
 	if err != nil {
 		return res, err
 	}
-	return rep.Runs[0], nil
+	out := rep.Runs[0]
+	if src != nil && src.Real != nil {
+		// After redaction on both sides: the real side was stored redacted, so
+		// comparing it with an unredacted result would report a difference the
+		// redactor made.
+		d := scenario.Diff(*src.Real, out)
+		out.Diff = &d
+	}
+	return out, nil
 }
 
 // simulateJob runs the stored scenario once. A panic is an error, not a dead

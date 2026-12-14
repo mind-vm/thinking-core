@@ -46,7 +46,10 @@ type Result struct {
 	Run int `json:"run"`
 	// Source is the real instance a shadow run replayed; absent for a scenario
 	// run, so its report is the one it always was.
-	Source     *SourceRef      `json:"source,omitempty"`
+	Source *SourceRef `json:"source,omitempty"`
+	// Diff is where a shadow run parted from the real instance it replayed;
+	// absent for a scenario run, so its report is the one it always was.
+	Diff       *ShadowDiff     `json:"diff,omitempty"`
 	Status     string          `json:"status"`
 	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
 	Answer     string          `json:"answer"`
