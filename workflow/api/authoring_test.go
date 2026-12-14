@@ -76,7 +76,7 @@ type authEnv struct {
 // writes the code, bob the scenarios, pat and pia are people who decide.
 func authoringEnv(t *testing.T) *authEnv {
 	t.Helper()
-	e := shadowEnv(t, true, func(o *workflow.Options) { o.Authoring = &workflow.Authoring{Packs: []string{}} })
+	e := shadowEnv(t, true, func(o *workflow.Options) { o.Authoring = &workflow.Authoring{Packs: []string{"nopack"}} })
 	schema := map[string]any{"type": "object", "required": []string{"n"}, "properties": map[string]any{"n": map[string]any{"type": "number"}}}
 	if code := e.call(e.tokenA, "PUT", "/v1/definitions/klassifizieren", map[string]any{"model": "m", "output_schema": schema}, nil); code != http.StatusCreated {
 		t.Fatalf("PUT agent = %d", code)
@@ -456,6 +456,7 @@ func TestAuthoringEngineRefusesWhatTheGuardsRefuse(t *testing.T) {
 	_, checks["confirm by author+publisher"] = e.eng.ConfirmCriteria(ctx, tid, mixed, c.ID, c.CriteriaHash)
 	_, checks["publish by author"] = e.eng.PublishProposal(ctx, tid, assistant, p.ID)
 	_, checks["publish by author+publisher"] = e.eng.PublishProposal(ctx, tid, mixed, p.ID)
+	_, checks["decline by author+publisher"] = e.eng.DeclineProposal(ctx, tid, mixed, p.ID, "x")
 	_, checks["decline by author"] = e.eng.DeclineProposal(ctx, tid, assistant, p.ID, "x")
 	_, checks["open by publisher"] = e.eng.OpenCase(ctx, tid, publisher, workflow.OpenCaseSpec{DefinitionID: "wf", Intent: "x", Criteria: []string{"a"}})
 	_, checks["add by publisher"] = e.eng.AddCriteria(ctx, tid, publisher, c.ID, []string{"a"}, "")
@@ -468,5 +469,67 @@ func TestAuthoringEngineRefusesWhatTheGuardsRefuse(t *testing.T) {
 		if !errors.Is(err, workflow.ErrForbidden) {
 			t.Errorf("%s: %v, want ErrForbidden", name, err)
 		}
+	}
+}
+
+func TestAuthoringIdempotencyKeys(t *testing.T) {
+	e := authoringEnv(t)
+	c := e.openCase(e.alice)
+	cid := "/v1/authoring/cases/" + c.ID
+
+	// The assistant's own key space is not for HTTP clients.
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/v1/authoring/cases"}, {"PUT", cid + "/criteria"}, {"POST", cid + "/criteria"},
+		{"POST", cid + "/scenarios"}, {"POST", cid + "/proposals"},
+	} {
+		if code := e.call(e.alice, tc.method, tc.path, map[string]any{}, nil, "Idempotency-Key", "agent:1:2"); code != 400 {
+			t.Errorf("%s %s with an agent: key = %d, want 400", tc.method, tc.path, code)
+		}
+	}
+
+	// A key is one request: another kind of write or another body is a 409.
+	add := func(key string, texts ...string) int {
+		return e.call(e.alice, "POST", cid+"/criteria", map[string]any{"criteria": texts}, nil, "Idempotency-Key", key)
+	}
+	if code := add("k1", "first"); code != 201 {
+		t.Fatalf("add = %d", code)
+	}
+	if code := add("k1", "first"); code != 201 {
+		t.Errorf("retry = %d, want 201", code)
+	}
+	if code := add("k1", "something else"); code != 409 {
+		t.Errorf("same key, other body = %d, want 409", code)
+	}
+	if code := e.call(e.alice, "PUT", cid+"/criteria", map[string]any{"criteria": []string{"first"}}, nil, "Idempotency-Key", "k1"); code != 409 {
+		t.Errorf("same key, other kind = %d, want 409", code)
+	}
+	open := map[string]any{"definition_id": "wf", "intent": "one", "criteria": []string{"a"}}
+	if code := e.call(e.alice, "POST", "/v1/authoring/cases", open, nil, "Idempotency-Key", "o1"); code != 201 {
+		t.Fatalf("open = %d", code)
+	}
+	open["intent"] = "two"
+	if code := e.call(e.alice, "POST", "/v1/authoring/cases", open, nil, "Idempotency-Key", "o1"); code != 409 {
+		t.Errorf("open again with another intent = %d, want 409", code)
+	}
+}
+
+func TestAuthoringProposalErrorsMapToStatuses(t *testing.T) {
+	e := authoringEnv(t)
+	c := e.confirmedCase()
+	e.scenarios(c)
+	draft := map[string]any{"kind": "workflow", "code": authDraftCode, "agents": []string{"klassifizieren"}, "packs": []string{"nopack"}}
+	if code := e.call(e.alice, "POST", "/v1/authoring/cases/"+c.ID+"/proposals", map[string]any{"draft": draft}, nil); code != 400 {
+		t.Errorf("a pack the host does not have = %d, want 400", code)
+	}
+	// The 403 names every role that would have passed.
+	var msg struct {
+		Error string `json:"error"`
+	}
+	if code := e.call(e.pat, "GET", "/v1/shadow-runs", nil, nil); code != 403 {
+		t.Fatalf("publisher on shadow = %d", code)
+	}
+	sim := e.principal("sim", "simulator")
+	if code := e.call(sim, "GET", "/v1/authoring/cases", nil, &msg); code != 403 || !strings.Contains(msg.Error, "author or publisher") {
+		t.Errorf("reader guard = %d %q", code, msg.Error)
 	}
 }

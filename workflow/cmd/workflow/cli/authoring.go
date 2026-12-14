@@ -19,10 +19,11 @@ const caseUsage = `usage: workflow case list --tenant ID [--status criteria|conf
 Authoring cases (ADR-0034). show prints the criteria and their hash; confirm
 freezes exactly the criteria whose hash you name, so what you confirm is what
 you read. These commands act as the tenant's administrator ("cli"). The
-engine's own rule still holds: a case opened by that same administrator name
-(for instance through the API with the tenant token) is refused its
-confirmation, because the one who wrote the criteria does not confirm them.
-Use a principal with the publisher role over the API for that.
+engine's own rule still holds, by name: whoever opened a case does not confirm
+it. The administrator here is called "cli", so it can confirm a case the tenant
+token opened over the API (named "tenant" or "tenant:<X-Actor>"), but not one
+opened by "cli" itself. A person should confirm as a principal with the
+publisher role over the API.
 `
 
 const proposalUsage = `usage: workflow proposal list --tenant ID [--case ID]
@@ -30,7 +31,8 @@ const proposalUsage = `usage: workflow proposal list --tenant ID [--case ID]
        workflow proposal publish --tenant ID --proposal ID
        workflow proposal decline --tenant ID --proposal ID --reason TEXT
 
-show prints the Vorlage a person reads before publishing: JSON by default,
+list without --case covers the tenant's newest 1000 cases only; name a case
+for an older one. show prints the Vorlage a person reads before publishing: JSON by default,
 --text for a page to read in a terminal, --format mermaid for the draft's
 diagram. publish makes a ready proposal the definition's next version;
 decline records why not.
@@ -175,6 +177,8 @@ func runProposal(ctx context.Context, args []string, stdout, stderr io.Writer, o
 	return printJSON(stdout, out)
 }
 
+// allProposals walks the cases Cases returns, which is its page (the newest
+// ones): the usage says so, since a silently short list reads as complete.
 func allProposals(ctx context.Context, eng *workflow.Engine, tenant string, act workflow.Actor) ([]workflow.Proposal, error) {
 	cases, err := eng.Cases(ctx, tenant, act, "")
 	if err != nil {

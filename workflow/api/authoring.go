@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/mind-vm/thinking-core/workflow"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
@@ -14,6 +15,22 @@ import (
 // own idempotency key, which is claimed in the write's transaction: a retry
 // after a lost answer is the same write, not a second criterion.
 const idemHeader = "Idempotency-Key"
+
+// reservedKeyPrefix is the assistant's own: its calls are keyed "agent:seq:index"
+// in-process, and a client that could send such a key over HTTP could collide
+// with the assistant's retry of the same write.
+const reservedKeyPrefix = "agent:"
+
+// idemKey is the request's key, or false after answering 400 for one that
+// starts with the reserved prefix.
+func idemKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	k := r.Header.Get(idemHeader)
+	if strings.HasPrefix(k, reservedKeyPrefix) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("an Idempotency-Key starting %q is reserved for the assistant's own calls", reservedKeyPrefix))
+		return "", false
+	}
+	return k, true
+}
 
 // authoringRoutes is the whole of ADR-0034's HTTP face in one place. The
 // guards mirror what the engine checks; the engine stays authoritative, since
@@ -47,7 +64,7 @@ func (s *Server) roleGuard(noAuthor bool, roles ...string) func(http.HandlerFunc
 			a := actorOf(r)
 			if !a.Admin {
 				if !slices.ContainsFunc(roles, func(role string) bool { return slices.Contains(a.Roles, role) }) {
-					writeError(w, http.StatusForbidden, fmt.Sprintf("this needs the tenant token or the role %s", roles[0]))
+					writeError(w, http.StatusForbidden, "this needs the tenant token or the role "+strings.Join(roles, " or "))
 					return
 				}
 				if noAuthor && slices.Contains(a.Roles, workflow.AuthorRole) {
@@ -70,9 +87,13 @@ func (s *Server) openCase(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
+	key, ok := idemKey(w, r)
+	if !ok {
+		return
+	}
 	c, err := s.eng.OpenCase(r.Context(), tenantOf(r), actorOf(r), workflow.OpenCaseSpec{
 		DefinitionID: req.DefinitionID, Intent: req.Intent, Criteria: req.Criteria, Interface: req.Interface,
-		IdempotencyKey: r.Header.Get(idemHeader)})
+		IdempotencyKey: key})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -114,7 +135,11 @@ func (s *Server) reviseCriteria(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
-	c, err := s.eng.ReviseCriteria(r.Context(), tenantOf(r), actorOf(r), id, req.Criteria, req.Interface, r.Header.Get(idemHeader))
+	key, ok := idemKey(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.eng.ReviseCriteria(r.Context(), tenantOf(r), actorOf(r), id, req.Criteria, req.Interface, key)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -133,7 +158,11 @@ func (s *Server) addCriteria(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
-	c, err := s.eng.AddCriteria(r.Context(), tenantOf(r), actorOf(r), id, req.Criteria, r.Header.Get(idemHeader))
+	key, ok := idemKey(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.eng.AddCriteria(r.Context(), tenantOf(r), actorOf(r), id, req.Criteria, key)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -178,6 +207,10 @@ func (s *Server) submitScenarios(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
+	key, ok := idemKey(w, r)
+	if !ok {
+		return
+	}
 	if (len(req.Scenarios) > 0) == (req.ScenarioYAML != "") {
 		writeError(w, http.StatusBadRequest, "give exactly one of scenarios (a list of objects) and scenario_yaml (text)")
 		return
@@ -195,7 +228,7 @@ func (s *Server) submitScenarios(w http.ResponseWriter, r *http.Request) {
 		}
 		list = append(list, sc)
 	}
-	c, err := s.eng.SubmitScenarios(r.Context(), tenantOf(r), actorOf(r), id, list, r.Header.Get(idemHeader))
+	c, err := s.eng.SubmitScenarios(r.Context(), tenantOf(r), actorOf(r), id, list, key)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -214,7 +247,11 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, false) {
 		return
 	}
-	p, err := s.eng.Propose(r.Context(), tenantOf(r), actorOf(r), id, req.Draft, r.Header.Get(idemHeader))
+	key, ok := idemKey(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.eng.Propose(r.Context(), tenantOf(r), actorOf(r), id, req.Draft, key)
 	if err != nil {
 		s.fail(w, err)
 		return

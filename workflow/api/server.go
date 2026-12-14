@@ -133,7 +133,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, workflow.ErrState):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, workflow.ErrInvalidDefinition):
+	case errors.Is(err, workflow.ErrInvalidDefinition), errors.Is(err, workflow.ErrUnknownPack):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		s.log.Error("workflow/api: request failed", "error", err)

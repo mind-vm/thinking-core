@@ -406,11 +406,11 @@ route; a principal needs `author` to write and `publisher` to decide, and
 `CreatePrincipal` refuses both on one principal. The roles are checked in the
 engine as well as on the route, so the in-process assistant is bound the same
 way. `author` is not `simulator` and not `shadow`: it reads no shadow run.
-Every write that takes an `Idempotency-Key` is claimed in its own transaction;
+Every write that takes an `Idempotency-Key` is bound to its kind and body (a reuse for another request is `409`; keys starting `agent:` are `400`, reserved for the assistant) and claimed in its own transaction;
 confirm, publish, decline and close are idempotent by state instead. The CLI,
 direct to the database as the tenant's administrator (`cli`):
 `workflow case list|show|confirm|close --tenant ID [--case ID] [--hash H]` and
-`workflow proposal list|show|publish|decline --tenant ID [--proposal ID]`, where
+`workflow proposal list|show|publish|decline --tenant ID [--proposal ID]` (list without `--case` covers the newest 1000 cases), where
 `show` prints JSON, `--text` a page to read, `--format mermaid` the diagram. The
 engine's rule that the one who opened a case does not confirm it holds for
 administrators too: the tenant token over the API cannot confirm a case it

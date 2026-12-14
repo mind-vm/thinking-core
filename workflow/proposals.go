@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -157,10 +158,23 @@ func lockProposal(ctx context.Context, tx pgx.Tx, tenantID, id string) (proposal
 	return scanProposal(tx.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, id, tenantID))
 }
 
+// proposalByKey is the proposal a key made, ErrIdempotencyReuse when the key
+// named another propose, ErrNotFound when none holds it.
 func proposalByKey(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, tenantID, key string) (proposalRow, error) {
-	return scanProposal(q.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key))
+}, tenantID, key, kind, hash string) (proposalRow, error) {
+	p, err := scanProposal(q.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key))
+	if err != nil {
+		return proposalRow{}, err
+	}
+	var oldKind, oldHash *string
+	if err := q.QueryRow(ctx, `SELECT idem_kind, idem_hash FROM proposals WHERE id = $1`, p.ID).Scan(&oldKind, &oldHash); err != nil {
+		return proposalRow{}, fmt.Errorf("workflow: read proposal key: %w", err)
+	}
+	if !sameRequest(oldKind, oldHash, kind, hash) {
+		return proposalRow{}, ErrIdempotencyReuse
+	}
+	return p, nil
 }
 
 // Propose stores a draft as the next revision of a confirmed case and queues
@@ -191,6 +205,11 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 		return Proposal{}, invalidf("a proposal is for a workflow; set kind to %q", KindWorkflow)
 	}
 	var id string
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, draft); err != nil {
+		return Proposal{}, invalidf("the draft is not JSON: %v", err)
+	}
+	kind, hash := idemPrint("propose", []any{caseID, json.RawMessage(compact.Bytes())})
 	err = e.withTx(ctx, func(tx pgx.Tx) error {
 		// The scenario writer reads the criteria and never the code; one that
 		// also proposed would have seen both.
@@ -204,10 +223,10 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 		if idemKey != "" {
 			// Before the state checks: a retry of a proposal that went through
 			// must get it back even if the case has moved on since.
-			prev, err := proposalByKey(ctx, tx, tenantID, idemKey)
+			prev, err := proposalByKey(ctx, tx, tenantID, idemKey, kind, hash)
 			if err == nil {
 				if prev.CaseID != c.ID {
-					return fmt.Errorf("%w: the idempotency key was used for a proposal in another case", ErrState)
+					return ErrIdempotencyReuse
 				}
 				id = prev.ID
 				return nil
@@ -273,16 +292,16 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 		if err != nil {
 			return err
 		}
-		var key *string
+		var key, kindArg, hashArg *string
 		if idemKey != "" {
-			key = &idemKey
+			key, kindArg, hashArg = &idemKey, &kind, &hash
 		}
 		err = tx.QueryRow(ctx,
-			`INSERT INTO proposals (tenant_id, case_id, revision, proposed_by, definition, agents, policy, scenarios, base_version, code_hash, status, idem_key)
-			 SELECT $1, $2, coalesce(max(revision), 0) + 1, $3, $4::json, $5::json, $6::json, $7::json, $8, $9, 'checking', $10
+			`INSERT INTO proposals (tenant_id, case_id, revision, proposed_by, definition, agents, policy, scenarios, base_version, code_hash, status, idem_key, idem_kind, idem_hash)
+			 SELECT $1, $2, coalesce(max(revision), 0) + 1, $3, $4::json, $5::json, $6::json, $7::json, $8, $9, 'checking', $10, $11, $12
 			 FROM proposals WHERE case_id = $2
 			 RETURNING id::text`,
-			tenantID, c.ID, actor.Name, string(snapshot), string(pinning), policy, string(scen), c.BaseVersion, def.CodeHash, key).Scan(&id)
+			tenantID, c.ID, actor.Name, string(snapshot), string(pinning), policy, string(scen), c.BaseVersion, def.CodeHash, key, kindArg, hashArg).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("workflow: store proposal: %w", err)
 		}
@@ -296,7 +315,10 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	if idemKey != "" && errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		// A concurrent propose with the same key committed first; the retry's
 		// answer is that proposal.
-		prev, rerr := proposalByKey(ctx, e.pool, tenantID, idemKey)
+		prev, rerr := proposalByKey(ctx, e.pool, tenantID, idemKey, kind, hash)
+		if errors.Is(rerr, ErrIdempotencyReuse) {
+			return Proposal{}, rerr
+		}
 		if rerr != nil || prev.CaseID != caseID {
 			return Proposal{}, err
 		}
@@ -598,6 +620,9 @@ func (e *Engine) PublishProposal(ctx context.Context, tenantID string, actor Act
 func (e *Engine) DeclineProposal(ctx context.Context, tenantID string, actor Actor, id, reason string) (Proposal, error) {
 	if err := requireRole(actor, "declining a proposal", PublisherRole); err != nil {
 		return Proposal{}, err
+	}
+	if hasRole(actor, AuthorRole) {
+		return Proposal{}, fmt.Errorf("%w: a principal that writes workflows does not decline them", ErrForbidden)
 	}
 	reason = strings.TrimSpace(reason)
 	switch {

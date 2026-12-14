@@ -310,6 +310,7 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 		return Case{}, err
 	}
 	var out Case
+	kind, hash := idemPrint("open", []any{spec.DefinitionID, strings.TrimSpace(spec.Intent), spec.Criteria, iface})
 	err = e.withTx(ctx, func(tx pgx.Tx) error {
 		var idem *string
 		if spec.IdempotencyKey != "" {
@@ -317,12 +318,8 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 			// A retry of an open that went through gets that case back. Only
 			// the same definition counts: a key reused for another case is a
 			// mistake the caller should hear about.
-			prev, err := scanCase(tx.QueryRow(ctx,
-				`SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND idem_key = $2`, tenantID, spec.IdempotencyKey))
+			prev, err := e.caseByKey(ctx, tx, tenantID, spec.IdempotencyKey, kind, hash)
 			if err == nil {
-				if prev.DefinitionID != spec.DefinitionID {
-					return fmt.Errorf("%w: the idempotency key was used for a case on %s", ErrState, prev.DefinitionID)
-				}
 				out = prev
 				return nil
 			}
@@ -346,12 +343,16 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 		if owner != "" {
 			ownerArg = &owner
 		}
+		var kindArg, hashArg *string
+		if idem != nil {
+			kindArg, hashArg = &kind, &hash
+		}
 		var id string
 		err = tx.QueryRow(ctx,
-			`INSERT INTO authoring_cases (tenant_id, definition_id, base_version, intent, criteria, interface, criteria_hash, opened_by, owner_instance, idem_key)
-			 VALUES ($1, $2, $3, $4, $5::json, $6::json, $7, $8, $9, $10) RETURNING id::text`,
+			`INSERT INTO authoring_cases (tenant_id, definition_id, base_version, intent, criteria, interface, criteria_hash, opened_by, owner_instance, idem_key, idem_kind, idem_hash)
+			 VALUES ($1, $2, $3, $4, $5::json, $6::json, $7, $8, $9, $10, $11, $12) RETURNING id::text`,
 			tenantID, spec.DefinitionID, base, strings.TrimSpace(spec.Intent), string(critJSON), string(ifaceJSON),
-			criteriaHash(crit, iface), actor.Name, ownerArg, idem).Scan(&id)
+			criteriaHash(crit, iface), actor.Name, ownerArg, idem, kindArg, hashArg).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("workflow: open case: %w", err)
 		}
@@ -362,17 +363,29 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 	if spec.IdempotencyKey != "" && errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		// A concurrent open with the same key committed between the look and
 		// the insert; the retry's answer is that case.
-		prev, rerr := scanCase(e.pool.QueryRow(ctx,
-			`SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND idem_key = $2`, tenantID, spec.IdempotencyKey))
+		prev, rerr := e.caseByKey(ctx, e.pool, tenantID, spec.IdempotencyKey, kind, hash)
+		if errors.Is(rerr, ErrIdempotencyReuse) {
+			return Case{}, rerr
+		}
 		if rerr != nil {
 			return Case{}, err
-		}
-		if prev.DefinitionID != spec.DefinitionID {
-			return Case{}, fmt.Errorf("%w: the idempotency key was used for a case on %s", ErrState, prev.DefinitionID)
 		}
 		return prev, nil
 	}
 	return out, err
+}
+
+// ErrIdempotencyReuse is a key that already names a different request: another
+// kind of write, another body, or another case. Answering it with the first
+// request's result would let a caller believe a write happened that did not.
+var ErrIdempotencyReuse = fmt.Errorf("%w: this Idempotency-Key was used for another request", ErrState)
+
+// idemPrint is what a key is bound to besides its case: the kind of write and
+// a hash of what it carried. A retry carries the same; a reuse does not.
+func idemPrint(kind string, v any) (k, h string) {
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	return kind, hex.EncodeToString(sum[:])
 }
 
 // claimWrite makes a retried write the same write. A call that ran before its
@@ -381,14 +394,14 @@ func (e *Engine) OpenCase(ctx context.Context, tenantID string, actor Actor, spe
 // The key is claimed in the write's own transaction, so it exists exactly when
 // the change does. A repeat answers with the case as it is now, even if a
 // confirmation came in between: the answer to "did it happen" is yes.
-func claimWrite(ctx context.Context, tx pgx.Tx, tenantID string, c Case, key string) (fresh bool, err error) {
+func claimWrite(ctx context.Context, tx pgx.Tx, tenantID string, c Case, key, kind, hash string) (fresh bool, err error) {
 	if key == "" {
 		return true, nil
 	}
 	if len(key) > maxIdempotencyKey {
 		return false, invalidf("the idempotency key is %d bytes, over the %d it may have", len(key), maxIdempotencyKey)
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO authoring_writes (tenant_id, idem_key, case_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, tenantID, key, c.ID)
+	tag, err := tx.Exec(ctx, `INSERT INTO authoring_writes (tenant_id, idem_key, case_id, kind, body_hash) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, tenantID, key, c.ID, kind, hash)
 	if err != nil {
 		return false, fmt.Errorf("workflow: claim write key: %w", err)
 	}
@@ -396,13 +409,39 @@ func claimWrite(ctx context.Context, tx pgx.Tx, tenantID string, c Case, key str
 		return true, nil
 	}
 	var other string
-	if err := tx.QueryRow(ctx, `SELECT case_id::text FROM authoring_writes WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key).Scan(&other); err != nil {
+	var oldKind, oldHash *string
+	if err := tx.QueryRow(ctx, `SELECT case_id::text, kind, body_hash FROM authoring_writes WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key).Scan(&other, &oldKind, &oldHash); err != nil {
 		return false, fmt.Errorf("workflow: read write key: %w", err)
 	}
-	if other != c.ID {
-		return false, fmt.Errorf("%w: the idempotency key was used for another case", ErrState)
+	if other != c.ID || !sameRequest(oldKind, oldHash, kind, hash) {
+		return false, ErrIdempotencyReuse
 	}
 	return false, nil
+}
+
+// caseByKey is the case a key opened, or ErrIdempotencyReuse when the key
+// named another open. ErrNotFound when no case holds the key.
+func (e *Engine) caseByKey(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, tenantID, key, kind, hash string) (Case, error) {
+	prev, err := scanCase(q.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE tenant_id = $1 AND idem_key = $2`, tenantID, key))
+	if err != nil {
+		return Case{}, err
+	}
+	var oldKind, oldHash *string
+	if err := q.QueryRow(ctx, `SELECT idem_kind, idem_hash FROM authoring_cases WHERE id = $1`, prev.ID).Scan(&oldKind, &oldHash); err != nil {
+		return Case{}, fmt.Errorf("workflow: read case key: %w", err)
+	}
+	if !sameRequest(oldKind, oldHash, kind, hash) {
+		return Case{}, ErrIdempotencyReuse
+	}
+	return prev, nil
+}
+
+// sameRequest compares a stored fingerprint with a retry's. A row from before
+// the fingerprints existed has none, and is matched by its case alone.
+func sameRequest(oldKind, oldHash *string, kind, hash string) bool {
+	return oldKind == nil || oldHash == nil || (*oldKind == kind && *oldHash == hash)
 }
 
 // ReviseCriteria replaces the criteria (and the interface) while no person
@@ -423,12 +462,13 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 		return Case{}, err
 	}
 	var out Case
+	kind, hash := idemPrint("revise", []any{criteria, ni})
 	err = e.withTx(ctx, func(tx pgx.Tx) error {
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
 		}
-		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey, kind, hash); err != nil || !fresh {
 			if err != nil {
 				return err
 			}
@@ -468,12 +508,13 @@ func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, 
 		return Case{}, err
 	}
 	var out Case
+	kind, hash := idemPrint("add", criteria)
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
 		}
-		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey, kind, hash); err != nil || !fresh {
 			if err != nil {
 				return err
 			}
@@ -617,6 +658,7 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 		return Case{}, invalidf("no scenarios to submit")
 	}
 	var out Case
+	kind, hash := idemPrint("scenarios", scenarios)
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		if err := refuseAuthoringAgent(ctx, tx, tenantID, actor); err != nil {
 			return err
@@ -625,7 +667,7 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 		if err != nil {
 			return err
 		}
-		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey); err != nil || !fresh {
+		if fresh, err := claimWrite(ctx, tx, tenantID, c, idemKey, kind, hash); err != nil || !fresh {
 			if err != nil {
 				return err
 			}
