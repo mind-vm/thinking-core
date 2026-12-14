@@ -549,11 +549,17 @@ func (e *Engine) ConfirmCriteria(ctx context.Context, tenantID string, actor Act
 	return out, err
 }
 
-// tellOwner sends authoring.criteria to the instance that opened the case, if
-// it is still live and waits for that name. An instance that ended, or never
-// declared the signal, is not an error: the confirmation is the fact, and the
-// signal is only the way a waiting workflow learns of it.
+// tellOwner sends authoring.criteria to the instance that opened the case.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Case, by Actor) error {
+	payload, _ := json.Marshal(map[string]string{"case": c.ID, "hash": c.CriteriaHash})
+	return e.signalOwner(ctx, tx, tenantID, c, SignalCriteria, payload, authoringKeyPrefix+c.ID+":criteria", by)
+}
+
+// signalOwner sends the engine's signal to the instance that opened the case,
+// if it is still live and waits for that name. An instance that ended, or
+// never declared the signal, is not an error: the state change is the fact,
+// and the signal is only the way a waiting workflow learns of it.
+func (e *Engine) signalOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Case, name string, payload json.RawMessage, key string, by Actor) error {
 	if c.OwnerInstance == "" {
 		return nil
 	}
@@ -571,11 +577,10 @@ func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Ca
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(def.Signals, SignalCriteria) {
+	if !slices.Contains(def.Signals, name) {
 		return nil
 	}
-	payload, _ := json.Marshal(map[string]string{"case": c.ID, "hash": c.CriteriaHash})
-	// The confirmation is the fact; the signal is only how a waiting workflow
+	// The state change is the fact; the signal is only how a waiting workflow
 	// hears of it. A refused delivery (a full buffer, a payload over the
 	// limit, a key someone else holds) must not undo what a person decided, so
 	// it runs in a savepoint and its failure is logged and left.
@@ -584,11 +589,10 @@ func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, tenantID string, c Ca
 		return err
 	}
 	if _, err := e.signalIn(ctx, sp, tenantID, SignalSpec{
-		InstanceID: ag.ID, Name: SignalCriteria, Payload: payload, Source: SourceEngine,
-		IdempotencyKey: authoringKeyPrefix + c.ID + ":criteria", By: by,
+		InstanceID: ag.ID, Name: name, Payload: payload, Source: SourceEngine, IdempotencyKey: key, By: by,
 	}); err != nil {
 		sp.Rollback(ctx) //nolint:errcheck // the delivery error is the one to report
-		e.log.Warn("authoring: the owner was not told the criteria are confirmed", "case", c.ID, "instance", ag.ID, "err", err)
+		e.log.Warn("authoring: the owner was not told", "signal", name, "case", c.ID, "instance", ag.ID, "err", err)
 		return nil
 	}
 	return sp.Commit(ctx)
