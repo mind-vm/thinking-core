@@ -304,3 +304,30 @@ func TestShadowFetchRedirectMustPassReachAgain(t *testing.T) {
 		t.Fatalf("logs %q, admin hit %d times", logs, hitsAdmin.Load())
 	}
 }
+
+// A method-override header would make a shadow run's real GET a write on a
+// server that honours it, so a simulation refuses it before anything is sent.
+func TestShadowFetchRefusesMethodOverride(t *testing.T) {
+	var hits atomic.Int32
+	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer a.Close()
+	s := New(FetchPack(t.Context()))
+	s.SetPolicy(AllowAll)
+	st, _ := NewSimState(nil)
+	s.SetGate(GateConfig{Simulation: &Simulation{State: st,
+		Shadow: &Shadow{Reach: func(string) bool { return true }}}})
+	logs, _, err := exec(s, `try { fetch("`+a.URL+`/r", {headers: {"X-HTTP-Method-Override": "DELETE"}}); log("sent") } catch (e) { log(e.message) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 0 || !strings.Contains(logs, "refused") {
+		t.Fatalf("logs %q, server hit %d times", logs, hits.Load())
+	}
+	logs, _, err = exec(s, `log(fetch("`+a.URL+`/r", {headers: {"Accept": "text/plain"}}).body)`)
+	if err != nil || logs != "ok" {
+		t.Fatalf("plain header: logs %q err %v", logs, err)
+	}
+}
