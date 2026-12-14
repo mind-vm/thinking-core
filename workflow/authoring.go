@@ -447,7 +447,7 @@ func sameRequest(oldKind, oldHash *string, kind, hash string) bool {
 // ReviseCriteria replaces the criteria (and the interface) while no person
 // has confirmed them. After that they only grow, through AddCriteria, so what
 // was confirmed stays what it was.
-func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface, idemKey string) (Case, error) {
+func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface *Interface, idemKey string) (Case, error) {
 	if err := authorOrAdmin(actor, "revising criteria"); err != nil {
 		return Case{}, err
 	}
@@ -457,13 +457,17 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 	if err := checkCriterionTexts(criteria); err != nil {
 		return Case{}, err
 	}
-	ni, err := normalizeInterface(iface)
-	if err != nil {
-		return Case{}, err
+	var ni *Interface
+	if iface != nil {
+		n, err := normalizeInterface(*iface)
+		if err != nil {
+			return Case{}, err
+		}
+		ni = &n
 	}
 	var out Case
 	kind, hash := idemPrint("revise", []any{criteria, ni})
-	err = e.withTx(ctx, func(tx pgx.Tx) error {
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
@@ -479,9 +483,14 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 			return fmt.Errorf("%w: case %s is %s; criteria a person confirmed are not rewritten, add to them instead", ErrState, c.ID, c.Status)
 		}
 		c.Criteria = numbered(criteria, 0, actor.Name, false)
-		c.Interface = ni
-		c.CriteriaHash = criteriaHash(c.Criteria, ni)
-		ifaceJSON, _ := json.Marshal(ni)
+		// Nil keeps the interface the case has: a script that revises only the
+		// wording must not erase the names the scenario writer relies on, and
+		// the current one is read here, under the lock.
+		if ni != nil {
+			c.Interface = *ni
+		}
+		c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+		ifaceJSON, _ := json.Marshal(c.Interface)
 		if err := storeCriteria(ctx, tx, c); err != nil {
 			return err
 		}

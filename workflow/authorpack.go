@@ -47,6 +47,12 @@ const (
 	maxInfoBlockers  = 10
 	maxInfoProposals = 3
 	maxBaseCodeBytes = 60 << 10
+
+	// What a view of a case may weigh. The engine lets a case grow past both
+	// (50 criteria of 500 bytes, 100 names in each of five lists, 100
+	// scenarios), so a view is fitted to its cap and says what it left out.
+	maxCaseInfoBytes  = 96 << 10
+	maxCaseBriefBytes = 32 << 10
 )
 
 // authorDeadline is how long simulate() and coverage() may take. A variable so
@@ -147,7 +153,7 @@ type authorFacade struct {
 // holds it to that: the assistant proposes, a person decides.
 type authoringAPI interface {
 	OpenCase(ctx context.Context, tenantID string, actor Actor, spec OpenCaseSpec) (Case, error)
-	ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface Interface, idemKey string) (Case, error)
+	ReviseCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, iface *Interface, idemKey string) (Case, error)
 	AddCriteria(ctx context.Context, tenantID string, actor Actor, caseID string, criteria []string, idemKey string) (Case, error)
 	SubmitScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, scenarios []*scenario.Scenario, idemKey string) (Case, error)
 	Propose(ctx context.Context, tenantID string, actor Actor, caseID string, draft json.RawMessage, idemKey string) (Proposal, error)
@@ -175,7 +181,11 @@ func (f *authorFacade) writeKey(c sandbox.Call) (string, error) {
 // someone else's case.
 func (f *authorFacade) caseOf(ctx context.Context, id string) (Case, error) {
 	if id != "" {
-		return f.api.Case(ctx, f.tenant, f.actor, id)
+		c, err := f.api.Case(ctx, f.tenant, f.actor, id)
+		if err != nil {
+			return Case{}, err
+		}
+		return c, f.ownsCase(ctx, c)
 	}
 	if err := notFoundIfNotUUID(f.session); err != nil {
 		return Case{}, invalidf("pass the case id: this agent has no workflow instance whose case could be meant")
@@ -200,6 +210,28 @@ func (f *authorFacade) caseOf(ctx context.Context, id string) (Case, error) {
 	default:
 		return Case{}, invalidf("pass the case id: %d open cases belong to the workflow that started you (%s)", len(ids), strings.Join(ids, ", "))
 	}
+}
+
+// ownsCase refuses a case that belongs to another workflow instance. The
+// engine's role check would let this agent write to any case of the tenant,
+// and an id is not a secret (a person reads it off the Vorlage); the agent's
+// reach is its own instance's case, or one it opened itself that no instance
+// owns.
+func (f *authorFacade) ownsCase(ctx context.Context, c Case) error {
+	var parent *string
+	if notFoundIfNotUUID(f.session) == nil {
+		err := f.e.pool.QueryRow(ctx, `SELECT parent_id::text FROM agents WHERE id = $1 AND tenant_id = $2`, f.session, f.tenant).Scan(&parent)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("workflow: read caller: %w", err)
+		}
+	}
+	switch {
+	case c.OwnerInstance != "" && parent != nil && c.OwnerInstance == *parent:
+		return nil
+	case c.OwnerInstance == "" && c.OpenedBy == f.actor.Name:
+		return nil
+	}
+	return invalidf("not your case; leave the case id out or open your own")
 }
 
 // confirmedCase is caseOf for what only a confirmed case allows: code and
@@ -273,22 +305,24 @@ func openSpec(c sandbox.Call) (OpenCaseSpec, error) {
 
 // criteriaArgs reads (caseId?, criteria: string[]) for addCriteria and
 // (caseId?, criteria, interface?) for reviseCriteria.
-func criteriaArgs(c sandbox.Call, withInterface bool) (caseID string, texts []string, iface Interface, err error) {
+func criteriaArgs(c sandbox.Call, withInterface bool) (caseID string, texts []string, iface *Interface, err error) {
 	caseID, rest := caseArg(c)
 	max := 1
 	if withInterface {
 		max = 2
 	}
 	if len(rest) < 1 || len(rest) > max {
-		return "", nil, Interface{}, fmt.Errorf("%s: pass (caseId?, criteria: string[]%s)", c.Name, map[bool]string{true: ", interface?", false: ""}[withInterface])
+		return "", nil, nil, fmt.Errorf("%s: pass (caseId?, criteria: string[]%s)", c.Name, map[bool]string{true: ", interface?", false: ""}[withInterface])
 	}
 	if err := strictJSON(rest[0], &texts); err != nil {
-		return "", nil, Interface{}, fmt.Errorf("%s: criteria must be an array of strings: %v", c.Name, err)
+		return "", nil, nil, fmt.Errorf("%s: criteria must be an array of strings: %v", c.Name, err)
 	}
 	if len(rest) == 2 && rest[1] != nil {
-		if err := strictJSON(rest[1], &iface); err != nil {
-			return "", nil, Interface{}, fmt.Errorf("%s: interface: %v", c.Name, err)
+		var in Interface
+		if err := strictJSON(rest[1], &in); err != nil {
+			return "", nil, nil, fmt.Errorf("%s: interface: %v", c.Name, err)
 		}
+		iface = &in
 	}
 	return caseID, texts, iface, nil
 }
@@ -406,7 +440,7 @@ func caseView(c Case) map[string]any {
 		if crit == nil {
 			crit = []string{}
 		}
-		scs = append(scs, map[string]any{"name": s.Scenario.Name, "criteria": crit})
+		scs = append(scs, map[string]any{"name": clipText(s.Scenario.Name, maxNameBytes), "criteria": crit})
 	}
 	return map[string]any{
 		"id": c.ID, "definition": c.DefinitionID, "status": c.Status, "intent": c.Intent,
@@ -414,10 +448,119 @@ func caseView(c Case) map[string]any {
 	}
 }
 
-// writeView is the short answer of a write: where the case stands, which is
-// what the next call needs.
+// writeView is the short answer of a write: where the case stands, by ids
+// only. A write that has happened must never fail on the size of its answer
+// (the gate would throw after the change was made, and the script would run
+// it again), so nothing a person or a model wrote comes back; caseInfo has it.
 func writeView(c Case) map[string]any {
-	return map[string]any{"id": c.ID, "status": c.Status, "hash": c.CriteriaHash, "criteria": criteriaView(c.Criteria)}
+	ids := make([]any, 0, len(c.Criteria))
+	for _, k := range c.Criteria {
+		ids = append(ids, map[string]any{"id": k.ID})
+	}
+	return map[string]any{"id": c.ID, "status": c.Status, "hash": c.CriteriaHash, "criteria": ids}
+}
+
+// fitView makes a view of a case fit its cap by leaving out the least useful
+// parts first, and says so: truncated is true and left_out names what went.
+// A case that can no longer be read is a case nobody can finish, which is
+// worse than one read in part.
+func fitView(out map[string]any, max int) map[string]any {
+	size := func() int { b, _ := json.Marshal(out); return len(b) }
+	// Room for the notes themselves.
+	budget := max - 1024
+	if size() <= budget {
+		return out
+	}
+	var left []any
+	note := func(what string) { left = append(left, what); out["truncated"] = true; out["left_out"] = left }
+	steps := []func() bool{
+		func() bool {
+			base, ok := out["base"].(map[string]any)
+			if _, has := base["code"]; !ok || !has {
+				return false
+			}
+			delete(base, "code")
+			base["code_note"] = "left out: the result was too large"
+			note("base code")
+			return true
+		},
+		func() bool {
+			ps, _ := out["proposals"].([]any)
+			for _, p := range ps {
+				if m, ok := p.(map[string]any); ok {
+					if bl, _ := m["blockers"].([]any); len(bl) > 3 {
+						m["blockers"] = bl[:3]
+					}
+				}
+			}
+			note("blockers beyond the first 3 of each proposal")
+			return len(ps) > 0
+		},
+		func() bool {
+			scs, _ := out["scenarios"].([]any)
+			for _, s := range scs {
+				if m, ok := s.(map[string]any); ok {
+					delete(m, "criteria")
+				}
+			}
+			note("the criteria of each scenario")
+			return len(scs) > 0
+		},
+		func() bool {
+			cs, _ := out["criteria"].([]any)
+			for _, c := range cs {
+				if m, ok := c.(map[string]any); ok {
+					if t, ok := m["text"].(string); ok {
+						m["text"] = clipText(t, 160)
+					}
+				}
+			}
+			note("criteria text beyond 160 bytes")
+			return len(cs) > 0
+		},
+		func() bool {
+			iface, _ := out["interface"].(map[string]any)
+			delete(iface, "input")
+			for k, v := range iface {
+				if l, ok := v.([]any); ok && len(l) > 20 {
+					iface[k] = l[:20]
+				}
+			}
+			note("the interface's input and names beyond 20 of each kind")
+			return iface != nil
+		},
+		func() bool {
+			scs, _ := out["scenarios"].([]any)
+			if len(scs) > 40 {
+				out["scenarios"] = scs[:40]
+				out["scenarios_total"] = len(scs)
+			}
+			note("scenarios beyond the first 40")
+			return len(scs) > 40
+		},
+		func() bool {
+			if t, ok := out["intent"].(string); ok {
+				out["intent"] = clipText(t, 1000)
+			}
+			note("intent beyond 1000 bytes")
+			return true
+		},
+		func() bool {
+			out["interface"] = map[string]any{}
+			if scs, _ := out["scenarios"].([]any); len(scs) > 10 {
+				out["scenarios_total"] = len(scs)
+				out["scenarios"] = scs[:10]
+			}
+			note("the interface, and scenarios beyond the first 10")
+			return true
+		},
+	}
+	for _, step := range steps {
+		if step() && size() <= budget {
+			return out
+		}
+	}
+	return out
 }
 
 func clipText(s string, n int) string {
@@ -518,7 +661,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				if err != nil {
 					return nil, err
 				}
-				return simWrite(st, "case", "", spec.Criteria), nil
+				return simWrite(st, true, "", spec.Criteria), nil
 			},
 		},
 		{
@@ -548,7 +691,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				if err != nil {
 					return nil, err
 				}
-				return simWrite(st, "case", id, texts), nil
+				return simWrite(st, false, id, texts), nil
 			},
 		},
 		{
@@ -578,13 +721,13 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				if err != nil {
 					return nil, err
 				}
-				return simWrite(st, "case", id, texts), nil
+				return simWrite(st, false, id, texts), nil
 			},
 		},
 		{
 			// Untrusted: the scenario names in it were written by the other
 			// agent, and the blockers quote labels the draft's author chose.
-			Name: "author.caseInfo", Global: "caseInfo", Class: sandbox.Read, Untrusted: true, MaxResultBytes: 96 << 10,
+			Name: "author.caseInfo", Global: "caseInfo", Class: sandbox.Read, Untrusted: true, MaxResultBytes: maxCaseInfoBytes,
 			Validate:     caseIDOnly("caseInfo"),
 			NoSimulation: whyTenantData,
 			Handler: func(c sandbox.Call) (any, error) {
@@ -602,7 +745,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 			}
 			return f.CheckWorkflow(c.Context(), id, draft)
 		}),
-		readSpec("author.simulate", "simulate", whyRunsEngine, func(c sandbox.Call) error {
+		untrusted(readSpec("author.simulate", "simulate", whyRunsEngine, func(c sandbox.Call) error {
 			_, _, _, _, err := simulateArgs(c)
 			return err
 		}, 16<<10, func(c sandbox.Call) (any, error) {
@@ -611,8 +754,8 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				return nil, err
 			}
 			return f.Simulate(c.Context(), id, draft, names, runs)
-		}),
-		readSpec("author.coverage", "coverage", whyRunsEngine, func(c sandbox.Call) error {
+		})),
+		untrusted(readSpec("author.coverage", "coverage", whyRunsEngine, func(c sandbox.Call) error {
 			_, _, _, err := draftArg(c, 0)
 			return err
 		}, 16<<10, func(c sandbox.Call) (any, error) {
@@ -621,7 +764,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				return nil, err
 			}
 			return f.Coverage(c.Context(), id, draft)
-		}),
+		})),
 		{
 			Name: "author.proposeWorkflow", Global: "proposeWorkflow", Class: sandbox.Write, MaxResultBytes: 4 << 10,
 			Validate: func(c sandbox.Call) error { _, _, _, err := draftArg(c, 0); return err },
@@ -655,7 +798,7 @@ func (f *authorFacade) scenarioFuncs() []sandbox.FuncSpec {
 		{
 			// Untrusted for the reason caseInfo is: the criteria and the
 			// scenario names are text another model wrote.
-			Name: "author.scenarios.caseBrief", Global: "caseBrief", Class: sandbox.Read, Untrusted: true, MaxResultBytes: 32 << 10,
+			Name: "author.scenarios.caseBrief", Global: "caseBrief", Class: sandbox.Read, Untrusted: true, MaxResultBytes: maxCaseBriefBytes,
 			Validate:     caseIDOnly("caseBrief"),
 			NoSimulation: whyTenantData,
 			Handler: func(c sandbox.Call) (any, error) {
@@ -713,6 +856,13 @@ func (f *authorFacade) scenarioFuncs() []sandbox.FuncSpec {
 	}
 }
 
+// untrusted marks a function whose result carries text another model wrote
+// (scenario names, expectation details, labels the draft's author chose).
+func untrusted(s sandbox.FuncSpec) sandbox.FuncSpec {
+	s.Untrusted = true
+	return s
+}
+
 func noArgs(name string) func(sandbox.Call) error {
 	return func(c sandbox.Call) error {
 		if len(c.Args) != 0 {
@@ -765,13 +915,27 @@ func simulateArgs(c sandbox.Call) (caseID string, draft json.RawMessage, names [
 
 // simWrite is a write's answer in a simulated run: a deterministic id from the
 // run's own world, shaped like the real one, and no engine row.
-func simWrite(st *sandbox.SimState, kind, id string, texts []string) map[string]any {
-	if id == "" {
-		id = fmt.Sprintf("sim-%s-%d", kind, st.Next("author."+kind))
+//
+// opens says whether the call makes a case. One that only changes a case and
+// names none changes the last one this run made, as the real call changes the
+// one case its instance has.
+func simWrite(st *sandbox.SimState, opens bool, id string, texts []string) map[string]any {
+	const last = "author.case.last"
+	switch {
+	case opens:
+		id = fmt.Sprintf("sim-case-%d", st.Next("author.case"))
+	case id == "":
+		if v, ok := st.Get(last); ok {
+			id, _ = v.(string)
+		}
+		if id == "" {
+			id = fmt.Sprintf("sim-case-%d", st.Next("author.case"))
+		}
 	}
+	_ = st.Put(last, id)
 	crit := make([]any, 0, len(texts))
-	for i, t := range texts {
-		crit = append(crit, map[string]any{"id": fmt.Sprintf("K%d", i+1), "text": strings.TrimSpace(t)})
+	for i := range texts {
+		crit = append(crit, map[string]any{"id": fmt.Sprintf("K%d", i+1)})
 	}
 	return map[string]any{"id": id, "status": CaseCriteria, "hash": "sim-" + id, "criteria": crit}
 }
@@ -826,7 +990,7 @@ func (f *authorFacade) CaseInfo(ctx context.Context, id string) (any, error) {
 		props = append(props, m)
 	}
 	out["proposals"] = props
-	return out, nil
+	return fitView(out, maxCaseInfoBytes), nil
 }
 
 // Brief is the scenario writer's view of a case. It is built from the case and
@@ -855,7 +1019,7 @@ func (f *authorFacade) Brief(ctx context.Context, id string) (any, error) {
 		}
 	}
 	out["gaps"] = gaps
-	return out, nil
+	return fitView(out, maxCaseBriefBytes), nil
 }
 
 // resolved is a draft read the way a proposal reads it: parsed, adopted by the

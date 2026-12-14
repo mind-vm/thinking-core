@@ -129,8 +129,10 @@ func (s *Server) reviseCriteria(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Criteria  []string           `json:"criteria"`
-		Interface workflow.Interface `json:"interface"`
+		Criteria []string `json:"criteria"`
+		// A pointer: a request that leaves the interface out keeps the one the
+		// case has.
+		Interface *workflow.Interface `json:"interface"`
 	}
 	if !decode(w, r, &req, false) {
 		return

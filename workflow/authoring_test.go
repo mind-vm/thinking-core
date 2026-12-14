@@ -97,10 +97,10 @@ func TestAuthoring_RoleMatrix(t *testing.T) {
 	if c.Status != CaseCriteria || c.BaseVersion != 0 || len(c.Criteria) != 2 || c.Criteria[0].ID != "K1" || c.Criteria[1].ID != "K2" {
 		t.Fatalf("opened case = %+v", c)
 	}
-	if _, err = r.eng.ReviseCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, Interface{}, ""); !errors.Is(err, ErrForbidden) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, nil, ""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("simulator revises: %v", err)
 	}
-	if _, err = r.eng.ReviseCriteria(ctx, tid, publisherActor, c.ID, []string{"x"}, Interface{}, ""); !errors.Is(err, ErrForbidden) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, publisherActor, c.ID, []string{"x"}, nil, ""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("publisher revises: %v", err)
 	}
 	_, err = r.eng.AddCriteria(ctx, tid, simulatorActor, c.ID, []string{"x"}, "")
@@ -210,7 +210,7 @@ func TestAuthoring_ConfirmIsBoundToTheHashAndAnotherPerson(t *testing.T) {
 	}
 
 	// Revising after the freeze is refused; adding is allowed and flagged.
-	if _, err = r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"softer"}, Interface{}, ""); !errors.Is(err, ErrState) {
+	if _, err = r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"softer"}, nil, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("revise after confirm: %v", err)
 	}
 	added, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"late one"}, "")
@@ -235,11 +235,11 @@ func TestAuthoring_ReviseBeforeConfirmReplaces(t *testing.T) {
 	r := newRig(t, nil)
 	ctx, tid := context.Background(), r.tenant.ID
 	c := r.openCase(authorActor)
-	got, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"only one"}, Interface{Stages: []string{"s", "s"}}, "")
+	got, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"only one"}, &Interface{Stages: []string{"s", "s"}}, "")
 	if err != nil || len(got.Criteria) != 1 || got.CriteriaHash == c.CriteriaHash || len(got.Interface.Stages) != 1 {
 		t.Fatalf("revise: %+v, %v", got, err)
 	}
-	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{" "}, Interface{}, ""); !errors.Is(err, ErrInvalid) {
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{" "}, nil, ""); !errors.Is(err, ErrInvalid) {
 		t.Errorf("empty criterion: %v", err)
 	}
 }
@@ -414,7 +414,7 @@ func TestAuthoring_CrossTenantIs404(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"case":    second(r.eng.Case(ctx, other.ID, rootActor, c.ID)),
-		"revise":  second(r.eng.ReviseCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, Interface{}, "")),
+		"revise":  second(r.eng.ReviseCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, nil, "")),
 		"add":     second(r.eng.AddCriteria(ctx, other.ID, rootActor, c.ID, []string{"x"}, "")),
 		"confirm": second(r.eng.ConfirmCriteria(ctx, other.ID, Actor{Name: "p", Roles: []string{PublisherRole}}, c.ID, c.CriteriaHash)),
 		"submit":  second(r.eng.SubmitScenarios(ctx, other.ID, rootActor, c.ID, []*scenario.Scenario{okScenario("a")}, "")),
@@ -556,11 +556,11 @@ func TestAuthoring_RetriedWritesAreTheSameWrite(t *testing.T) {
 	ctx, tid := context.Background(), r.tenant.ID
 	c := r.openCase(authorActor)
 
-	rev1, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1")
+	rev1, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, nil, "rev-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev2, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1")
+	rev2, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, nil, "rev-1")
 	if err != nil || rev2.CriteriaHash != rev1.CriteriaHash || len(rev2.Criteria) != 2 {
 		t.Fatalf("a retried revise: %+v, %v", rev2, err)
 	}
@@ -581,7 +581,7 @@ func TestAuthoring_RetriedWritesAreTheSameWrite(t *testing.T) {
 	if err != nil || len(a3.Criteria) != 3 {
 		t.Fatalf("a retried add after the confirmation: %d criteria, %v", len(a3.Criteria), err)
 	}
-	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1"); err != nil {
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, nil, "rev-1"); err != nil {
 		t.Errorf("a retried revise after the confirmation: %v", err)
 	}
 	s1, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "sub-1")
@@ -720,7 +720,7 @@ func TestAuthoring_KeyBoundToKindAndBody(t *testing.T) {
 	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"y"}, "k"); !errors.Is(err, ErrIdempotencyReuse) || !errors.Is(err, ErrState) {
 		t.Errorf("other body: %v", err)
 	}
-	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, Interface{}, "k"); !errors.Is(err, ErrIdempotencyReuse) {
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, nil, "k"); !errors.Is(err, ErrIdempotencyReuse) {
 		t.Errorf("other kind: %v", err)
 	}
 	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "k"); !errors.Is(err, ErrIdempotencyReuse) {

@@ -49,8 +49,8 @@ author.reviseCriteria (write, max 8192 bytes): simulated
 author.addCriteria (write, max 8192 bytes): simulated
 author.caseInfo (read, untrusted, max 98304 bytes): no simulation
 author.checkWorkflow (read, max 16384 bytes): no simulation
-author.simulate (read, max 16384 bytes): no simulation
-author.coverage (read, max 16384 bytes): no simulation
+author.simulate (read, untrusted, max 16384 bytes): no simulation
+author.coverage (read, untrusted, max 16384 bytes): no simulation
 author.proposeWorkflow (write, max 4096 bytes): simulated
 
 === pack author.scenarios ===
@@ -71,7 +71,7 @@ type Criterion = { id: string; text: string; added_after_freeze?: boolean };
 declare function catalog(): string;
 // The case: intent, criteria, the names the workflow uses (interface), the scenarios already there (names and criteria) and gaps, the labels of what the engine's latest check found no scenario for.
 declare function caseBrief(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: { input?: any; agents: string[]; signals: string[]; stages: string[]; roles: string[]; effects: string[] }; scenarios: { name: string; criteria: string[] }[]; proposal?: { revision: number; status: string }; gaps: string[] };
-// Checks one scenario (an object, or its YAML text) the way submitting does, without storing it. ok is false with the problem to fix.
+// Checks one scenario's shape (an object, or its YAML text) without storing it; submitting also checks the workflow name, the criteria ids and that the name is new. ok is false with the problem to fix.
 declare function checkScenario(s: Scenario | string): { ok: boolean; problem?: string; name?: string; criteria?: string[] };
 // Appends scenarios, all or none. Each needs an expect that checks something, scripted models only, no shadow or replay.
 declare function submitScenarios(scenarios: (Scenario | string)[]): { accepted: number; total: number };

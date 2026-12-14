@@ -199,7 +199,7 @@ func TestAuthorPacks_ClassesAndStances(t *testing.T) {
 			if s.Class == sandbox.Read && s.NoSimulation == "" {
 				t.Errorf("%s: a read with no NoSimulation reason", s.Name)
 			}
-			if (s.Name == "author.caseInfo" || s.Name == "author.scenarios.caseBrief") != s.Untrusted {
+			if (s.Name == "author.caseInfo" || s.Name == "author.scenarios.caseBrief" || s.Name == "author.simulate" || s.Name == "author.coverage") != s.Untrusted {
 				t.Errorf("%s: Untrusted = %v", s.Name, s.Untrusted)
 			}
 		}
@@ -592,6 +592,9 @@ func TestAuthorPack_WritesAreIdempotentOnTheCall(t *testing.T) {
 func TestAuthorPack_CodeComesAfterTheCriteriaAreConfirmed(t *testing.T) {
 	pr := newPackRig(t, fullSet(t))
 	open := pr.openCase(authorActor)
+	if _, err := pr.pool.Exec(context.Background(), `UPDATE authoring_cases SET owner_instance = $2 WHERE id = $1`, open.ID, pr.inst.ID); err != nil {
+		t.Fatal(err)
+	}
 	sb := pr.sandboxOf(PackAuthor, pr.author)
 	for i, call := range []string{
 		`checkWorkflow("` + open.ID + `", ` + draftJS(checkCode) + `)`,
@@ -973,5 +976,189 @@ log(c.status);`),
 	}
 	if !read {
 		t.Errorf("no step shows the case read back: %+v", r.steps(ag.ID))
+	}
+}
+
+func TestAuthoring_ReviseWithoutAnInterfaceKeepsIt(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	c := r.openCase(authorActor)
+	if len(c.Interface.Agents) == 0 {
+		t.Fatal("the fixture case has no interface")
+	}
+	got, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"reworded"}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Interface, c.Interface) || got.CriteriaHash == c.CriteriaHash {
+		t.Errorf("interface %+v, want %+v kept; hash changed with the criteria: %v", got.Interface, c.Interface, got.CriteriaHash != c.CriteriaHash)
+	}
+	// An interface that is given replaces it, an empty one included.
+	got, err = r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"again"}, &Interface{}, "")
+	if err != nil || len(got.Interface.Agents) != 0 {
+		t.Errorf("an explicit empty interface: %+v %v", got.Interface, err)
+	}
+}
+
+func TestAuthorPack_ReviseThroughThePackKeepsTheInterface(t *testing.T) {
+	pr := newPackRig(t, nil)
+	ctx := context.Background()
+	if _, err := pr.eng.CloseCase(ctx, pr.tenant.ID, rootActor, pr.kase.ID); err != nil {
+		t.Fatal(err)
+	}
+	sb := pr.sandboxOf(PackAuthor, pr.author)
+	pr.mustRun(sb, pr.author, 1, `state.out = openCase({definition: "wf", intent: "i", criteria: ["a"], interface: {agents: ["klassifizieren"], stages: ["s1"]}})`)
+	pr.mustRun(sb, pr.author, 2, `state.out = reviseCriteria(["b", "c"])`)
+	info := pr.mustRun(sb, pr.author, 3, `state.out = caseInfo()`)["out"].(map[string]any)
+	if got, _ := json.Marshal(info["interface"]); !strings.Contains(string(got), `"klassifizieren"`) || !strings.Contains(string(got), `"s1"`) {
+		t.Errorf("interface after a revise without one: %s", got)
+	}
+}
+
+// The engine lets a case grow far past what a result may carry. A write that
+// succeeded must still answer, and a case must stay readable.
+func TestAuthorPack_AMaximumCaseStaysWritableAndReadable(t *testing.T) {
+	pr := newPackRig(t, nil)
+	ctx, tid := context.Background(), pr.tenant.ID
+	if _, err := pr.eng.CloseCase(ctx, tid, rootActor, pr.kase.ID); err != nil {
+		t.Fatal(err)
+	}
+	long := func(n int, ch string) string { return strings.Repeat(ch, n) }
+	var crit []string
+	for i := 0; i < 49; i++ {
+		crit = append(crit, long(500, "c"))
+	}
+	names := func(tag string) []string {
+		var out []string
+		for i := 0; i < 100; i++ {
+			out = append(out, tag+itoa(i)+long(90, "n"))
+		}
+		return out
+	}
+	iface := Interface{Input: json.RawMessage(`{"x":"` + long(15000, "i") + `"}`), Agents: names("a"), Signals: names("s"), Stages: names("t"), Roles: names("r"), Effects: names("e")}
+	c, err := pr.eng.OpenCase(ctx, tid, Actor{Name: agentActorPrefix + pr.author, Roles: []string{AuthorRole}}, OpenCaseSpec{
+		DefinitionID: "wf", Intent: long(4000, "w"), Criteria: crit, Interface: iface})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pr.pool.Exec(ctx, `UPDATE authoring_cases SET owner_instance = $2 WHERE id = $1`, c.ID, pr.inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, err = pr.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, c.CriteriaHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scs []*scenario.Scenario
+	for i := 0; i < 100; i++ {
+		sc := checkScenario(t, "s"+itoa(i)+long(90, "z"), 11, "gross")
+		sc.Criteria = []string{"K1", "K2", "K3", "K4", "K5"}
+		scs = append(scs, sc)
+	}
+	if _, err := pr.eng.SubmitScenarios(ctx, tid, bobActor, c.ID, scs, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	sb := pr.sandboxOf(PackAuthor, pr.author)
+	caps := map[string]int{}
+	for _, sp := range sb.Specs() {
+		caps[sp.Name] = sp.MaxResultBytes
+	}
+	// The last criterion fills the case to 50; a write on a full case answers
+	// within its cap, and so would a revise or an open of the largest one.
+	res := pr.mustRun(sb, pr.author, 1, `state.out = addCriteria(["one more"])`)
+	if b, _ := json.Marshal(res["out"]); len(b) > caps["author.addCriteria"] {
+		t.Errorf("a write answered with %d bytes, over %d", len(b), caps["author.addCriteria"])
+	}
+	full, err := pr.eng.Case(ctx, tid, rootActor, c.ID)
+	if err != nil || len(full.Criteria) != 50 {
+		t.Fatalf("case has %d criteria (%v)", len(full.Criteria), err)
+	}
+	if b, _ := json.Marshal(writeView(full)); len(b) > caps["author.reviseCriteria"] || len(b) > caps["author.openCase"] || len(b) > caps["author.addCriteria"] {
+		t.Errorf("writeView of a full case is %d bytes", len(b))
+	}
+	info := pr.mustRun(sb, pr.author, 2, `state.out = caseInfo()`)["out"].(map[string]any)
+	if b, _ := json.Marshal(info); len(b) > caps["author.caseInfo"] || info["truncated"] != true || info["left_out"] == nil {
+		t.Errorf("caseInfo of a full case: %d bytes (cap %d), truncated %v", len(b), caps["author.caseInfo"], info["truncated"])
+	}
+	wsb := pr.sandboxOf(PackAuthorScenarios, pr.writer)
+	wcaps := map[string]int{}
+	for _, sp := range wsb.Specs() {
+		wcaps[sp.Name] = sp.MaxResultBytes
+	}
+	brief := pr.mustRun(wsb, pr.writer, 3, `state.out = caseBrief()`)["out"].(map[string]any)
+	if b, _ := json.Marshal(brief); len(b) > wcaps["author.scenarios.caseBrief"] || brief["truncated"] != true {
+		t.Errorf("caseBrief of a full case: %d bytes (cap %d), truncated %v", len(b), wcaps["author.scenarios.caseBrief"], brief["truncated"])
+	}
+	if brief["hash"] == "" || brief["status"] != CaseConfirmed {
+		t.Errorf("brief lost its core: %v", brief["status"])
+	}
+}
+
+func TestAuthorPack_AnAgentReachesOnlyItsOwnCase(t *testing.T) {
+	pr := newPackRig(t, fullSet(t))
+	ctx := context.Background()
+	// Another workflow instance's case, and a person's.
+	other := pr.defineWF("other", `return 1;`)
+	otherInst := pr.startInstance(other.ID, `null`)
+	theirs := pr.openCase(authorActor)
+	if _, err := pr.pool.Exec(ctx, `UPDATE authoring_cases SET owner_instance = $2 WHERE id = $1`, theirs.ID, otherInst.ID); err != nil {
+		t.Fatal(err)
+	}
+	persons := pr.openCase(authorActor)
+
+	asb, wsb := pr.sandboxOf(PackAuthor, pr.author), pr.sandboxOf(PackAuthorScenarios, pr.writer)
+	for _, id := range []string{theirs.ID, persons.ID} {
+		for _, call := range []string{`caseInfo("` + id + `")`, `addCriteria("` + id + `", ["x"])`, `reviseCriteria("` + id + `", ["x"])`} {
+			if _, err := pr.run(asb, pr.author, 1, call); err == nil || !strings.Contains(err.Error(), "not your case") {
+				t.Errorf("author %s: %v", call, err)
+			}
+		}
+		for _, call := range []string{`caseBrief("` + id + `")`, `submitScenarios("` + id + `", [{name: "q", workflow: "wf", input: 1, expect: {status: "completed"}}])`} {
+			if _, err := pr.run(wsb, pr.writer, 1, call); err == nil || !strings.Contains(err.Error(), "not your case") {
+				t.Errorf("writer %s: %v", call, err)
+			}
+		}
+	}
+	// Its own instance's case by id is fine for both.
+	pr.mustRun(asb, pr.author, 2, `state.out = caseInfo("`+pr.kase.ID+`")`)
+	pr.mustRun(wsb, pr.writer, 2, `state.out = caseBrief("`+pr.kase.ID+`")`)
+	// An ownerless case the same actor opened is its own.
+	mine := pr.mustRun(asb, pr.author, 3, `state.out = openCase({definition: "wf", intent: "i", criteria: ["a"]})`)["out"].(map[string]any)["id"].(string)
+	if _, err := pr.pool.Exec(ctx, `UPDATE authoring_cases SET owner_instance = NULL WHERE id = $1`, mine); err != nil {
+		t.Fatal(err)
+	}
+	pr.mustRun(asb, pr.author, 4, `state.out = addCriteria("`+mine+`", ["b"])`)
+	// Not the writer's: someone else opened it.
+	if _, err := pr.run(wsb, pr.writer, 5, `caseBrief("`+mine+`")`); err == nil || !strings.Contains(err.Error(), "not your case") {
+		t.Errorf("writer reads an ownerless case another agent opened: %v", err)
+	}
+}
+
+func TestAuthorPack_SimulatedReviseAndAddReuseTheLastCase(t *testing.T) {
+	r := newRig(t, func(o *Options) { o.Authoring = &Authoring{} })
+	sc, err := scenario.Parse([]byte(`name: reuse
+agent: autor
+input: go
+llm:
+  - script: |
+      const a = openCase({definition: "wf", intent: "i", criteria: ["a"]});
+      const b = addCriteria(["b"]);
+      const c = reviseCriteria(["x", "y"]);
+      const d = openCase({definition: "wf", intent: "j", criteria: ["a"]});
+      const e = addCriteria(["z"]);
+      answer([a.id, b.id, c.id, d.id, e.id].join(","));
+expect:
+  status: completed
+  answer: { contains: "sim-case-1,sim-case-1,sim-case-1,sim-case-2,sim-case-2" }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Simulate(context.Background(), r.eng.opts, SimulationInput{Scenario: sc, Definition: Definition{ID: "autor", Kind: KindAgent, Version: 1, Model: "m", Packs: []string{PackAuthor}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := rep.Runs[0]; res.Status != scenario.StatusCompleted || res.Expect == nil || !res.Expect.Passed {
+		t.Fatalf("status %s failure %q checks %+v", res.Status, res.Failure, res.Expect)
 	}
 }
