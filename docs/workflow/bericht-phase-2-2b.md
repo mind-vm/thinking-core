@@ -165,6 +165,15 @@ getrennten Dateien; die Migrationsnummern 0025 und 0026 waren vorab verteilt.
   Gegenprobe hätte er grün und leer bestanden.
 - **Umgebung:** Ohne `WORKFLOW_TEST_DATABASE_URL` im selben Aufruf überspringen
   die Tests still; ein grüner Lauf nach 0,4 Sekunden war ein Warnzeichen.
+- **Ein `git stash` ohne Kennung:** Ein Agent rief einmal den gemeinsamen
+  Stash-Stapel ohne Kennung auf. Er stellte seinen Stand sofort per SHA wieder
+  her; verloren ging nichts. Seitdem steht das Verbot in jedem Auftrag.
+- **Kleine Korrekturen selbst:** Den Befund aus dem Review von #136 (Startwert
+  aus der Schreibweise der ID) hat der Teamlead selbst behoben, mit Test und
+  Gegenprobe, statt einen weiteren Agent zu starten.
+- **Agents, die weiterliefen:** Zwei Bau-Agents meldeten sich nach getaner
+  Arbeit erneut oder hielten Hintergrundprozesse offen. Sie wurden gestoppt,
+  nachdem ihre Arbeit gepusht war.
 
 ## Zahlen
 
