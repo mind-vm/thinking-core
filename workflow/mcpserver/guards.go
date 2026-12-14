@@ -53,9 +53,10 @@ var (
 	// the tiers differ in what they show, not in who may be served them, and
 	// the engine's proposer rule keeps the two jobs with two people.
 	authorGuard = guard{Any: []string{workflow.AuthorRole}}
-	// authorSimGuard is for what runs a draft's code: the engine's authoring
-	// methods or the simulation queue check the simulator role only on some
-	// routes, so it is required here for all of them.
+	// authorSimGuard is for what runs a draft's code. AuthorTools checks the
+	// simulator role itself for simulate and coverage, but StartSimulation
+	// takes an actor and checks no role at all, so this guard is the only
+	// check there; it is required here for all three.
 	authorSimGuard = guard{Any: []string{workflow.AuthorRole}, All: []string{simulatorRole}}
 )
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/workflow"
@@ -238,11 +241,11 @@ func TestStartSimulationThroughMCP(t *testing.T) {
 		t.Errorf("an exported case was queued: %q error=%v", text, isErr)
 	}
 	// Replay and shadow have their own doors.
-	for _, key := range []string{"replay", "shadow"} {
+	for key, want := range map[string]string{"replay": "POST /v1/replays", "shadow": "POST /v1/shadow-runs"} {
 		sc := scn(key, 11, "gross")
 		sc[key] = map[string]any{}
-		if text, isErr = call(t, a, "start_simulation", map[string]any{"scenario": sc}); !isErr {
-			t.Errorf("%s scenario queued: %s", key, text)
+		if text, isErr = call(t, a, "start_simulation", map[string]any{"scenario": sc}); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%s scenario: %q error=%v, want a refusal naming %s", key, text, isErr, want)
 		}
 	}
 	var n int
@@ -290,5 +293,97 @@ func TestAuthorToolsNeedAuthoringPacks(t *testing.T) {
 	text, isErr := call(t, cs, "catalog", map[string]any{})
 	if !isErr || !strings.Contains(text, "--authoring-packs") {
 		t.Errorf("catalog without authoring: %q error=%v", text, isErr)
+	}
+}
+
+// The scenarios tier is the one that must not see code. This test pins that
+// by behaviour, with no golden to regenerate: the exact tool set, the absence
+// of every code-showing tool, and no trace of the base code or of a stored
+// draft in anything a scenarios session can read.
+func TestScenariosTierNeverShowsCode(t *testing.T) {
+	r := newAuthorRig(t)
+	ctx := context.Background()
+	const baseMark, draftMark = "BASE-CODE-MARK-8841", "DRAFT-CODE-MARK-8842"
+	if _, err := r.eng.PutDefinition(ctx, r.tenant.ID, workflow.Definition{ID: "wf", Kind: workflow.KindWorkflow,
+		Code: "// " + baseMark + "\n" + baseCode, Agents: map[string]int{"klassifizieren": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	a := r.connect(r.principal("alice", workflow.AuthorRole, simulatorRole), TierRead, TierAuthor)
+	bobToken := r.principal("bob", workflow.AuthorRole)
+	b := r.connect(bobToken, TierScenarios)
+
+	text, isErr := call(t, a, "open_case", map[string]any{"definition": "wf", "intent": "i", "criteria": []string{"above 10 is large", "10 is small"}})
+	c := ok(t, text, isErr)
+	id := c["id"].(string)
+	if _, err := r.eng.ConfirmCriteria(ctx, r.tenant.ID, workflow.Actor{Name: "pat", Roles: []string{workflow.PublisherRole}}, id, c["hash"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	// One scenario that kills nothing, so the check has gaps to report.
+	var seen []string
+	record := func(tool string, args any) {
+		text, _ := call(t, b, tool, args)
+		seen = append(seen, text)
+	}
+	record("submit_scenarios", map[string]any{"case_id": id, "scenarios": []any{scn("klein", 5, "klein")}})
+	draft := map[string]any{"description": "d", "agents": []string{"klassifizieren"}, "packs": []string{},
+		"code": "// " + draftMark + "\n" + draftCode}
+	text, isErr = call(t, a, "propose_workflow", map[string]any{"case_id": id, "draft": draft})
+	pid := ok(t, text, isErr)["id"].(string)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		text, isErr = call(t, a, "proposal_get", map[string]any{"id": pid})
+		if s := status(ok(t, text, isErr)); s != workflow.ProposalChecking || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// (1) exactly these tools.
+	var names []string
+	for _, tl := range listTools(t, b) {
+		names = append(names, tl.Name)
+	}
+	slices.Sort(names)
+	if want := []string{"case_brief", "catalog", "check_scenario", "submit_scenarios"}; !slices.Equal(names, want) {
+		t.Errorf("scenarios tier tools = %v, want exactly %v", names, want)
+	}
+
+	// (2) the author tier's tools do not exist here, which is not the same as
+	// being refused by a guard.
+	for _, tool := range []string{"case_info", "proposal_get", "check_workflow", "simulate", "coverage", "cases_list", "propose_workflow", "start_simulation"} {
+		cres, err := b.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: sampleArgs(fixture{})[tool]})
+		var msg string
+		if err != nil {
+			msg = err.Error()
+		} else if cres.IsError {
+			msg = cres.Content[0].(*sdk.TextContent).Text
+		} else {
+			t.Errorf("%s answered in a scenarios session", tool)
+			continue
+		}
+		if !strings.Contains(msg, "unknown tool") {
+			t.Errorf("%s in a scenarios session: %q, want unknown tool", tool, msg)
+		}
+	}
+
+	// (3) everything it can read, with a stored proposal whose check has gaps.
+	record("catalog", map[string]any{})
+	record("case_brief", map[string]any{"case_id": id})
+	record("check_scenario", map[string]any{"scenario": scn("x", 1, "klein")})
+	record("check_scenario", map[string]any{"scenario": map[string]any{"name": baseMark}})
+	record("submit_scenarios", map[string]any{"case_id": id, "scenarios": []any{scn("klein2", 4, "klein")}})
+	record("case_brief", map[string]any{"case_id": noCase})
+	text = seen[len(seen)-5]
+	var brief map[string]any
+	mustUnmarshal(t, text, &brief)
+	if g, _ := brief["gaps"].([]any); len(g) == 0 || brief["proposal"] == nil {
+		t.Errorf("the brief did not exercise the gaps path: %s", text)
+	}
+	for _, s := range seen {
+		for _, mark := range []string{baseMark, draftMark, "code_hash", `"code"`} {
+			if strings.Contains(s, mark) {
+				t.Errorf("a scenarios-tier result contains %q: %s", mark, s)
+			}
+		}
 	}
 }
