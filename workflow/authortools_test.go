@@ -117,6 +117,8 @@ func TestAuthorTools_Refusals(t *testing.T) {
 		"agent":     {Name: "agent:" + pr.author, Roles: []string{AuthorRole}},
 		"no name":   {Roles: []string{AuthorRole}},
 		"admin too": {Admin: true, Name: "tenant"},
+		"approver":  {Name: "pat", Roles: []string{"approver"}},
+		"contents":  {Name: "carl", Roles: []string{MCPContentsRole, "simulator"}},
 	} {
 		if _, err := e.AuthorTools(tid, actor); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)

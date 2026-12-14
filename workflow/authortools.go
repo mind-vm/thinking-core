@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/mind-vm/thinking-core/workflow/scenario"
@@ -34,6 +35,8 @@ func (e *Engine) AuthorTools(tenantID string, actor Actor) (*AuthorTools, error)
 	switch {
 	case actor.Admin:
 		return nil, invalidf("the authoring tools act as a principal: create one with `workflow principal create` and give it the author role")
+	case !slices.Contains(actor.Roles, AuthorRole):
+		return nil, invalidf("the authoring tools need the %s role", AuthorRole)
 	case actor.Name == "" || strings.HasPrefix(actor.Name, agentActorPrefix):
 		return nil, invalidf("the authoring tools act as a named principal, not as an agent")
 	case e.opts.Authoring == nil:

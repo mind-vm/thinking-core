@@ -152,7 +152,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "proposal":
 		err = runProposal(ctx, args[1:], stdout, stderr, opts)
 	case "signal":
-		err = runSignal(ctx, args[1:], stdout, stderr)
+		err = runSignal(ctx, args[1:], opts.Stdin, stdout, stderr)
 	case "migrate-instances":
 		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
 	case "shadow":

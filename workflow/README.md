@@ -430,10 +430,10 @@ together with `publisher`, `shadow`, `replay`, `mcp.contents` or `mcp.ops`: the
 one who writes code stays away from the decision and from production data. The
 two `mcp.` roles are reserved names for the MCP server's tiers (the HTTP API
 does not honour them). A scenario file exported from a replay carries a `case:`
-block (instance, replay, exported_at); `StartSimulation` refuses it unless the
-caller may replay, since the answers in it are recorded production data. That
-is an accident guard, not a boundary: `workflow simulate` on the file stays
-open to whoever holds it. The in-process assistant acts as `agent:<id>` with `simulator`
+block (instance, replay, exported_at); `StartSimulation` refuses it for every caller,
+admin and replay included, since the stored report is readable by the simulator
+role and the answers in it are recorded production data. That
+is an accident guard, not a boundary: `workflow simulate` on the file (or replaying the instance) is the way to run it. The in-process assistant acts as `agent:<id>` with `simulator`
 and `author`, never as an administrator. Names starting `authoring.` are
 reserved for the engine. The worked example is
 `examples/rechnungsfreigabe/autor`.

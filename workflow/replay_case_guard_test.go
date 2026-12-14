@@ -14,7 +14,7 @@ import (
 // from, and the engine's queued simulation refuses it for a caller who may not
 // read production. It is an accident guard: the person who holds the file can
 // delete the block, and `workflow simulate` on it stays theirs.
-func TestReplayCase_ExportedCaseIsRefusedForASimulatorAndNotForAReplayer(t *testing.T) {
+func TestReplayCase_ExportedCaseIsRefusedForEveryone(t *testing.T) {
 	a := newReplayAPI(t, fullReplies, nil)
 	ag := a.finishedFull()
 	file := a.exportCase(ag.ID)
@@ -36,22 +36,15 @@ func TestReplayCase_ExportedCaseIsRefusedForASimulatorAndNotForAReplayer(t *test
 		"no roles":   {Name: "nobody"},
 		"publisher":  {Name: "pat", Roles: []string{PublisherRole, "simulator"}},
 		"ops reader": {Name: "ops", Roles: []string{MCPContentsRole, "simulator"}},
+		"replay":     {Name: "ci", Roles: []string{ReplayRole}},
+		"shadow":     {Name: "sh", Roles: []string{ShadowRole}},
+		"admin":      {Admin: true},
 	} {
 		_, err := a.eng.StartSimulation(ctx, tid, actor, SimulationRequest{Scenario: sc})
 		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "exported from production") || !strings.Contains(err.Error(), "workflow simulate") {
 			t.Errorf("%s: err = %v, want the refusal naming production and `workflow simulate`", name, err)
 		}
 	}
-	for name, actor := range map[string]Actor{
-		"replay": {Name: "ci", Roles: []string{ReplayRole}},
-		"shadow": {Name: "sh", Roles: []string{ShadowRole}},
-		"admin":  {Admin: true},
-	} {
-		if _, err := a.eng.StartSimulation(ctx, tid, actor, SimulationRequest{Scenario: sc}); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-
 	// In process, as `workflow simulate` does: the file is already the
 	// operator's own, so nothing here asks who they are.
 	def, err := a.eng.GetDefinition(ctx, tid, "wf", 0)

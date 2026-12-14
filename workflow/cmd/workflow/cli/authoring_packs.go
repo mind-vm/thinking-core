@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"github.com/mind-vm/thinking-core/agentloop"
 	"os"
 	"strings"
 
@@ -31,11 +32,21 @@ func authoringFor(flagValue string, flagSet bool, opts Options) (*workflow.Autho
 	default:
 		return opts.Authoring, nil
 	}
+	// What a workflow can be built with: the default capabilities (never ai,
+	// which a workflow does not get; see loopfor.go) and the build's own.
+	known := map[string]bool{}
+	for _, c := range agentloop.DefaultCapabilities(nil, "") {
+		known[c.Name] = c.Name != "ai"
+	}
+	for n := range opts.Capabilities {
+		known[n] = true
+	}
+	for n := range opts.Effects {
+		known[n] = true
+	}
 	for _, n := range names {
-		_, isCap := opts.Capabilities[n]
-		_, isEffect := opts.Effects[n]
-		if !isCap && !isEffect {
-			return nil, fmt.Errorf("--authoring-packs: %q is not a capability or effect of this binary", n)
+		if !known[n] {
+			return nil, fmt.Errorf("--authoring-packs: %q is not a capability or effect a workflow can use in this binary", n)
 		}
 	}
 	return &workflow.Authoring{Packs: names}, nil
