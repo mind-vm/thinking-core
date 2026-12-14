@@ -1508,6 +1508,33 @@ func TestReplayCLI(t *testing.T) {
 		t.Errorf("the replay called the pack %d times", n-writes)
 	}
 
+	// --export writes each run as a scenario file: the directory is private, the
+	// file is the instance's record and what it did, and a second export of the
+	// same instance overwrites it.
+	cases := filepath.Join(dir, "cases")
+	for i := 0; i < 2; i++ {
+		if _, errs, err := st.runBin(st.countBin, append(args, "--export", cases)...); err != nil || !strings.Contains(errs, "case written: ") {
+			t.Fatalf("export %d: %v\n%s", i, err, errs)
+		}
+	}
+	if fi, err := os.Stat(cases); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("--export dir mode = %v (%v), want 0700", fi.Mode().Perm(), err)
+	}
+	files, err := os.ReadDir(cases)
+	if err != nil || len(files) != 1 || files[0].Name() != "case-"+src.ID+".yaml" {
+		t.Fatalf("export dir = %v (%v), want one file named for the instance", files, err)
+	}
+	cf := filepath.Join(cases, files[0].Name())
+	if fi, err := os.Stat(cf); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("case file mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+	if raw, err := os.ReadFile(cf); err != nil {
+		t.Fatal(err)
+	} else if sc, err := scenario.Parse(raw); err != nil || sc.Validate() != nil || !strings.Contains(string(raw), "production data") ||
+		len(sc.Functions["countWrite"].Sequence) != 1 {
+		t.Errorf("case file = %v %v\n%s", err, sc, raw)
+	}
+
 	// --workflow names it without a file; a window finds the instance.
 	if _, errs, err := st.runBin(st.countBin, "replay", "--tenant", st.tenant, "--workflow", "wf@1", "--since", "1h", "--wait", "30s"); err != nil ||
 		!strings.Contains(errs, "matches the record") {
@@ -1528,7 +1555,7 @@ func TestReplayCLI(t *testing.T) {
 	var list struct {
 		Replays []struct{ ID string } `json:"replays"`
 	}
-	if c := st.api(base, "GET", "/v1/replays", nil, &list); c != 200 || len(list.Replays) != 3 {
+	if c := st.api(base, "GET", "/v1/replays", nil, &list); c != 200 || len(list.Replays) != 5 { // report, two exports, window, draft
 		t.Errorf("list = %d %+v", c, list)
 	}
 	var shadows struct {
