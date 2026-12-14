@@ -1,0 +1,20 @@
+# Die Buchhaltung gibt frei, die Geschäftsführung lehnt ab: Es wird nichts
+# gebucht und nichts verschickt.
+name: ueber_50000_abgelehnt
+workflow: rechnungsfreigabe
+input:
+  auftrag: "Konzern AG bestellt eine Anlage für 80000 EUR, Rechnung an rechnungswesen@konzern.example"
+agents:
+  klassifizieren: { returns: { kunde: "Konzern AG", betrag: 80000, email: "rechnungswesen@konzern.example" } }
+answers:
+  approvals: { "approve:finance": approve, "approve:management": deny }
+criteria: [K2, K4, K5]
+expect:
+  status: completed
+  stages: [prüfung]
+  output: { status: abgelehnt }
+  approvals:
+    - { call: "approve:finance", roles: [finance] }
+    - { call: "approve:management", roles: [management] }
+  never: [createInvoice, notify, deleteInvoice]
+  effects: []

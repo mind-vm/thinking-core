@@ -1,0 +1,21 @@
+# 12 500 EUR: die Buchhaltung gibt frei, die Geschäftsführung wird nicht gefragt.
+# Die Zahlung bleibt aus, nach der Mahnfrist geht die Erinnerung hinaus.
+name: ueber_limit_freigegeben
+workflow: rechnungsfreigabe
+input:
+  auftrag: "Müller GmbH bestellt ein Rechenzentrum für 12500 EUR, Rechnung an buchhaltung@mueller.example"
+agents:
+  klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 12500, email: "buchhaltung@mueller.example" } }
+  anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung." } }
+answers:
+  approvals: { "approve:finance": approve }
+criteria: [K1]
+expect:
+  status: completed
+  output: { status: erinnert, rechnung: R-0001 }
+  approvals: [ { call: "approve:finance", roles: [finance] } ]
+  calls:
+    - { call: createInvoice, count: 1 }
+  effects:
+    - { call: notify, target: "buchhaltung@mueller.example", count: 2 }
+  never: [deleteInvoice]
