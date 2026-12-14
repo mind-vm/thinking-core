@@ -115,6 +115,12 @@ believes in.
 - **A handler that panics with a goja value never reaches the cache.** After
   a side effect has happened a pack must return an error, not throw a goja
   value, or the re-run does it again.
+- **A forgotten call record is evidence, not a superseded one.** `Forget`
+  only marks rows, and a script that ends forgets all of its own, so every
+  ended instance has nothing but forgotten rows. A replacement overwrites the
+  row under the same key. Anything that asks "what did this run do" (the shadow
+  diff's real side, replay) reads them with `Calls.RecordOf`; `ForScript`'s
+  live-only view is for judging a waiting instance, as migration does.
 - **A host that builds a new `Loop` per `Step` must share `Config.CallCache`.**
   With a fresh cache the calls before the wait re-execute. For the same reason
   pack-local state is lost on a cache hit in a new process (the handler is
