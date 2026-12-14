@@ -178,6 +178,9 @@ type Engine struct {
 // hooks let a test act between two steps of the worker, where a race
 // would otherwise have to be waited for.
 type hooks struct {
+	// duringProposalCheck runs after a proposal check was read and before it
+	// is judged, where a test cancels the job's context.
+	duringProposalCheck func(ctx context.Context)
 	// beforeCommit runs after a phase was classified and before its commit
 	// transaction begins.
 	beforeCommit func(ctx context.Context, agentID string)

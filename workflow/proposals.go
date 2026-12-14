@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -191,6 +192,11 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	}
 	var id string
 	err = e.withTx(ctx, func(tx pgx.Tx) error {
+		// The scenario writer reads the criteria and never the code; one that
+		// also proposed would have seen both.
+		if err := refuseAgentWithPack(ctx, tx, tenantID, actor, "author.scenarios", "writes scenarios, so it does not propose the code they judge"); err != nil {
+			return err
+		}
 		c, err := lockCase(ctx, tx, tenantID, caseID)
 		if err != nil {
 			return err
@@ -242,6 +248,14 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 		agentDefs, err := simAgentDefs(ctx, tx, tenantID, def)
 		if err != nil {
 			return err
+		}
+		// An agent the workflow calls reaches through its own packs, so the
+		// host's list binds those too: a draft that named no pack could
+		// otherwise call an agent that has them all.
+		for _, name := range slices.Sorted(maps.Keys(agentDefs)) {
+			if err := e.checkProposalPacks(agentDefs[name].Packs); err != nil {
+				return invalidf("agent %s@%d: %v", name, agentDefs[name].Version, err)
+			}
 		}
 		var policy string
 		if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); err != nil {
@@ -354,9 +368,14 @@ func (e *Engine) checkProposalJob(ctx context.Context, proposalID string, last b
 	if err != nil {
 		return err
 	}
+	if h := e.hooks.duringProposalCheck; h != nil {
+		h(ctx)
+	}
 	pc, err := e.runProposalCheck(ctx, p, c)
 	if err != nil {
-		if ctx.Err() != nil || !last {
+		// On the last attempt whatever ctx says: a check that ran into the
+		// job's own timeout is exactly the one that must not stay checking.
+		if !last {
 			return err
 		}
 		e.log.Error("workflow: proposal check failed and will not be retried", "proposal", p.ID, "error", err)
@@ -388,6 +407,7 @@ func (e *Engine) runProposalCheck(ctx context.Context, p proposalRow, c Case) (p
 	}
 	return CheckProposal(ctx, *withSimDefaults(e.opts), CheckInput{
 		Definition: doc.definition(), Agents: agents, Policy: json.RawMessage(p.policy), Scenarios: scenarios, Criteria: criteria,
+		Deadline: e.proposalCheckDeadline(),
 	})
 }
 
@@ -502,6 +522,21 @@ func (e *Engine) PublishProposal(ctx context.Context, tenantID string, actor Act
 		if p.Status != ProposalReady {
 			return fmt.Errorf("%w: proposal %s is %s; only a ready proposal is published", ErrState, p.ID, p.Status)
 		}
+		c, err := lockCase(ctx, tx, tenantID, p.CaseID)
+		if err != nil {
+			return err
+		}
+		if c.Status == CaseClosed {
+			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
+		}
+		// The check judged the criteria the case had then. One added since has
+		// no scenario behind it, and confirming a proposal means every
+		// criterion was shown to hold.
+		for _, k := range c.Criteria {
+			if !slices.ContainsFunc(p.Check.Criteria, func(cc CriterionCheck) bool { return cc.ID == k.ID }) {
+				return fmt.Errorf("%w: criterion %s was added after the check; propose again", ErrState, k.ID)
+			}
+		}
 		doc, _, err := readSnapshot(p.definition)
 		if err != nil {
 			return fmt.Errorf("workflow: proposal %s is unreadable: %w", p.ID, err)
@@ -610,4 +645,41 @@ func storyOf(r scenario.Result) string {
 	}
 	parts = append(parts, "ended "+r.Status)
 	return strings.Join(parts, "; ")
+}
+
+// sweepProposals ends the checks nothing will finish: a proposal still
+// checking with no live job, long enough after it was made that a job just
+// inserted cannot explain it. River's rescuer may discard a job whose worker
+// died on its last attempt, and then no one is left to say the check failed.
+func (e *Engine) sweepProposals(ctx context.Context) (int, error) {
+	rows, err := e.pool.Query(ctx,
+		`SELECT p.id::text FROM proposals p
+		 WHERE p.status = 'checking' AND p.created_at < $1
+		   AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'proposal_check' AND j.args->>'proposal_id' = p.id::text AND `+liveJob+`)
+		 ORDER BY p.created_at LIMIT 100`, e.now().Add(-e.opts.JobTimeout))
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		p, err := scanProposal(e.pool.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, id))
+		if err != nil {
+			return n, err
+		}
+		if err := e.finishProposal(ctx, p, ProposalBlocked, nil, "check did not finish"); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// proposalCheckDeadline is the check's own time: below the job's limit, so the
+// check ends itself with a reason instead of being cancelled with none.
+func (e *Engine) proposalCheckDeadline() time.Duration {
+	return min(defaultCheckDeadline, e.opts.JobTimeout*4/5)
 }

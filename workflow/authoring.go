@@ -728,6 +728,11 @@ func criterionIDs(cs []CaseCriterion) string {
 // author pack. The role check alone would not: the assistant's role set is
 // fixed by the host, and nothing else says which agent holds the pen.
 func refuseAuthoringAgent(ctx context.Context, tx pgx.Tx, tenantID string, a Actor) error {
+	return refuseAgentWithPack(ctx, tx, tenantID, a, "author", "can write code, so it does not write the scenarios that judge the code")
+}
+
+// refuseAgentWithPack refuses an agent caller whose definition enables pack.
+func refuseAgentWithPack(ctx context.Context, tx pgx.Tx, tenantID string, a Actor, pack, why string) error {
 	id, ok := strings.CutPrefix(a.Name, agentActorPrefix)
 	if !ok {
 		return nil
@@ -748,8 +753,8 @@ func refuseAuthoringAgent(ctx context.Context, tx pgx.Tx, tenantID string, a Act
 	if err != nil {
 		return err
 	}
-	if slices.Contains(def.Packs, "author") {
-		return fmt.Errorf("%w: %s can write code, so it does not write the scenarios that judge the code", ErrForbidden, defID)
+	if slices.Contains(def.Packs, pack) {
+		return fmt.Errorf("%w: %s %s", ErrForbidden, defID, why)
 	}
 	return nil
 }

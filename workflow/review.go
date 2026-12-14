@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mind-vm/thinking-core/workflow/diagram"
@@ -74,6 +76,9 @@ type Review struct {
 	Mutants       []MutantResult         `json:"mutants"`
 	MutantsRun    bool                   `json:"mutants_run"`
 	LiveInstances int                    `json:"live_instances"`
+	// PolicyChanged says the tenant's policy is not the one the check ran
+	// under: what it proved is about rules that no longer hold.
+	PolicyChanged bool `json:"policy_changed"`
 }
 
 // Review builds the Vorlage of a proposal. Author, publisher and admin may
@@ -144,7 +149,15 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 		baseCode = base.Code
 	}
 	r.Diff = linediff.Unified(baseCode, draft.Code, 3)
-	r.Fields, r.Widened = compareDefinitions(base, draft)
+	r.Fields, r.Widened = compareDefinitions(base, draft, agents)
+	var current string
+	if err := e.pool.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&current); err != nil {
+		return Review{}, fmt.Errorf("workflow: read policy: %w", err)
+	}
+	r.PolicyChanged = !sameJSON(current, p.policy)
+	if r.PolicyChanged {
+		r.Widened = append(r.Widened, "tenant policy changed since the check ran; it judged the old one")
+	}
 
 	dg, err := DiagramOf(e.opts, draft, agents)
 	if err != nil {
@@ -229,7 +242,7 @@ func timeline(ctx context.Context, e *Engine, tenantID string, c Case, p proposa
 // reading both definitions side by side. A new definition has no base, so its
 // packs and irreversible permissions all count as widened; its limits do not,
 // since there is nothing to have raised them from.
-func compareDefinitions(base *Definition, d Definition) (fields []FieldChange, widened []string) {
+func compareDefinitions(base *Definition, d Definition, agents map[string]Definition) (fields []FieldChange, widened []string) {
 	fields, widened = []FieldChange{}, []string{}
 	var b Definition
 	if base != nil {
@@ -263,6 +276,22 @@ func compareDefinitions(base *Definition, d Definition) (fields []FieldChange, w
 	for _, p := range d.AllowIrreversible {
 		if !slices.Contains(b.AllowIrreversible, p) {
 			widened = append(widened, fmt.Sprintf("allow_irreversible: %s added", p))
+		}
+	}
+	// An agent is reach too: a pack it holds is one the workflow now uses.
+	for _, name := range slices.Sorted(maps.Keys(d.Agents)) {
+		was, had := b.Agents[name]
+		if had && was == d.Agents[name] {
+			continue
+		}
+		packs := "none"
+		if ps := agents[name].Packs; len(ps) > 0 {
+			packs = strings.Join(ps, ", ")
+		}
+		if had {
+			widened = append(widened, fmt.Sprintf("agent %s changed from @%d to @%d (packs: %s)", name, was, d.Agents[name], packs))
+		} else {
+			widened = append(widened, fmt.Sprintf("agent %s@%d added (packs: %s)", name, d.Agents[name], packs))
 		}
 	}
 	if base != nil {

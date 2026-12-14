@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -697,5 +699,193 @@ func TestReview_ChecksOutstandingAndNewDefinition(t *testing.T) {
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("cross-tenant %s: %v", what, err)
 		}
+	}
+}
+
+func TestCheck_DeadlineIsBelowTheJobTimeout(t *testing.T) {
+	r := newRig(t, nil)
+	if got := r.eng.proposalCheckDeadline(); got != defaultCheckDeadline || got >= r.eng.opts.JobTimeout {
+		t.Errorf("default deadline = %s with a job timeout of %s", got, r.eng.opts.JobTimeout)
+	}
+	r2 := newRig(t, func(o *Options) {
+		o.PhaseWindow = time.Minute
+		o.PhaseTimeout = time.Minute
+		o.JobTimeout = 5 * time.Minute
+		o.RescueStuckJobsAfter = 6 * time.Minute
+	})
+	if got := r2.eng.proposalCheckDeadline(); got >= 5*time.Minute {
+		t.Errorf("deadline = %s, not below a 5m job timeout", got)
+	}
+}
+
+// The job's own timeout cancels its context; on the last attempt that must
+// still end in a verdict, and before it a retry.
+func TestCheck_LastAttemptEndsBlockedWhateverTheContextSays(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx0 := context.Background()
+	for _, last := range []bool{false, true} {
+		p := ar.propose(checkCode, nil)
+		ar.eng.hooks.duringProposalCheck = nil
+		ctx, cancel := context.WithCancel(ctx0)
+		ar.eng.hooks.duringProposalCheck = func(context.Context) { cancel() }
+		err := ar.eng.checkProposalJob(ctx, p.ID, last)
+		ar.eng.hooks.duringProposalCheck = nil
+		cancel()
+		got, _ := ar.eng.Proposal(ctx0, ar.tenant.ID, rootActor, p.ID)
+		if !last {
+			if err == nil || got.Status != ProposalChecking {
+				t.Errorf("early attempt: err %v, status %s", err, got.Status)
+			}
+			continue
+		}
+		if err != nil || got.Status != ProposalBlocked || !strings.Contains(got.Failure, "could not be carried out") {
+			t.Errorf("last attempt: err %v, status %s %q", err, got.Status, got.Failure)
+		}
+	}
+}
+
+// River's rescuer may discard a job whose worker died on its last attempt;
+// the sweep is what ends such a check.
+func TestCheck_SweepEndsAChecksNobodyWillFinish(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	old := func(id string) {
+		if _, err := ar.pool.Exec(ctx, `UPDATE proposals SET created_at = now() - interval '1 day' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, lost := ar.propose(checkCode, nil), ar.propose(checkCode, nil)
+	old(live.ID)
+	old(lost.ID)
+	if _, err := ar.pool.Exec(ctx, `DELETE FROM river_job WHERE kind = 'proposal_check' AND args->>'proposal_id' = $1`, lost.ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh := ar.propose(checkCode, nil)
+	if _, err := ar.pool.Exec(ctx, `DELETE FROM river_job WHERE kind = 'proposal_check' AND args->>'proposal_id' = $1`, fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := ar.eng.sweepProposals(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("swept %d (%v), want the one abandoned check", n, err)
+	}
+	for id, want := range map[string]string{live.ID: ProposalChecking, lost.ID: ProposalBlocked, fresh.ID: ProposalChecking} {
+		if got, _ := ar.eng.Proposal(ctx, tid, rootActor, id); got.Status != want {
+			t.Errorf("proposal %s is %s, want %s", id, got.Status, want)
+		}
+	}
+	if got, _ := ar.eng.Proposal(ctx, tid, rootActor, lost.ID); got.Failure != "check did not finish" {
+		t.Errorf("failure = %q", got.Failure)
+	}
+}
+
+func TestPublish_RefusesACriterionAddedAfterTheCheck(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	p := ar.readyProposal()
+	if _, err := ar.eng.AddCriteria(ctx, tid, authorActor, ar.kase.ID, []string{"never above 1000 without a name"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ar.eng.PublishProposal(ctx, tid, publisherActor, p.ID)
+	if !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "criterion K3 was added after the check; propose again") {
+		t.Fatalf("publish: %v", err)
+	}
+	if n := ar.count(`SELECT count(*) FROM definitions WHERE id = 'wf'`); n != 1 {
+		t.Errorf("%d versions", n)
+	}
+}
+
+func TestPublish_RefusesAClosedCase(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	p := ar.readyProposal()
+	if _, err := ar.eng.CloseCase(ctx, tid, publisherActor, ar.kase.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ar.eng.PublishProposal(ctx, tid, publisherP2, p.ID); !errors.Is(err, ErrState) {
+		t.Errorf("publish in a closed case: %v", err)
+	}
+	if n := ar.count(`SELECT count(*) FROM definitions WHERE id = 'wf'`); n != 1 {
+		t.Errorf("%d versions", n)
+	}
+}
+
+// An agent reaches through its own packs, so the host's list binds them.
+func TestPropose_AgentPacksStayWithinWhatTheHostAllows(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	for name, packs := range map[string][]string{"wide": {"fetch"}, "coder": {"author"}, "writer": {"author.scenarios"}, "mixed": {"markdown", "http"}} {
+		if _, err := ar.eng.PutDefinition(ctx, tid, Definition{ID: name, Model: "m", Packs: packs}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ar.eng.Propose(ctx, tid, proposer, ar.kase.ID, draftJSON(t, checkCode, map[string]any{"agents": []string{"klassifizieren", name}}), "")
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "agent "+name) {
+			t.Errorf("an agent with packs %v: %v", packs, err)
+		}
+	}
+	if _, err := ar.eng.PutDefinition(ctx, tid, Definition{ID: "fine", Model: "m", Packs: []string{"markdown"}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ar.eng.Propose(ctx, tid, proposer, ar.kase.ID, draftJSON(t, checkCode, map[string]any{"agents": []string{"klassifizieren", "fine"}}), "")
+	if err != nil {
+		t.Fatalf("an agent within the host's packs: %v", err)
+	}
+	rv, err := ar.eng.Review(ctx, tid, publisherActor, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rv.Widened, "agent fine@1 added (packs: markdown)") {
+		t.Errorf("widened = %q", rv.Widened)
+	}
+	// A pin moved to another version is named too.
+	if _, err := ar.eng.PutDefinition(ctx, tid, Definition{ID: "klassifizieren", Model: "m", Packs: []string{"markdown"}, OutputSchema: json.RawMessage(classifierSchema)}); err != nil {
+		t.Fatal(err)
+	}
+	q, err := ar.eng.Propose(ctx, tid, proposer, ar.kase.ID, draftJSON(t, checkCode, nil), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq, _ := ar.eng.Review(ctx, tid, publisherActor, q.ID)
+	if !slices.Contains(rq.Widened, "agent klassifizieren changed from @1 to @2 (packs: markdown)") {
+		t.Errorf("widened = %q", rq.Widened)
+	}
+}
+
+func TestPropose_ScenarioWriterAgentDoesNotPropose(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	owner := ar.defineWF("owner", `return 1;`)
+	inst := ar.startInstance(owner.ID, `null`)
+	writer := ar.defineAgent("scenwriter", "m", "author.scenarios")
+	asWriter := Actor{Name: agentActorPrefix + ar.childOf(inst, writer), Roles: []string{AuthorRole}}
+	if _, err := ar.eng.Propose(ctx, tid, asWriter, ar.kase.ID, draftJSON(t, checkCode, nil), ""); !errors.Is(err, ErrForbidden) {
+		t.Errorf("a scenario-writer agent proposes: %v", err)
+	}
+}
+
+func TestReview_SaysWhenThePolicyChangedSinceTheCheck(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	p := ar.readyProposal()
+	rv, _ := ar.eng.Review(ctx, tid, publisherActor, p.ID)
+	if rv.PolicyChanged || len(rv.Widened) != 0 {
+		t.Fatalf("unchanged policy: %v %q", rv.PolicyChanged, rv.Widened)
+	}
+	if _, err := ar.pool.Exec(ctx, `UPDATE tenants SET policy = '{"rules":[]}'::json WHERE id = $1`, tid); err != nil {
+		t.Fatal(err)
+	}
+	// The same policy spelled another way is not a change.
+	var cur string
+	_ = ar.pool.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tid).Scan(&cur)
+	if _, err := ar.pool.Exec(ctx, `UPDATE proposals SET policy = $2::json WHERE id = $1`, p.ID, cur); err != nil {
+		t.Fatal(err)
+	}
+	if rv, _ = ar.eng.Review(ctx, tid, publisherActor, p.ID); rv.PolicyChanged {
+		t.Errorf("respelled policy counted as changed")
+	}
+	if _, err := ar.pool.Exec(ctx, `UPDATE proposals SET policy = '{"rules":[{"x":1}]}'::json WHERE id = $1`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rv, _ = ar.eng.Review(ctx, tid, publisherActor, p.ID); !rv.PolicyChanged || len(rv.Widened) != 1 {
+		t.Errorf("changed policy: %v %q", rv.PolicyChanged, rv.Widened)
 	}
 }
