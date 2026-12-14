@@ -400,7 +400,8 @@ func TestSimulationTools(t *testing.T) {
 // demand.
 type fakeEngine struct {
 	engineAPI
-	err error
+	err   error
+	panic bool
 }
 
 func (f fakeEngine) Authenticate(context.Context, string) (string, workflow.Actor, error) {
@@ -408,7 +409,32 @@ func (f fakeEngine) Authenticate(context.Context, string) (string, workflow.Acto
 }
 
 func (f fakeEngine) Definitions(context.Context, string) ([]workflow.DefinitionSummary, error) {
+	if f.panic {
+		panic("boom in secret_col")
+	}
 	return nil, f.err
+}
+
+// A panic in an engine read ends neither the session nor shows its text.
+func TestPanicIsAnInternalError(t *testing.T) {
+	logs := &syncBuf{}
+	srv, err := newServer(context.Background(), fakeEngine{panic: true}, Config{Token: "t", Tools: []string{"read"}, Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := connectServer(t, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		text, isErr := call(t, cs, "definitions_list", map[string]any{})
+		if !isErr || text != "internal error" {
+			t.Fatalf("call %d: %q error=%v", i, text, isErr)
+		}
+	}
+	if !strings.Contains(logs.String(), "secret_col") {
+		t.Errorf("the panic was not logged: %s", logs.String())
+	}
 }
 
 func TestErrorMapping(t *testing.T) {

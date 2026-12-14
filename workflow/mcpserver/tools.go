@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -38,7 +39,15 @@ func add[In any](s *server, srv *sdk.Server, t tool, fn func(ctx context.Context
 	closed := false
 	ann.OpenWorldHint = &closed
 	sdk.AddTool(srv, &sdk.Tool{Name: t.name, Description: t.description, Annotations: ann},
-		func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
+		func(ctx context.Context, _ *sdk.CallToolRequest, in In) (res *sdk.CallToolResult, val any, err error) {
+			// Neither the SDK nor stdio survives a panic: one bad read would end
+			// the client's whole session. A panic is an internal error like any
+			// other, logged and not shown.
+			defer func() {
+				if p := recover(); p != nil {
+					res, val, err = nil, nil, s.fail(t.name, fmt.Errorf("panic: %v", p))
+				}
+			}()
 			c, err := s.resolve(ctx, t.name)
 			if err != nil {
 				return nil, nil, s.fail(t.name, err)
