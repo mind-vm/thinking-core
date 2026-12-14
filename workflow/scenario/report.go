@@ -46,7 +46,10 @@ type Result struct {
 	Run int `json:"run"`
 	// Source is the real instance a shadow run replayed; absent for a scenario
 	// run, so its report is the one it always was.
-	Source     *SourceRef      `json:"source,omitempty"`
+	Source *SourceRef `json:"source,omitempty"`
+	// Diff is where a shadow run parted from the real instance it replayed;
+	// absent for a scenario run, so its report is the one it always was.
+	Diff       *ShadowDiff     `json:"diff,omitempty"`
 	Status     string          `json:"status"`
 	WaitingFor *WaitingForInfo `json:"waiting_for,omitempty"`
 	Answer     string          `json:"answer"`
@@ -162,6 +165,9 @@ type CallEntry struct {
 	Sites [][2]int `json:"sites,omitempty"`
 	// Agent is the child that made the call; empty for the run's own.
 	Agent string `json:"agent,omitempty"`
+	// Sensitive marks a call whose arguments and result the report withholds;
+	// a shadow diff needs it to mirror what the call cache records.
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // BranchEntry is one outcome a when() reached: where, under what label, and

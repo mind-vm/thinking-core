@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -73,6 +74,9 @@ type shadowSource struct {
 	Signals []shadowSignal  `json:"signals,omitempty"`
 	// IgnoredSignals are names the replayed definition no longer waits for.
 	IgnoredSignals []string `json:"ignored_signals,omitempty"`
+	// Real is what the instance itself did, for the diff. A pointer so a run
+	// queued before it existed has none, and its report simply has no diff.
+	Real *scenario.RealSide `json:"real,omitempty"`
 }
 
 type shadowSignal struct {
@@ -352,6 +356,9 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 			}
 		}
 	}
+	if src.Real, err = e.realSideOf(ctx, tx, id, def.Kind, redact); err != nil {
+		return shadowSource{}, err
+	}
 	if def.Kind != KindWorkflow {
 		return src, nil
 	}
@@ -381,6 +388,162 @@ func (e *Engine) shadowSourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 		src.Signals = append(src.Signals, shadowSignal{Name: name, Payload: p, AtMs: max(at.Sub(created).Milliseconds(), 0)})
 	}
 	return src, rows.Err()
+}
+
+// realSideOf snapshots what the instance did, for the diff, redacted and
+// bounded. Only its own calls, effects and approvals: a child's are its own
+// instance's, and the child's start is counted in Agents.
+func (e *Engine) realSideOf(ctx context.Context, tx pgx.Tx, id, kind string, redact func([]byte) (json.RawMessage, error)) (*scenario.RealSide, error) {
+	real := &scenario.RealSide{
+		Calls: []string{}, Effects: []scenario.RealEffect{}, Approvals: []scenario.RealApproval{}, Agents: map[string]int{},
+	}
+	var output *string
+	if err := tx.QueryRow(ctx, `SELECT status, output FROM agents WHERE id = $1`, id).Scan(&real.Status, &output); err != nil {
+		return nil, err
+	}
+	switch real.Status {
+	case "completed", "failed", "killed":
+	default:
+		real.Incomplete = true
+	}
+
+	// An agent that was messaged again after its first answer has later turns
+	// whose steps, calls and effects a one-turn replay never makes, so the real
+	// side stops at the first answer and says so.
+	limit := int64(math.MaxInt64)
+	if kind != KindWorkflow {
+		var first *int64
+		var messages int
+		if err := tx.QueryRow(ctx,
+			`SELECT (SELECT min(seq) FROM steps WHERE session_id = $1 AND step_type = 'response'),
+			        (SELECT count(*) FROM agent_inbox WHERE agent_id = $1)`, id).Scan(&first, &messages); err != nil {
+			return nil, err
+		}
+		if first != nil && messages > 1 {
+			limit, real.LaterTurnsIgnored = *first, true
+		}
+	}
+
+	var raw []byte
+	switch {
+	case kind == KindWorkflow && output != nil:
+		raw = []byte(*output)
+		if !json.Valid(raw) {
+			raw, _ = json.Marshal(*output)
+		}
+	case kind != KindWorkflow:
+		var answer *string
+		// The agent's answer is a response step, as the loop reports it: the
+		// last one, or the first when later turns are ignored.
+		q := `SELECT content FROM steps WHERE session_id = $1 AND step_type = 'response' AND seq <= $2 ORDER BY seq DESC LIMIT 1`
+		if err := tx.QueryRow(ctx, q, id, limit).Scan(&answer); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if answer != nil {
+			raw, _ = json.Marshal(*answer)
+		}
+	}
+	switch {
+	case len(raw) == 0:
+	case len(raw) > scenario.MaxRealOutput:
+		real.OutputTruncated = true
+	default:
+		var err error
+		if real.Output, err = redact(raw); err != nil {
+			return nil, err
+		}
+	}
+
+	// pack_calls is the call cache: a call is in it once it reached an answer
+	// source, so a denied or still-waiting call is not, and a Sensitive call
+	// that is not a Write or Irreversible one is never stored. The shadow side
+	// of the diff applies the same rule (scenario.Diff). A call recorded as
+	// forgotten belongs to a script run that was replaced.
+	rows, err := tx.Query(ctx,
+		`SELECT name FROM pack_calls WHERE session_id = $1 AND forgotten_at IS NULL AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealCalls+1)
+	if err != nil {
+		return nil, err
+	}
+	if real.Calls, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, err
+	}
+	if len(real.Calls) > scenario.MaxRealCalls {
+		real.Calls, real.CallsTruncated = real.Calls[:scenario.MaxRealCalls], true
+	}
+
+	rows, err = tx.Query(ctx, `SELECT name, args::text FROM outbox WHERE agent_id = $1 AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealEffects+1)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var name, args string
+		if err := rows.Scan(&name, &args); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		a, err := clipRedactArgs(args, redact)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		real.Effects = append(real.Effects, scenario.RealEffect{Name: name, Args: a})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(real.Effects) > scenario.MaxRealEffects {
+		real.Effects, real.EffectsTruncated = real.Effects[:scenario.MaxRealEffects], true
+	}
+
+	rows, err = tx.Query(ctx, `SELECT func, status FROM approvals WHERE agent_id = $1 AND script_seq <= $2 ORDER BY script_seq, call_index LIMIT $3`,
+		id, limit, scenario.MaxRealApprovals+1)
+	if err != nil {
+		return nil, err
+	}
+	if real.Approvals, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (scenario.RealApproval, error) {
+		var a scenario.RealApproval
+		return a, r.Scan(&a.Func, &a.Status)
+	}); err != nil {
+		return nil, err
+	}
+	if len(real.Approvals) > scenario.MaxRealApprovals {
+		real.Approvals, real.ApprovalsTruncated = real.Approvals[:scenario.MaxRealApprovals], true
+	}
+
+	rows, err = tx.Query(ctx, `SELECT definition_id, count(*) FROM agents WHERE parent_id = $1 GROUP BY definition_id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var def string
+		var n int
+		if err := rows.Scan(&def, &n); err != nil {
+			return nil, err
+		}
+		real.Agents[def] = n
+	}
+	return real, rows.Err()
+}
+
+// clipRedactArgs makes an outbox args array what the shadow report's effect
+// args are: each argument clipped as the report clips it, then redacted (the
+// report is clipped before it is redacted too). Without the clip, a large body
+// the report keeps only the start of would never equal its real counterpart,
+// and the stored side would be as large as the body.
+func clipRedactArgs(args string, redact func([]byte) (json.RawMessage, error)) (json.RawMessage, error) {
+	var parts []json.RawMessage
+	if err := json.Unmarshal([]byte(args), &parts); err != nil {
+		return redact([]byte(args))
+	}
+	b, err := json.Marshal(clipArgs(parts))
+	if err != nil {
+		return nil, err
+	}
+	return redact(b)
 }
 
 // shadowRunScenario is the stored scenario for one source: its input, origin,
