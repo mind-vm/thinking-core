@@ -49,6 +49,15 @@ var (
 	// simGuard: reading simulations is the simulator's own business, so the
 	// role is required on top of the tier's, as in the HTTP API.
 	simGuard = guard{Any: readRoles, All: []string{simulatorRole}}
+	// authorGuard opens the author and scenarios tiers. Scenarios shares it:
+	// the tiers differ in what they show, not in who may be served them, and
+	// the engine's proposer rule keeps the two jobs with two people.
+	authorGuard = guard{Any: []string{workflow.AuthorRole}}
+	// authorSimGuard is for what runs a draft's code. AuthorTools checks the
+	// simulator role itself for simulate and coverage, but StartSimulation
+	// takes an actor and checks no role at all, so this guard is the only
+	// check there; it is required here for all three.
+	authorSimGuard = guard{Any: []string{workflow.AuthorRole}, All: []string{simulatorRole}}
 )
 
 // toolGuards is the authorisation of every tool. A test requires a row for
@@ -66,4 +75,19 @@ var toolGuards = map[string]guard{
 	"simulations_list":    simGuard,
 	"simulation_get":      simGuard,
 	"simulation_coverage": simGuard,
+	"catalog":             authorGuard,
+	"cases_list":          authorGuard,
+	"open_case":           authorGuard,
+	"revise_criteria":     authorGuard,
+	"add_criteria":        authorGuard,
+	"case_info":           authorGuard,
+	"check_workflow":      authorGuard,
+	"simulate":            authorSimGuard,
+	"coverage":            authorSimGuard,
+	"propose_workflow":    authorGuard,
+	"proposal_get":        authorGuard,
+	"start_simulation":    authorSimGuard,
+	"case_brief":          authorGuard,
+	"check_scenario":      authorGuard,
+	"submit_scenarios":    authorGuard,
 }

@@ -69,6 +69,12 @@ type engineAPI interface {
 	Simulations(ctx context.Context, tenantID string, limit int) ([]workflow.SimulationRecord, error)
 	Simulation(ctx context.Context, tenantID, id string) (workflow.SimulationRecord, error)
 	SimulationCoverage(ctx context.Context, tenantID, id string) (flowstate.State, error)
+	// The author tier. AuthorTools is the pinned wrapper that cannot publish
+	// or confirm; StartSimulation refuses shadow, replay and exported cases;
+	// Review is read-only. Each is here on purpose, none by refactor.
+	AuthorTools(tenantID string, actor workflow.Actor) (*workflow.AuthorTools, error)
+	StartSimulation(ctx context.Context, tenantID string, actor workflow.Actor, req workflow.SimulationRequest) (workflow.SimulationRecord, error)
+	Review(ctx context.Context, tenantID string, actor workflow.Actor, proposalID string) (workflow.Review, error)
 }
 
 // Config is what New needs.

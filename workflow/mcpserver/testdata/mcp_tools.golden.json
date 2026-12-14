@@ -1,5 +1,368 @@
 {
-  "author": [],
+  "author": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Append criteria to a case. Pass idempotency_key to make a retry the same write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "criteria": {
+            "description": "criteria to append",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "criteria"
+        ],
+        "type": "object"
+      },
+      "name": "add_criteria"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A case as the author sees it: criteria, interface, scenarios by name, the base code to change and what the engine's check said.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "type": "object"
+      },
+      "name": "case_info"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List the tenant's authoring cases, optionally by status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "only cases in this status",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "cases_list"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "What a draft may name: agents, capabilities, effects and roles of this tenant.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "name": "catalog"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "What a proposal would refuse about a draft, before any scenario runs. Needs a confirmed case.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "draft": {
+            "additionalProperties": true,
+            "description": "the workflow: {description, code, agents, packs, allow_irreversible?, limits?}; leave kind out",
+            "type": "object"
+          }
+        },
+        "required": [
+          "case_id",
+          "draft"
+        ],
+        "type": "object"
+      },
+      "name": "check_workflow"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Run the proposal check's mutation test over a draft: which behaviour no scenario notices. Needs the simulator role and a confirmed case.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "draft": {
+            "additionalProperties": true,
+            "description": "the workflow: {description, code, agents, packs, allow_irreversible?, limits?}; leave kind out",
+            "type": "object"
+          }
+        },
+        "required": [
+          "case_id",
+          "draft"
+        ],
+        "type": "object"
+      },
+      "name": "coverage"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Open an authoring case for a workflow: the intent, the criteria a person will confirm, and the interface the draft must keep. Nothing is built until a person confirms the criteria. Pass idempotency_key to make a retry the same case.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "criteria": {
+            "description": "what a person must be able to rely on afterwards",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "definition": {
+            "description": "the workflow the case changes",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          },
+          "intent": {
+            "description": "what should change and why",
+            "type": "string"
+          },
+          "interface": {
+            "additionalProperties": true,
+            "description": "{input?, agents, signals, stages, roles, effects} the draft keeps",
+            "type": "object"
+          }
+        },
+        "required": [
+          "definition",
+          "intent",
+          "criteria"
+        ],
+        "type": "object"
+      },
+      "name": "open_case"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A proposal as its reviewer sees it: the check result, blockers, coverage, the diff against the base and what widened.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "the proposal id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "proposal_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Store the draft as the next revision of the case's proposal and queue the engine's check. A person publishes; this does not. The one who wrote the case's scenarios cannot propose. Pass idempotency_key to make a retry the same proposal.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "draft": {
+            "additionalProperties": true,
+            "description": "the workflow: {description, code, agents, packs, allow_irreversible?, limits?}; leave kind out",
+            "type": "object"
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "draft"
+        ],
+        "type": "object"
+      },
+      "name": "propose_workflow"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Replace a case's criteria and, when given, its interface. A person must confirm again. Pass idempotency_key to make a retry the same write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "criteria": {
+            "description": "the complete new list",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          },
+          "interface": {
+            "additionalProperties": true,
+            "description": "the new interface; omit to keep it",
+            "type": "object"
+          }
+        },
+        "required": [
+          "case_id",
+          "criteria"
+        ],
+        "type": "object"
+      },
+      "name": "revise_criteria"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Run the case's scenarios against a draft in this process. Needs the simulator role and a confirmed case.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "draft": {
+            "additionalProperties": true,
+            "description": "the workflow: {description, code, agents, packs, allow_irreversible?, limits?}; leave kind out",
+            "type": "object"
+          },
+          "runs": {
+            "description": "runs per scenario, 1 to 3; default 1",
+            "type": "integer"
+          },
+          "scenarios": {
+            "description": "names of the case's scenarios to run; omit for all, at most 20",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          }
+        },
+        "required": [
+          "case_id",
+          "draft"
+        ],
+        "type": "object"
+      },
+      "name": "simulate"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Queue a simulation of one scenario against the stored workflow version it names, and return it as queued; read it with simulation_get. Needs the simulator role. A scenario exported from production, a replay or a shadow run is refused.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "runs": {
+            "description": "runs, 1 up to the engine's limit; default 1",
+            "type": "integer"
+          },
+          "scenario": {
+            "description": "one scenario: an object, or its YAML text; it names the stored workflow version it runs against"
+          }
+        },
+        "required": [
+          "scenario"
+        ],
+        "type": "object"
+      },
+      "name": "start_simulation"
+    }
+  ],
   "contents": [],
   "ops": [],
   "read": [
@@ -252,5 +615,98 @@
       "name": "triggers"
     }
   ],
-  "scenarios": []
+  "scenarios": [
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A case as the scenario writer sees it: criteria, interface and the scenarios so far. Never the code or its hash.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "type": "object"
+      },
+      "name": "case_brief"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "What a scenario may name: agents, capabilities, effects and roles of this tenant.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "name": "catalog"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check one scenario (an object, or its YAML text) against the rules a proposal's check applies, without storing it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "scenario": {
+            "description": "one scenario: an object, or its YAML text"
+          }
+        },
+        "required": [
+          "scenario"
+        ],
+        "type": "object"
+      },
+      "name": "check_scenario"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Append scenarios to a confirmed case. Pass idempotency_key to make a retry the same write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          },
+          "scenarios": {
+            "description": "scenarios, each an object or the YAML text of one",
+            "items": true,
+            "type": [
+              "null",
+              "array"
+            ]
+          }
+        },
+        "required": [
+          "case_id",
+          "scenarios"
+        ],
+        "type": "object"
+      },
+      "name": "submit_scenarios"
+    }
+  ]
 }
