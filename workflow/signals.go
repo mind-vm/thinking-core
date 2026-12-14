@@ -522,17 +522,32 @@ func signalByKey(ctx context.Context, tx pgx.Tx, tenantID, key string) (Signal, 
 	return s, true, nil
 }
 
-// Signals lists the signals sent to an instance, oldest first, consumed or not.
+// Signals lists the signals sent to an instance, oldest first, consumed or not,
+// up to one page. A caller that can hold more than a page uses SignalsPage.
 func (e *Engine) Signals(ctx context.Context, tenantID, instanceID string) ([]Signal, error) {
+	return e.SignalsPage(ctx, tenantID, instanceID, 0, maxPage)
+}
+
+// SignalsPage is the signals with an id above after, oldest first, at most
+// limit of them (0 or less, or more than a page, is a page). Ids only grow,
+// so the last id seen is a cursor that stays valid while new signals arrive;
+// a position in a list would shift under the reader.
+func (e *Engine) SignalsPage(ctx context.Context, tenantID, instanceID string, after int64, limit int) ([]Signal, error) {
 	if err := notFoundIfNotUUID(tenantID, instanceID); err != nil {
 		return nil, err
+	}
+	if after < 0 {
+		return nil, invalidf("after must not be negative")
+	}
+	if limit <= 0 || limit > maxPage {
+		limit = maxPage
 	}
 	if _, err := e.Get(ctx, tenantID, instanceID); err != nil {
 		return nil, err
 	}
 	rows, err := e.pool.Query(ctx,
 		`SELECT id, agent_id::text, name, payload::text, source, sent_by, coalesce(idempotency_key, ''), created_at, consumed_at, consumed_seq, consumed_index
-		 FROM signals WHERE tenant_id = $1 AND agent_id = $2 ORDER BY id LIMIT $3`, tenantID, instanceID, maxPage)
+		 FROM signals WHERE tenant_id = $1 AND agent_id = $2 AND id > $3 ORDER BY id LIMIT $4`, tenantID, instanceID, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list signals: %w", err)
 	}

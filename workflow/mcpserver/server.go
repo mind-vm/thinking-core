@@ -69,7 +69,7 @@ type engineAPI interface {
 	Triggers(ctx context.Context, tenantID, definitionID string) ([]workflow.TriggerState, error)
 	Simulations(ctx context.Context, tenantID string, limit int) ([]workflow.SimulationRecord, error)
 	Simulation(ctx context.Context, tenantID, id string) (workflow.SimulationRecord, error)
-	SimulationCoverage(ctx context.Context, tenantID, id string) (flowstate.State, error)
+	SimulationsCoverage(ctx context.Context, tenantID string, ids []string) (flowstate.State, error)
 	// The author tier. AuthorTools is the pinned wrapper that cannot publish
 	// or confirm; StartSimulation refuses shadow, replay and exported cases;
 	// Review is read-only. Each is here on purpose, none by refactor.
@@ -79,7 +79,7 @@ type engineAPI interface {
 	// The contents tier reads what the API shows a principal.
 	Steps(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]agentloop.RunStep, error)
 	Events(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]workflow.Event, error)
-	Signals(ctx context.Context, tenantID, instanceID string) ([]workflow.Signal, error)
+	SignalsPage(ctx context.Context, tenantID, instanceID string, after int64, limit int) ([]workflow.Signal, error)
 	ApprovalsPage(ctx context.Context, tenantID, status, after string, limit int) ([]workflow.Approval, error)
 	// The ops tier moves instances. There is no Message, Decide or Answer here
 	// on purpose: those are a person's words and a person's decisions.

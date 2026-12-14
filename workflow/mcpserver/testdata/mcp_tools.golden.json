@@ -449,7 +449,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after (the last signal id seen).",
+      "description": "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after: next_after of the last page, or the last signal id seen.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -825,18 +825,25 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "What a finished simulation covered of its workflow's diagram. Needs the simulator role.",
+      "description": "What finished simulations covered of their workflow's diagram: one id, or several (ids) of the same snapshot merged. Needs the simulator role.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "id": {
-            "description": "the instance or simulation id",
+            "description": "one simulation id",
             "type": "string"
+          },
+          "ids": {
+            "description": "up to 50 simulation ids of the same workflow snapshot, merged into one coverage; instead of id",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
           }
         },
-        "required": [
-          "id"
-        ],
         "type": "object"
       },
       "name": "simulation_coverage"

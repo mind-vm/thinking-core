@@ -49,7 +49,7 @@ func readTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.simulationsList) }),
 		reg("simulation_get", "A simulation's status and counts, with each run's pass or fail and a clipped failure text. Not the full report. Needs the simulator role.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.simulationGet) }),
-		reg("simulation_coverage", "What a finished simulation covered of its workflow's diagram. Needs the simulator role.",
+		reg("simulation_coverage", "What finished simulations covered of their workflow's diagram: one id, or several (ids) of the same snapshot merged. Needs the simulator role.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.simulationCoverage) }),
 	}
 }
@@ -280,8 +280,20 @@ func (s *server) simulationGet(ctx context.Context, c caller, in idArgs) (any, e
 	return map[string]any{"simulation": lineOf(r), "failure": clip(r.Failure, failureClip), "runs": runs}, nil
 }
 
-func (s *server) simulationCoverage(ctx context.Context, c caller, in idArgs) (any, error) {
-	st, err := s.eng.SimulationCoverage(ctx, c.tenant, in.ID)
+type coverageArgs struct {
+	ID  string   `json:"id,omitempty" jsonschema:"one simulation id"`
+	IDs []string `json:"ids,omitempty" jsonschema:"up to 50 simulation ids of the same workflow snapshot, merged into one coverage; instead of id"`
+}
+
+func (s *server) simulationCoverage(ctx context.Context, c caller, in coverageArgs) (any, error) {
+	ids := in.IDs
+	if in.ID != "" {
+		if len(ids) > 0 {
+			return nil, clientError("give id or ids, not both")
+		}
+		ids = []string{in.ID}
+	}
+	st, err := s.eng.SimulationsCoverage(ctx, c.tenant, ids)
 	if err != nil {
 		return nil, err
 	}

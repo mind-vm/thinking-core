@@ -1,6 +1,9 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 // getFlowState serves the status of an instance's diagram in the shape of
 // Flowit's status plugin. It is a read of the instance, so it needs what
@@ -27,6 +30,21 @@ func (s *Server) getSimulationCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := s.eng.SimulationCoverage(r.Context(), tenantOf(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// getSimulationsCoverage merges the coverage of the simulations named in ids.
+func (s *Server) getSimulationsCoverage(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("ids")
+	if raw == "" {
+		writeError(w, http.StatusBadRequest, "ids is required: a comma-separated list of simulation ids")
+		return
+	}
+	st, err := s.eng.SimulationsCoverage(r.Context(), tenantOf(r), strings.Split(raw, ","))
 	if err != nil {
 		s.fail(w, err)
 		return

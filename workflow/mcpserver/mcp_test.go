@@ -518,9 +518,9 @@ func TestErrorMapping(t *testing.T) {
 // reviewer should see: none of them may publish, decide, answer or replay.
 func TestEngineAPIMethodSetIsTheAllowList(t *testing.T) {
 	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "ListAgents", "AgentCounts",
-		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationCoverage",
+		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationsCoverage",
 		"AuthorTools", "StartSimulation", "Review",
-		"Steps", "Events", "Signals", "ApprovalsPage", "Start", "Signal", "Pause", "Resume", "Kill"}
+		"Steps", "Events", "SignalsPage", "ApprovalsPage", "Start", "Signal", "Pause", "Resume", "Kill"}
 	typ := reflect.TypeFor[engineAPI]()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {
