@@ -136,11 +136,19 @@ func (s *Scenario) Validate() error {
 
 	validateSignals(s, wf, add)
 
+	for i, id := range s.Criteria {
+		if !criterionRe.MatchString(id) {
+			add("criteria["+strconv.Itoa(i)+"]", "%q is not a criterion id: write K and one to three digits, as K1", id)
+		}
+	}
+
 	if s.Expect != nil {
 		validateExpect(s.Expect, add)
 	}
 	return errors.Join(errs...)
 }
+
+var criterionRe = regexp.MustCompile(`^K[0-9]{1,3}$`)
 
 var signalNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 

@@ -8,6 +8,7 @@ agents:
   klassifizieren: { returns: { kunde: "Müller GmbH", betrag: 12500, email: "buchhaltung@mueller.example" } }
 answers:
   approvals: { "approve:finance": expire }
+criteria: [K1, K3]
 expect:
   status: completed
   output: { status: abgelehnt }

@@ -101,6 +101,11 @@ type Scenario struct {
 	// sources to replay is the request's, so none of it lives here.
 	Shadow *Shadow `json:"shadow,omitempty"`
 	Expect *Expect `json:"expect,omitempty"`
+	// Criteria are the acceptance criteria (K1, K2, ...) of an authoring case
+	// this scenario is evidence for. The runner ignores them: only the
+	// proposal check reads them, to see that every criterion has a passing
+	// scenario.
+	Criteria []string `json:"criteria,omitempty"`
 }
 
 // Shadow is the scenario's part of a shadow run.

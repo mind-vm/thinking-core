@@ -80,6 +80,18 @@ func ParseWorkflow(code string) (*ast.Program, *ast.BlockStatement, error) {
 	return prog, body, nil
 }
 
+// CodeOffset is the byte offset in the author's code of a position in the
+// program ParseWorkflow returned. The wrapper's first line is a different
+// length for the plain and the async parse, so the offset is read off the
+// program's own source rather than assumed; a caller that splices code by an
+// AST span (the counter-tests) would otherwise cut at the wrong byte once a
+// script uses await.
+func CodeOffset(prog *ast.Program, idx file.Idx) int {
+	src := prog.File.Source()
+	nl := strings.IndexByte(src, '\n')
+	return int(idx) - 1 - (nl + 1)
+}
+
 func checkWorkflow(code string, agents map[string]bool) error {
 	prog, body, err := ParseWorkflow(code)
 	if err != nil {

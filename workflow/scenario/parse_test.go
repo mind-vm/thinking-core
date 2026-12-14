@@ -300,3 +300,21 @@ func TestParseWorldHoldsAnyJSON(t *testing.T) {
 		t.Error("absent key present")
 	}
 }
+
+func TestCriteria_ParsedAndValidated(t *testing.T) {
+	ok := "name: a\nworkflow: w\ninput: {}\ncriteria: [K1, K12, K123]\n"
+	s, err := Parse([]byte(ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(); err != nil || len(s.Criteria) != 3 {
+		t.Fatalf("criteria %v: %v", s.Criteria, err)
+	}
+	for _, bad := range []string{"K", "k1", "K1234", "1", "K1 ", "X1"} {
+		s := &Scenario{Name: "a", Workflow: "w", Input: []byte(`{}`), Criteria: []string{bad}}
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), "criteria[0]") {
+			t.Errorf("criterion %q: err = %v, want a criteria[0] error", bad, err)
+		}
+	}
+}

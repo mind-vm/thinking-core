@@ -11,6 +11,7 @@ answers:
   approvals: { "approve:finance": approve }
 signals:
   - { name: zahlungseingang, at: 5d, payload: { rechnung: R-0001 } }
+criteria: [K1]
 expect:
   status: completed
   stages: [prüfung, rechnung, versand, zahlung]

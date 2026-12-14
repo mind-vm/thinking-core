@@ -10,6 +10,7 @@ agents:
   anschreiben: { returns: { text: "Guten Tag, anbei Ihre Rechnung R-0001." } }
 signals:
   - { name: zahlungseingang, at: 10d, payload: { rechnung: R-0001 } }
+criteria: [K2, K5]
 expect:
   status: completed
   stages: [prüfung, rechnung, versand, zahlung]
