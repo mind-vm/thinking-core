@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mind-vm/thinking-core/workflow"
@@ -163,15 +164,69 @@ func runShadow(ctx context.Context, args []string, stdout, stderr io.Writer, opt
 }
 
 // shadowRunLines is the one place a run is written as text for the person at
-// the terminal: the verdict line, then what the run replayed. A comparison with
-// the real instance's outcome belongs after these lines.
+// the terminal: the verdict line, what the run replayed, and one compact line
+// of how it parted from that instance.
 func shadowRunLines(name string, r scenario.Result) []string {
 	lines := []string{runLine(name, r)}
 	if r.Source != nil {
 		lines = append(lines, fmt.Sprintf("  replayed instance %s (v%d, created %s)",
 			r.Source.InstanceID, r.Source.Version, r.Source.CreatedAt.Format(time.RFC3339)))
 	}
+	if r.Diff != nil {
+		lines = append(lines, "  "+diffLine(r.Diff))
+	}
 	return lines
+}
+
+// diffLine is the shadow diff in one line. It names only what the diff holds:
+// whether the real instance's lists were clipped is not part of it.
+func diffLine(d *scenario.ShadowDiff) string {
+	parts := []string{"status " + d.Status.Real + " -> " + d.Status.Shadow}
+	if d.Status.Real == d.Status.Shadow {
+		parts[0] = "status " + d.Status.Real + " (same)"
+	}
+	switch {
+	case d.FirstCallDifference != nil:
+		c := d.FirstCallDifference
+		parts = append(parts, fmt.Sprintf("calls differ at %d (real %s, shadow %s)", c.Index, callName(c.Real), callName(c.Shadow)))
+	case d.CallsSame:
+		parts = append(parts, "calls same")
+	default:
+		parts = append(parts, "calls differ")
+	}
+	if d.OutputSame != nil && !*d.OutputSame {
+		parts = append(parts, "output differs")
+	}
+	if e := d.Effects; len(e.OnlyReal) == 0 && len(e.OnlyShadow) == 0 {
+		parts = append(parts, "effects same")
+	} else {
+		parts = append(parts, fmt.Sprintf("effects only_real %d (%s), only_shadow %d (%s)",
+			len(e.OnlyReal), effectNames(e.OnlyReal), len(e.OnlyShadow), effectNames(e.OnlyShadow)))
+	}
+	if d.Incomplete {
+		parts = append(parts, "incomplete (the real instance had not ended)")
+	}
+	return "diff: " + strings.Join(parts, "; ")
+}
+
+// callName shows a side with no call at that position, which the diff leaves
+// as an empty name, as a word rather than as nothing.
+func callName(n string) string {
+	if n == "" {
+		return "none"
+	}
+	return n
+}
+
+func effectNames(es []scenario.RealEffect) string {
+	names := make([]string, 0, len(es))
+	for _, e := range es {
+		names = append(names, e.Name)
+	}
+	if len(names) == 0 {
+		return "-"
+	}
+	return strings.Join(names, ", ")
 }
 
 // windowTime reads an RFC 3339 time, or a duration meaning that long before

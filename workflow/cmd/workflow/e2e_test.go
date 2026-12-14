@@ -1360,6 +1360,9 @@ func TestShadowCLI(t *testing.T) {
 	if !strings.Contains(errs, "pong run 1: pass completed") || !strings.Contains(errs, src.ID) {
 		t.Errorf("stderr = %q: one line per run, naming the replayed instance", errs)
 	}
+	if !strings.Contains(errs, "diff: status completed (same)") {
+		t.Errorf("stderr = %q: the diff against the real instance is printed", errs)
+	}
 	if strings.TrimSpace(out) != "" {
 		t.Errorf("--out given, stdout = %q", out)
 	}
