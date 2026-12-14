@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -47,6 +48,12 @@ func (e *Engine) CreatePrincipal(ctx context.Context, tenantID, name string, rol
 		return Principal{}, "", errors.New("workflow: a principal needs a name")
 	}
 	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return Principal{}, "", err
+	}
+	if strings.HasPrefix(name, agentActorPrefix) {
+		return Principal{}, "", fmt.Errorf("workflow: a principal's name may not start with %q: that names an agent in the record", agentActorPrefix)
+	}
+	if err := checkRoleCombination(roles); err != nil {
 		return Principal{}, "", err
 	}
 	var raw [32]byte
@@ -93,4 +100,21 @@ func (e *Engine) RevokePrincipal(ctx context.Context, tenantID, name string) err
 // mayDecide reports whether the actor holds one of the roles.
 func (a Actor) mayDecide(roles []string) bool {
 	return a.Admin || slices.ContainsFunc(a.Roles, func(r string) bool { return slices.Contains(roles, r) })
+}
+
+// checkRoleCombination refuses the roles that must not meet on one token. The
+// author writes and proposes; whoever can publish, or read what production
+// did, must not also be the one whose proposal is judged. A tenant that wants
+// one person to do both holds two principals, and the record says which one
+// acted.
+func checkRoleCombination(roles []string) error {
+	if !slices.Contains(roles, AuthorRole) {
+		return nil
+	}
+	for _, other := range []string{PublisherRole, ShadowRole} {
+		if slices.Contains(roles, other) {
+			return invalidf("a principal cannot hold %s and %s: what one writes the other must judge", AuthorRole, other)
+		}
+	}
+	return nil
 }
