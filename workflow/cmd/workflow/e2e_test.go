@@ -1439,3 +1439,146 @@ func TestShadowCLI(t *testing.T) {
 		t.Errorf("help does not list shadow: %v", err)
 	}
 }
+
+// TestReplayCLI replays an ended workflow instance through the real binary,
+// with no model: unchanged code follows the record, a draft that calls the same
+// function with other arguments leaves it, and the report is private. The
+// binary that knows the host's pack replays it; the stock one refuses it, as
+// the API's engine would not.
+func TestReplayCLI(t *testing.T) {
+	st := newStackOn(t, "", "", fakellm.NewByModel(t, nil))
+	base := st.server()
+	worker := st.worker(nil)
+
+	code := `const r = countWrite("a"); return {r};`
+	def := map[string]any{"kind": "workflow", "code": code, "packs": []string{"countWrite"}}
+	if c := st.api(base, "PUT", "/v1/definitions/wf", def, nil); c != 201 {
+		t.Fatalf("PUT = %d", c)
+	}
+	var src struct{ ID string }
+	if c := st.api(base, "POST", "/v1/agents", map[string]any{"definition": "wf", "input": map[string]any{}}, &src); c != 201 {
+		t.Fatalf("start = %d", c)
+	}
+	st.waitStatus(base, src.ID, "completed", wait)
+	writes := count(t, st.counts, "countWrite")
+
+	dir := t.TempDir()
+	scn := filepath.Join(dir, "r.yaml")
+	if err := os.WriteFile(scn, []byte("name: rp\nworkflow: wf\nreplay: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"replay", "--tenant", st.tenant, "--scenario", scn, "--instance", src.ID, "--wait", "30s"}
+
+	// A report already there with a loose mode ends up private: it is production data.
+	rep := filepath.Join(dir, "rep.json")
+	if err := os.WriteFile(rep, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, err := st.runBin(st.countBin, append(args, "--out", rep)...)
+	if err != nil || exitCode(err) != 0 {
+		t.Fatalf("replay: %v\n%s", err, errs)
+	}
+	if !strings.Contains(errs, "rp run 1: pass completed") || !strings.Contains(errs, src.ID) ||
+		!strings.Contains(errs, "replay: matches the record (1 calls)") || !strings.Contains(errs, "diff: status completed (same)") {
+		t.Errorf("stderr = %q: the run line, the instance, where it stands against the record and the diff", errs)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("--out given, stdout = %q", out)
+	}
+	if fi, err := os.Stat(rep); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("--out mode = %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+	raw, err := os.ReadFile(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Runs []struct {
+			Source *struct {
+				InstanceID string `json:"instance_id"`
+			}
+			Replay *struct{ Recorded, Answered int }
+		}
+	}
+	if err := json.Unmarshal(raw, &report); err != nil || len(report.Runs) != 1 || report.Runs[0].Source == nil ||
+		report.Runs[0].Source.InstanceID != src.ID || report.Runs[0].Replay == nil || report.Runs[0].Replay.Answered != 1 {
+		t.Fatalf("report = %v %s", err, raw)
+	}
+	if n := count(t, st.counts, "countWrite"); n != writes {
+		t.Errorf("the replay called the pack %d times", n-writes)
+	}
+
+	// --workflow names it without a file; a window finds the instance.
+	if _, errs, err := st.runBin(st.countBin, "replay", "--tenant", st.tenant, "--workflow", "wf@1", "--since", "1h", "--wait", "30s"); err != nil ||
+		!strings.Contains(errs, "matches the record") {
+		t.Errorf("--workflow with a window: %v\n%s", err, errs)
+	}
+
+	// A draft that asks for something else leaves the record, and the exit says so.
+	v2 := filepath.Join(dir, "v2.json")
+	b, _ := json.Marshal(map[string]any{"id": "wf", "kind": "workflow", "code": `const r = countWrite("b"); return {r};`, "packs": []string{"countWrite"}})
+	if err := os.WriteFile(v2, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errs, err = st.runBin(st.countBin, append(args, "--definition", v2)...)
+	if exitCode(err) != 1 || !strings.Contains(errs, "replay: leaves the record at call 0 (was countWrite with other arguments, now countWrite)") {
+		t.Errorf("draft: err %v, stderr %q", err, errs)
+	}
+
+	var list struct {
+		Replays []struct{ ID string } `json:"replays"`
+	}
+	if c := st.api(base, "GET", "/v1/replays", nil, &list); c != 200 || len(list.Replays) != 3 {
+		t.Errorf("list = %d %+v", c, list)
+	}
+	var shadows struct {
+		ShadowRuns []struct{ ID string } `json:"shadow_runs"`
+	}
+	if c := st.api(base, "GET", "/v1/shadow-runs", nil, &shadows); c != 200 || len(shadows.ShadowRuns) != 0 {
+		t.Errorf("a replay in the shadow list: %d %+v", c, shadows)
+	}
+
+	for what, tc := range map[string]struct {
+		args []string
+		want string
+		code int
+	}{
+		"no source":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf"}, "a replay needs ended instances", 3},
+		"no workflow": {[]string{"replay", "--tenant", st.tenant}, "usage: workflow replay", 2},
+		"both":        {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--scenario", scn}, "usage: workflow replay", 2},
+		"limit alone": {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--limit", "3"}, "--limit needs --since", 2},
+		"both forms":  {append(append([]string{}, args...), "--since", "24h"), "instances or a window", 2},
+		"bad since":   {[]string{"replay", "--tenant", st.tenant, "--workflow", "wf", "--since", "yesterday"}, "--since", 2},
+	} {
+		if _, errs, err := st.runBin(st.countBin, tc.args...); exitCode(err) != tc.code || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: err %v, stderr %q, want exit %d and %q", what, err, errs, tc.code, tc.want)
+		}
+	}
+	if _, errs, err := st.runBin(st.realBin, args...); exitCode(err) != 3 || !strings.Contains(errs, "countWrite") {
+		t.Errorf("stock binary with a host pack: err %v, stderr %q, want the pack refused", err, errs)
+	}
+	if out, _, err := st.runBin(st.realBin, "help"); err != nil || !strings.Contains(out, "replay --tenant") {
+		t.Errorf("help does not list replay: %v", err)
+	}
+
+	// With no worker the runs never finish: --wait runs out, exit 3, and the
+	// replay stays queued. The worker is the one this test started.
+	_ = worker.cmd.Process.Signal(os.Interrupt)
+	<-worker.done
+	_, errs, err = st.runBin(st.countBin, "replay", "--tenant", st.tenant, "--workflow", "wf", "--instance", src.ID, "--wait", "1s")
+	if exitCode(err) != 3 || !strings.Contains(errs, "it goes on") {
+		t.Errorf("no worker: err %v, stderr %q, want exit 3 and the replay going on", err, errs)
+	}
+}
+
+// exitCode is the status a finished command ended with: 0 for no error.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	if err != nil {
+		return -1
+	}
+	return 0
+}

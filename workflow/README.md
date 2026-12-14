@@ -45,6 +45,7 @@ beside it).
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
 | `tenant shadow-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's shadow runs may spend on a real model each month; unset, every shadow run is refused |
 | `shadow --tenant ID --scenario F [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F]` | replays real instances through a scenario with a `shadow:` block on the real model (needs a worker); report JSON on stdout, one line per run on stderr |
+| `replay --tenant ID (--scenario F \| --workflow ID[@V]) [--definition F] [--instance ID]... \| [--since 24h --until T --limit N] [--wait 60s] [--out F]` | runs a workflow again over ended instances, answered from what each recorded, with no model and no real system (needs a worker); report JSON on stdout (or `--out`, mode 0600), one line per run on stderr saying whether it matches the record or where it leaves it; exits 0 when every run matches the record, 1 when a run left it or failed, 2 for usage, 3 for an engine error or when `--wait` ran out |
 | `definition put --tenant ID --file F` | publishes a new version (an agent, or a workflow: `kind`, `code_file`, `agents`) |
 | `triggers list --tenant ID --definition X` | a workflow's cron triggers: next slot, source version and the last runs |
 | `triggers next --tenant ID --definition X [-n 5]` or `--file F` | the next times each cron trigger fires, so a schedule can be read before it runs (offline with `--file`) |
@@ -380,6 +381,10 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/shadow-runs/{id}?wait=30s` | as a simulation, plus `sources`, `hosts`, `cost_micros` (what the model calls cost so far) and `expires_at`; each run in the report names its replayed instance under `source`. `404` unknown, another tenant's, or not a shadow run |
 | `GET /v1/shadow-runs` | the tenant's shadow runs, newest first, without reports |
 | `DELETE /v1/shadow-runs/{id}` | deletes the run and its report now; `204`. What it spent stays in the month's ledger |
+| `POST /v1/replays` | `{scenario: {...}` or `scenario_yaml: "..."` (with a `replay:` block), `definition?` (a draft to replay instead of the published version), `instances?` (up to 50 ended instance ids) or `window?: {since, until, limit?}`; one of the two`}`; `202`. `400` for a scenario without a replay block, no source, a waiting or running instance or a bad source; `404` for an instance that is not the tenant's; `429` over `MaxActiveSimulations`; `403` without the tenant token, the `replay` or the `shadow` role. A `replay:` block posted to `/v1/simulations` or `/v1/shadow-runs` is `400` with a pointer here |
+| `GET /v1/replays/{id}?wait=30s` | as a simulation, plus `sources` and `expires_at`; each run in the report names its instance under `source`, how far the new code followed the record under `replay` (`recorded`, `answered`, the first `divergence`) and what it did differently under `diff`. `404` unknown, another tenant's, or not a replay (a replay id is `404` on `/v1/simulations/{id}`, its `/coverage` and `/v1/shadow-runs/{id}`) |
+| `GET /v1/replays` | `{replays: [...]}`, the tenant's, newest first, without reports |
+| `DELETE /v1/replays/{id}` | deletes the replay and its report now; `204` |
 | `GET /healthz` | no token |
 
 **Proposal check.** `workflow propose-check --file def.json --scenarios DIR --criteria FILE
@@ -426,6 +431,17 @@ Give the role to people who may read production data, not to an authoring
 assistant. The operator sets the tenant's monthly budget with
 `workflow tenant shadow-budget`; the API has no route for it. A report expires
 after `Options.ShadowRetention` (default 14 days) and can be deleted sooner.
+
+**Replays.** A replay runs a workflow again over ended instances and reports
+where the new code leaves what each one did. The record of the instance
+answers it: its input, signals, approvals, children and function results, so
+no model and no real system is asked. It is a simulation row of kind `replay`,
+sharing the queue and `MaxActiveSimulations`. It holds production data, so it
+is for the tenant token and the `replay` or `shadow` role, never the
+`simulator` role: to a simulator a replay does not exist, on `/v1/simulations`
+and `/coverage` alike. The engine checks the same rule, so the guard on the
+routes is not the only line. A report expires after `Options.ReplayRetention`
+(default 14 days) and can be deleted sooner.
 
 **Stream.** Frames are `id: <events.id>`, `event: <type>`, `data: <agentrun.Event JSON>`,
 so a client of `agentloop serve` reads them unchanged. Besides the step types
