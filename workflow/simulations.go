@@ -346,6 +346,13 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		if !actor.Admin && !slices.Contains(actor.Roles, simulatorRole) {
 			return SimulationRecord{}, fmt.Errorf("%w: a model probe needs the tenant token or the %s role", ErrForbidden, simulatorRole)
 		}
+		// A draft names its own pricing, and the probe budget is counted in that
+		// pricing: a simulator could price it at a micro and spend the operator's
+		// key at the real rate. Children are always the tenant's published, pinned
+		// agents (simAgentDefs), so only the top-level draft needs this.
+		if (req.Definition != nil || len(req.Scenario.Definition) > 0) && !actor.Admin {
+			return SimulationRecord{}, fmt.Errorf("%w: a server-side probe of a draft needs the tenant token: the draft sets its own pricing, which the probe budget is counted in; probe a published version, or run it locally with `workflow simulate --probe`", ErrForbidden)
+		}
 	}
 	if req.Scenario.Case != nil {
 		// Refused for everyone, admin and replay included: the stored report

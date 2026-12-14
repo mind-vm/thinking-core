@@ -341,3 +341,35 @@ func TestProbeServer_EngineWithoutAModelClientGivesTheErrorText(t *testing.T) {
 		t.Errorf("%d requests", n)
 	}
 }
+
+// A draft sets its own pricing, and the budget is counted in it: only the
+// tenant token may probe one, whatever the simulator role allows.
+func TestProbeServer_DraftNeedsTheTenantToken(t *testing.T) {
+	s := newShadowAPI(t, nil, repeatReply(2, rightAnswer)...)
+	s.run()
+	s.probeBudget(100000)
+	ctx := context.Background()
+	draft := Definition{ID: "mine", Model: "m", Pricing: json.RawMessage(`{"input_micros_per_mtok":1,"output_micros_per_mtok":1}`)}
+	sc, _ := scenario.Parse([]byte(strings.Replace(serverProbe(2, 2), "agent: priced", "agent: mine", 1)))
+
+	_, err := s.eng.StartSimulation(ctx, s.tenant.ID, probeActor, SimulationRequest{Scenario: sc, Definition: &draft})
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "needs the tenant token") {
+		t.Fatalf("simulator + request draft: %v", err)
+	}
+	inline := serverProbe(2, 2) + "definition: {id: mine, model: m, pricing: {input_micros_per_mtok: 1, output_micros_per_mtok: 1}}\n"
+	inline = strings.Replace(inline, "agent: priced\n", "", 1)
+	if isc, perr := scenario.Parse([]byte(inline)); perr != nil {
+		t.Fatal(perr)
+	} else if _, err := s.eng.StartSimulation(ctx, s.tenant.ID, probeActor, SimulationRequest{Scenario: isc}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("simulator + inline draft: %v", err)
+	}
+	if n := s.count(`SELECT count(*) FROM simulations`); n != 0 || len(s.srv.Requests()) != 0 {
+		t.Fatalf("%d rows, %d model calls after refused drafts", n, len(s.srv.Requests()))
+	}
+	if _, err := s.eng.StartSimulation(ctx, s.tenant.ID, Actor{Name: "root", Admin: true}, SimulationRequest{Scenario: sc, Definition: &draft}); err != nil {
+		t.Errorf("admin + draft: %v", err)
+	}
+	if _, err := s.startProbe(probeActor, serverProbe(2, 2)); err != nil {
+		t.Errorf("simulator + published: %v", err)
+	}
+}
