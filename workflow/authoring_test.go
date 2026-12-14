@@ -560,7 +560,7 @@ func TestAuthoring_RetriedWritesAreTheSameWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev2, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"different"}, Interface{}, "rev-1")
+	rev2, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1")
 	if err != nil || rev2.CriteriaHash != rev1.CriteriaHash || len(rev2.Criteria) != 2 {
 		t.Fatalf("a retried revise: %+v, %v", rev2, err)
 	}
@@ -581,7 +581,7 @@ func TestAuthoring_RetriedWritesAreTheSameWrite(t *testing.T) {
 	if err != nil || len(a3.Criteria) != 3 {
 		t.Fatalf("a retried add after the confirmation: %d criteria, %v", len(a3.Criteria), err)
 	}
-	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, Interface{}, "rev-1"); err != nil {
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"one", "two"}, Interface{}, "rev-1"); err != nil {
 		t.Errorf("a retried revise after the confirmation: %v", err)
 	}
 	s1, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "sub-1")
@@ -700,5 +700,47 @@ func TestAuthoring_ConfirmSignalSaysItIsTheEngines(t *testing.T) {
 	sigs := r.signals(inst.ID)
 	if len(sigs) != 1 || sigs[0].Source != SourceEngine || sigs[0].SentBy != "pat" {
 		t.Fatalf("signals = %+v", sigs)
+	}
+}
+
+// A key names one request. Another kind of write, another body or another case
+// is refused, and the engine does it so that the assistant's own calls get it
+// too.
+func TestAuthoring_KeyBoundToKindAndBody(t *testing.T) {
+	r := newRig(t, nil)
+	ctx, tid := context.Background(), r.tenant.ID
+	c := r.openCase(authorActor)
+
+	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, "k"); err != nil || len(got.Criteria) != 3 {
+		t.Fatalf("retry: %d criteria, %v", len(got.Criteria), err)
+	}
+	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"y"}, "k"); !errors.Is(err, ErrIdempotencyReuse) || !errors.Is(err, ErrState) {
+		t.Errorf("other body: %v", err)
+	}
+	if _, err := r.eng.ReviseCriteria(ctx, tid, authorActor, c.ID, []string{"x"}, Interface{}, "k"); !errors.Is(err, ErrIdempotencyReuse) {
+		t.Errorf("other kind: %v", err)
+	}
+	if _, err := r.eng.SubmitScenarios(ctx, tid, authorActor, c.ID, []*scenario.Scenario{okScenario("a")}, "k"); !errors.Is(err, ErrIdempotencyReuse) {
+		t.Errorf("scenarios on an add key: %v", err)
+	}
+
+	spec := caseSpec("wf")
+	spec.IdempotencyKey = "open-k"
+	if _, err := r.eng.OpenCase(ctx, tid, authorActor, spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Intent = "another intent"
+	if _, err := r.eng.OpenCase(ctx, tid, authorActor, spec); !errors.Is(err, ErrIdempotencyReuse) {
+		t.Errorf("open with another body: %v", err)
+	}
+	// A row from before the fingerprints (null columns) matches by case alone.
+	if _, err := r.pool.Exec(ctx, `UPDATE authoring_writes SET kind = NULL, body_hash = NULL WHERE idem_key = 'k'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.AddCriteria(ctx, tid, authorActor, c.ID, []string{"y"}, "k"); err != nil {
+		t.Errorf("an old key row: %v", err)
 	}
 }

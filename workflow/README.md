@@ -385,7 +385,37 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/replays/{id}?wait=30s` | as a simulation, plus `sources` and `expires_at`; each run in the report names its instance under `source`, how far the new code followed the record under `replay` (`recorded`, `answered`, the first `divergence`) and what it did differently under `diff`. `404` unknown, another tenant's, or not a replay (a replay id is `404` on `/v1/simulations/{id}`, its `/coverage` and `/v1/shadow-runs/{id}`) |
 | `GET /v1/replays` | `{replays: [...]}`, the tenant's, newest first, without reports |
 | `DELETE /v1/replays/{id}` | deletes the replay and its report now; `204` |
+| `POST /v1/authoring/cases` | `{definition_id, intent, criteria: [text], interface?}`; `201`, the case with criteria numbered `K1...` and a `criteria_hash`. Role `author`. `Idempotency-Key` makes a retry the same case |
+| `GET /v1/authoring/cases[?status=]`, `GET /v1/authoring/cases/{id}` | the case (never code): criteria, interface, scenarios with who wrote them. Role `author` or `publisher` |
+| `PUT /v1/authoring/cases/{id}/criteria` | `{criteria, interface?}` replaces them while no person confirmed; `200`; `409` after. Role `author` |
+| `POST /v1/authoring/cases/{id}/criteria` | `{criteria: [text]}` appends; after the confirmation they are marked `added_after_freeze`; `201`. Role `author`. `Idempotency-Key` makes a retry add once |
+| `POST /v1/authoring/cases/{id}/criteria/confirm` | `{hash}`, the `criteria_hash` the person read; `200`; `409` when the criteria changed since. Role `publisher`, never together with `author`; not the one who opened the case |
+| `POST /v1/authoring/cases/{id}/scenarios` | `{scenario_yaml}` (one) or `{scenarios: [{...}]}`; `201`. Role `author`; `409` until the criteria are confirmed; `Idempotency-Key` as above |
+| `POST /v1/authoring/cases/{id}/proposals` | `{draft: {kind, code, agents, packs, ...}}`; `201`, status `checking`: the engine runs scenarios, coverage and counter-tests itself. Role `author`, and not one who wrote a scenario of the case (`403`). `Idempotency-Key` makes a retry the same proposal |
+| `GET /v1/proposals/{id}[?format=mermaid]` | the Vorlage a person reads: criteria with outcome, scenarios as stories, diff, widened rights, diagram, coverage, counter-tests; `format=mermaid` is the draft's diagram as text. Role `author` or `publisher` |
+| `POST /v1/proposals/{id}/publish` | the next version of the definition, in one transaction with the case closing; `200`. Role `publisher`, never together with `author`, and not the proposer; `409` unless `ready`, or when the base version moved (the proposal becomes `stale`) |
+| `POST /v1/proposals/{id}/decline` | `{reason}`; `200`; the case stays open. Role `publisher` |
+| `POST /v1/authoring/cases/{id}/close` | `200`; a publisher, the tenant token or the one who opened the case |
 | `GET /healthz` | no token |
+
+**Authoring.** The routes above under `/v1/authoring` and `/v1/proposals` are
+the HTTP face of [ADR-0034](../docs/adr/0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md):
+criteria first, a person's confirmation, scenarios by a second writer, a draft the
+engine checks itself, and a person who publishes. The tenant token passes every
+route; a principal needs `author` to write and `publisher` to decide, and
+`CreatePrincipal` refuses both on one principal. The roles are checked in the
+engine as well as on the route, so the in-process assistant is bound the same
+way. `author` is not `simulator` and not `shadow`: it reads no shadow run.
+Every write that takes an `Idempotency-Key` is bound to its kind and body (a reuse for another request is `409`; keys starting `agent:` are `400`, reserved for the assistant) and claimed in its own transaction;
+confirm, publish, decline and close are idempotent by state instead. The CLI,
+direct to the database as the tenant's administrator (`cli`):
+`workflow case list|show|confirm|close --tenant ID [--case ID] [--hash H]` and
+`workflow proposal list|show|publish|decline --tenant ID [--proposal ID]` (list without `--case` covers the newest 1000 cases), where
+`show` prints JSON, `--text` a page to read, `--format mermaid` the diagram. The
+engine's rule that the one who opened a case does not confirm it holds for
+administrators too: the tenant token over the API cannot confirm a case it
+opened itself (same name, `tenant` or `tenant:<X-Actor>`), while `cli` is a name
+of its own, so the CLI can confirm what the API opened. For a person, use a principal with the `publisher` role.
 
 **Proposal check.** `workflow propose-check --file def.json --scenarios DIR --criteria FILE
 [--definitions DIR]` judges a draft the way the engine will judge a proposal (Phase 2.6), offline: every

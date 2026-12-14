@@ -889,3 +889,18 @@ func TestReview_SaysWhenThePolicyChangedSinceTheCheck(t *testing.T) {
 		t.Errorf("changed policy: %v %q", rv.PolicyChanged, rv.Widened)
 	}
 }
+
+func TestPropose_KeyBoundToBody(t *testing.T) {
+	ar := newAuthoringRig(t)
+	ctx, tid := context.Background(), ar.tenant.ID
+	if _, err := ar.eng.Propose(ctx, tid, proposer, ar.kase.ID, draftJSON(t, checkCode, nil), "pk"); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Replace(checkCode, "> 10", "> 11", 1)
+	if _, err := ar.eng.Propose(ctx, tid, proposer, ar.kase.ID, draftJSON(t, other, nil), "pk"); !errors.Is(err, ErrIdempotencyReuse) {
+		t.Errorf("a key reused for another draft: %v", err)
+	}
+	if _, err := ar.eng.DeclineProposal(ctx, tid, Actor{Name: "x", Roles: []string{PublisherRole, AuthorRole}}, uuid.NewString(), "no"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("decline by an author: %v", err)
+	}
+}

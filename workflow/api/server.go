@@ -104,6 +104,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/replays", s.replayGuard(s.listReplays))
 	mux.HandleFunc("GET /v1/replays/{id}", s.replayGuard(s.getReplay))
 	mux.HandleFunc("DELETE /v1/replays/{id}", s.replayGuard(s.deleteReplay))
+	s.authoringRoutes(mux)
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))
@@ -132,7 +133,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, workflow.ErrState):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, workflow.ErrInvalidDefinition):
+	case errors.Is(err, workflow.ErrInvalidDefinition), errors.Is(err, workflow.ErrUnknownPack):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		s.log.Error("workflow/api: request failed", "error", err)
