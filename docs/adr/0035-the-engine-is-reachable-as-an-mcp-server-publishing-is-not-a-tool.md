@@ -1,7 +1,7 @@
 # ADR-0035: The engine is reachable as an MCP server; publishing is not a tool
 
-- **Status:** Exploring
-- **Confidence:** Low — written before the build; nothing here has met a real MCP client or a real tenant's token
+- **Status:** Working
+- **Confidence:** Medium — built and reviewed; the built binary was driven by a real MCP client against Postgres (start, signal, pause, resume, kill, refusals); not yet used by a coding agent on a real tenant
 - **Decided:** 2026-12-14
 - **Last reviewed:** 2026-12-14
 - **Consumers:** the workflow engine's start path (`StartSpec`, the `agents`
@@ -173,3 +173,11 @@ resume and kill. A layer that calls the engine in process gets none of them.
 
 - 2026-12-14 — Written before the build (Phase 2.7 PR0). Status moves to
   Working when the build ships.
+- 2026-12-14 — Built (PR #151 to #155). From the reviews: exported cases are
+  refused by server-side simulations for every actor, admin included, because
+  the stored report is readable by the simulator role; the scenarios tier is
+  pinned by a behavioural test (exactly four tools, no code in any answer),
+  not only by a golden file; an MCP start's first step says "(started over
+  MCP)"; tool arguments are decoded from the bytes as sent, so large numbers
+  and `null` arrive exactly (the SDK's typed registration rounds them); a
+  panic in a tool is an internal error, not the end of the session.
