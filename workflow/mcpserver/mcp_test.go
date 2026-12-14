@@ -79,6 +79,8 @@ func (r *rig) insertSim(kind, status, failure string) string {
 // sampleArgs are valid arguments for every tool, so a test that calls them all
 // reaches the guard and not the schema check. A tool without an entry fails
 // TestEveryToolHasSampleArgs.
+const noCase = "00000000-0000-0000-0000-0000000000aa"
+
 func sampleArgs(f fixture) map[string]any {
 	return map[string]any{
 		"definitions_list":    map[string]any{},
@@ -92,6 +94,22 @@ func sampleArgs(f fixture) map[string]any {
 		"simulations_list":    map[string]any{},
 		"simulation_get":      map[string]any{"id": f.sim},
 		"simulation_coverage": map[string]any{"id": f.sim},
+
+		"catalog":          map[string]any{},
+		"cases_list":       map[string]any{},
+		"open_case":        map[string]any{"definition": "wf", "intent": "i", "criteria": []string{"c"}},
+		"revise_criteria":  map[string]any{"case_id": noCase, "criteria": []string{"c"}},
+		"add_criteria":     map[string]any{"case_id": noCase, "criteria": []string{"c"}},
+		"case_info":        map[string]any{"case_id": noCase},
+		"check_workflow":   map[string]any{"case_id": noCase, "draft": map[string]any{"code": "return 1;"}},
+		"simulate":         map[string]any{"case_id": noCase, "draft": map[string]any{"code": "return 1;"}},
+		"coverage":         map[string]any{"case_id": noCase, "draft": map[string]any{"code": "return 1;"}},
+		"propose_workflow": map[string]any{"case_id": noCase, "draft": map[string]any{"code": "return 1;"}},
+		"proposal_get":     map[string]any{"id": noCase},
+		"start_simulation": map[string]any{"scenario": map[string]any{"name": "s", "workflow": "wf", "expect": map[string]any{"status": "completed"}}},
+		"case_brief":       map[string]any{"case_id": noCase},
+		"check_scenario":   map[string]any{"scenario": map[string]any{"name": "s"}},
+		"submit_scenarios": map[string]any{"case_id": noCase, "scenarios": []any{map[string]any{"name": "s"}}},
 	}
 }
 
@@ -125,7 +143,7 @@ func TestEveryToolRefusesWithoutItsRole(t *testing.T) {
 	// author opens the read tier but is not a simulator: only the simulation
 	// tools are refused.
 	cs := r.connect(r.principal("writer", workflow.AuthorRole), TierRead)
-	for _, tl := range allTools() {
+	for _, tl := range tierTools(TierRead) {
 		text, isErr := call(t, cs, tl.name, args[tl.name])
 		needsSim := slices.Contains(toolGuards[tl.name].All, simulatorRole)
 		if needsSim != isErr {
@@ -142,11 +160,21 @@ func TestEveryToolRefusesWithoutItsRole(t *testing.T) {
 	if _, err := r.pool.Exec(context.Background(), `UPDATE principals SET roles = '{}' WHERE name = 'sim'`); err != nil {
 		t.Fatal(err)
 	}
-	for _, tl := range allTools() {
+	for _, tl := range tierTools(TierRead) {
 		if text, isErr := call(t, cs, tl.name, args[tl.name]); !isErr || !strings.Contains(text, "needs") {
 			t.Errorf("%s without roles: %q error=%v, want a refusal", tl.name, text, isErr)
 		}
 	}
+}
+
+func tierTools(tier string) []tool {
+	var out []tool
+	for _, tl := range allTools() {
+		if tl.tier == tier {
+			out = append(out, tl)
+		}
+	}
+	return out
 }
 
 func TestRevokedTokenRefusedOnTheNextCall(t *testing.T) {
@@ -477,7 +505,8 @@ func TestErrorMapping(t *testing.T) {
 // reviewer should see: none of them may publish, decide, answer or replay.
 func TestEngineAPIMethodSetIsTheAllowList(t *testing.T) {
 	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "ListAgents", "AgentCounts",
-		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationCoverage"}
+		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationCoverage",
+		"AuthorTools", "StartSimulation", "Review"}
 	typ := reflect.TypeFor[engineAPI]()
 	var got []string
 	for i := 0; i < typ.NumMethod(); i++ {

@@ -1,0 +1,322 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mind-vm/thinking-core/workflow"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
+)
+
+// The author and scenarios tiers are the `author` and `author.scenarios`
+// packs for a person's token. Everything they do goes through
+// workflow.AuthorTools, whose method set is pinned to what the assistant may
+// do, so a tool here cannot grow into publishing or confirming by accident.
+
+func authorTools() []tool {
+	reg := func(name, desc string, readOnly bool, install func(s *server, srv *sdk.Server, t tool)) tool {
+		return tool{name: name, tier: TierAuthor, description: desc, readOnly: readOnly, install: install}
+	}
+	return []tool{
+		reg("catalog", "What a draft may name: agents, capabilities, effects and roles of this tenant.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.catalog) }),
+		reg("cases_list", "List the tenant's authoring cases, optionally by status.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.casesList) }),
+		reg("open_case", "Open an authoring case for a workflow: the intent, the criteria a person will confirm, and the interface the draft must keep. Nothing is built until a person confirms the criteria. Pass idempotency_key to make a retry the same case.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.openCase) }),
+		reg("revise_criteria", "Replace a case's criteria and, when given, its interface. A person must confirm again. Pass idempotency_key to make a retry the same write.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.reviseCriteria) }),
+		reg("add_criteria", "Append criteria to a case. Pass idempotency_key to make a retry the same write.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.addCriteria) }),
+		reg("case_info", "A case as the author sees it: criteria, interface, scenarios by name, the base code to change and what the engine's check said.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.caseInfo) }),
+		reg("check_workflow", "What a proposal would refuse about a draft, before any scenario runs. Needs a confirmed case.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.checkWorkflow) }),
+		reg("simulate", "Run the case's scenarios against a draft in this process. Needs the simulator role and a confirmed case.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.simulate) }),
+		reg("coverage", "Run the proposal check's mutation test over a draft: which behaviour no scenario notices. Needs the simulator role and a confirmed case.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.coverage) }),
+		reg("propose_workflow", "Store the draft as the next revision of the case's proposal and queue the engine's check. A person publishes; this does not. The one who wrote the case's scenarios cannot propose. Pass idempotency_key to make a retry the same proposal.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.proposeWorkflow) }),
+		reg("proposal_get", "A proposal as its reviewer sees it: the check result, blockers, coverage, the diff against the base and what widened.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.proposalGet) }),
+		reg("start_simulation", "Queue a simulation of one scenario against the stored workflow version it names, and return it as queued; read it with simulation_get. Needs the simulator role. A scenario exported from production, a replay or a shadow run is refused.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.startSimulation) }),
+	}
+}
+
+func scenariosTools() []tool {
+	reg := func(name, desc string, readOnly bool, install func(s *server, srv *sdk.Server, t tool)) tool {
+		return tool{name: name, tier: TierScenarios, description: desc, readOnly: readOnly, install: install}
+	}
+	return []tool{
+		reg("catalog", "What a scenario may name: agents, capabilities, effects and roles of this tenant.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.catalog) }),
+		reg("case_brief", "A case as the scenario writer sees it: criteria, interface and the scenarios so far. Never the code or its hash.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.caseBrief) }),
+		reg("check_scenario", "Check one scenario (an object, or its YAML text) against the rules a proposal's check applies, without storing it.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.checkScenario) }),
+		reg("submit_scenarios", "Append scenarios to a confirmed case. Pass idempotency_key to make a retry the same write.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.submitScenarios) }),
+	}
+}
+
+type caseArgs struct {
+	CaseID string `json:"case_id" jsonschema:"the case id"`
+}
+
+type keyed struct {
+	Key string `json:"idempotency_key,omitempty" jsonschema:"makes a retry the same write; reuse it only to retry"`
+}
+
+type draftArgs struct {
+	CaseID string         `json:"case_id" jsonschema:"the case id"`
+	Draft  map[string]any `json:"draft" jsonschema:"the workflow: {description, code, agents, packs, allow_irreversible?, limits?}; leave kind out"`
+}
+
+func (s *server) tools(c caller) (*workflow.AuthorTools, error) {
+	return s.eng.AuthorTools(c.tenant, c.actor)
+}
+
+func (s *server) catalog(ctx context.Context, c caller, _ none) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.Catalog(ctx)
+}
+
+type casesListArgs struct {
+	Status string `json:"status,omitempty" jsonschema:"only cases in this status"`
+}
+
+func (s *server) casesList(ctx context.Context, c caller, in casesListArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	list, err := t.Cases(ctx, in.Status)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"cases": nonNil(list[:min(len(list), maxList)])}, nil
+}
+
+type openCaseArgs struct {
+	keyed
+	Definition string         `json:"definition" jsonschema:"the workflow the case changes"`
+	Intent     string         `json:"intent" jsonschema:"what should change and why"`
+	Criteria   []string       `json:"criteria" jsonschema:"what a person must be able to rely on afterwards"`
+	Interface  map[string]any `json:"interface,omitempty" jsonschema:"{input?, agents, signals, stages, roles, effects} the draft keeps"`
+}
+
+func (s *server) openCase(ctx context.Context, c caller, in openCaseArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	iface, err := interfaceOf(in.Interface)
+	if err != nil {
+		return nil, err
+	}
+	return t.OpenCase(ctx, workflow.OpenCaseSpec{DefinitionID: in.Definition, Intent: in.Intent, Criteria: in.Criteria, Interface: iface}, in.Key)
+}
+
+// interfaceOf is strict, as the pack's is: a misspelt field would otherwise
+// quietly leave the interface the model thought it had set empty.
+func interfaceOf(m map[string]any) (workflow.Interface, error) {
+	var out workflow.Interface
+	if m == nil {
+		return out, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return out, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return out, fmt.Errorf("%w: interface: %v; pass {input?, agents, signals, stages, roles, effects}", workflow.ErrInvalid, err)
+	}
+	return out, nil
+}
+
+type reviseArgs struct {
+	keyed
+	CaseID    string         `json:"case_id" jsonschema:"the case id"`
+	Criteria  []string       `json:"criteria" jsonschema:"the complete new list"`
+	Interface map[string]any `json:"interface,omitempty" jsonschema:"the new interface; omit to keep it"`
+}
+
+func (s *server) reviseCriteria(ctx context.Context, c caller, in reviseArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	var iface *workflow.Interface
+	if in.Interface != nil {
+		i, err := interfaceOf(in.Interface)
+		if err != nil {
+			return nil, err
+		}
+		iface = &i
+	}
+	return t.ReviseCriteria(ctx, in.CaseID, in.Criteria, iface, in.Key)
+}
+
+type addArgs struct {
+	keyed
+	CaseID   string   `json:"case_id" jsonschema:"the case id"`
+	Criteria []string `json:"criteria" jsonschema:"criteria to append"`
+}
+
+func (s *server) addCriteria(ctx context.Context, c caller, in addArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.AddCriteria(ctx, in.CaseID, in.Criteria, in.Key)
+}
+
+func (s *server) caseInfo(ctx context.Context, c caller, in caseArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.CaseInfo(ctx, in.CaseID)
+}
+
+func (s *server) caseBrief(ctx context.Context, c caller, in caseArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.Brief(ctx, in.CaseID)
+}
+
+func (s *server) checkWorkflow(ctx context.Context, c caller, in draftArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.CheckWorkflow(ctx, in.CaseID, in.Draft)
+}
+
+type simulateArgs struct {
+	draftArgs
+	Scenarios []string `json:"scenarios,omitempty" jsonschema:"names of the case's scenarios to run; omit for all, at most 20"`
+	Runs      int      `json:"runs,omitempty" jsonschema:"runs per scenario, 1 to 3; default 1"`
+}
+
+func (s *server) simulate(ctx context.Context, c caller, in simulateArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.Simulate(ctx, in.CaseID, in.Draft, in.Scenarios, in.Runs)
+}
+
+func (s *server) coverage(ctx context.Context, c caller, in draftArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.Coverage(ctx, in.CaseID, in.Draft)
+}
+
+type proposeArgs struct {
+	keyed
+	draftArgs
+}
+
+func (s *server) proposeWorkflow(ctx context.Context, c caller, in proposeArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.Propose(ctx, in.CaseID, in.Draft, in.Key)
+}
+
+type proposalArgs struct {
+	ID string `json:"id" jsonschema:"the proposal id"`
+}
+
+func (s *server) proposalGet(ctx context.Context, c caller, in proposalArgs) (any, error) {
+	// Review has its own role check; the guard above it is this package's.
+	return s.eng.Review(ctx, c.tenant, c.actor, in.ID)
+}
+
+type startSimArgs struct {
+	Scenario any `json:"scenario" jsonschema:"one scenario: an object, or its YAML text; it names the stored workflow version it runs against"`
+	Runs     int `json:"runs,omitempty" jsonschema:"runs, 1 up to the engine's limit; default 1"`
+}
+
+func (s *server) startSimulation(ctx context.Context, c caller, in startSimArgs) (any, error) {
+	sc, err := scenarioFrom(in.Scenario)
+	if err != nil {
+		return nil, fmt.Errorf("%w: scenario: %v", workflow.ErrInvalid, err)
+	}
+	rec, err := s.eng.StartSimulation(ctx, c.tenant, c.actor, workflow.SimulationRequest{Scenario: sc, Runs: in.Runs})
+	if err != nil {
+		return nil, err
+	}
+	return lineOf(rec), nil
+}
+
+type scenarioArgs struct {
+	Scenario any `json:"scenario" jsonschema:"one scenario: an object, or its YAML text"`
+}
+
+func (s *server) checkScenario(_ context.Context, _ caller, in scenarioArgs) (any, error) {
+	sc, err := scenarioFrom(in.Scenario)
+	if err == nil {
+		err = workflow.CheckScenario(sc, "")
+	}
+	if err != nil {
+		return map[string]any{"ok": false, "problem": clip(err.Error(), 600)}, nil
+	}
+	return map[string]any{"ok": true, "name": sc.Name, "criteria": nonNil(sc.Criteria)}, nil
+}
+
+type submitArgs struct {
+	keyed
+	CaseID    string `json:"case_id" jsonschema:"the case id"`
+	Scenarios []any  `json:"scenarios" jsonschema:"scenarios, each an object or the YAML text of one"`
+}
+
+func (s *server) submitScenarios(ctx context.Context, c caller, in submitArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	scs := make([]*scenario.Scenario, 0, len(in.Scenarios))
+	for i, v := range in.Scenarios {
+		sc, err := scenarioFrom(v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: scenario %d: %v", workflow.ErrInvalid, i+1, err)
+		}
+		scs = append(scs, sc)
+	}
+	return t.SubmitScenarios(ctx, in.CaseID, scs, in.Key)
+}
+
+// scenarioFrom reads one scenario as the files do, so the message names the
+// field a model must fix.
+func scenarioFrom(v any) (*scenario.Scenario, error) {
+	switch x := v.(type) {
+	case string:
+		return scenario.Parse([]byte(x))
+	case map[string]any:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return nil, err
+		}
+		return scenario.Parse(b)
+	}
+	return nil, errors.New("a scenario is an object, or the YAML text of one")
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -23,7 +24,7 @@ type tool struct {
 // allTools is every tool of every tier. A tier that has no file yet
 // contributes nothing; New still validates its name and role.
 func allTools() []tool {
-	return readTools()
+	return slices.Concat(readTools(), authorTools(), scenariosTools())
 }
 
 // add registers one tool whose arguments are In. The input schema comes from

@@ -26,10 +26,16 @@ type rig struct {
 	logs    *syncBuf
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigWith(t, nil) }
+
+func newRigWith(t *testing.T, mod func(*workflow.Options)) *rig {
 	t.Helper()
 	pool := pgtest.New(t)
-	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	opts := workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if mod != nil {
+		mod(&opts)
+	}
+	eng, err := workflow.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
