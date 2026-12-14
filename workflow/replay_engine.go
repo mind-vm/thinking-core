@@ -249,7 +249,7 @@ func (e *Engine) replaySourceOf(ctx context.Context, tx pgx.Tx, tenantID string,
 	return src, nil
 }
 
-const replayCols = simCols + `, s.expires_at, coalesce(json_array_length(s.sources), 0)`
+const replayCols = simBaseCols + `, s.expires_at, coalesce(json_array_length(s.sources), 0)`
 
 func scanReplay(row pgx.Row) (ReplayRecord, error) {
 	var r ReplayRecord

@@ -281,6 +281,44 @@ func runShadowBudget(ctx context.Context, args []string, stdout, stderr io.Write
 	return nil
 }
 
+const probeBudgetUsage = `usage: workflow tenant probe-budget --tenant ID (--micros N | --clear)
+
+Sets what the tenant's model probes may spend on a real model each calendar
+month, in micros. It is a budget of its own, apart from the shadow budget: a CI
+loop of probes cannot use up what the checks before go-live were given. A
+tenant with no probe budget cannot start a probe through the server: unset is
+not unlimited. What a probe spent is counted when it is made.`
+
+func runProbeBudget(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("tenant probe-budget", stderr)
+	tenant := fs.String("tenant", "", "tenant id")
+	micros := fs.Int64("micros", -1, "monthly budget in micros")
+	clear := fs.Bool("clear", false, "remove the budget")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tenant == "" || fs.NArg() != 0 || *clear == (*micros >= 0) {
+		return errors.New(probeBudgetUsage)
+	}
+	eng, closeFn, err := adminEngine(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+	if *clear {
+		if err := eng.SetProbeBudget(ctx, *tenant, nil); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "probe budget of tenant %s cleared: its probes are refused\n", *tenant)
+		return nil
+	}
+	if err := eng.SetProbeBudget(ctx, *tenant, micros); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "probe budget of tenant %s is %d micros a month\n", *tenant, *micros)
+	return nil
+}
+
 // writePrivate writes production data so that only its owner can read it. The
 // mode of WriteFile applies to a new file only, so a report written over an
 // existing world-readable file would stay readable: Chmod settles it.

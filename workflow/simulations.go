@@ -74,6 +74,17 @@ type SimulationRecord struct {
 	StartedAt    *time.Time
 	FinishedAt   *time.Time
 	Result       *scenario.Report
+	// Probe is set for a model probe: how many passes it needs, and, once it
+	// is done, its verdict.
+	Probe *ProbeState
+}
+
+// ProbeState is the part of a probe's record the list shows without a report.
+type ProbeState struct {
+	Required int
+	// Verdict is scenario.ProbeMet, ProbeMissed or ProbeIncomplete, empty
+	// until the probe is done.
+	Verdict string
 }
 
 // definitionDoc is a Definition as stored in simulations.definition. The
@@ -299,10 +310,21 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 	if req.Scenario == nil {
 		return SimulationRecord{}, invalidf("scenario is required")
 	}
-	if req.Runs < 0 || req.Runs > MaxSimulationRuns {
+	probe := req.Scenario.Probe
+	runs := max(req.Runs, 1)
+	if probe != nil {
+		// The file is the threshold's one source, as offline: a request that
+		// asked for another count would be met or missed by a different N.
+		if req.Runs != 0 && req.Runs != probe.Runs {
+			return SimulationRecord{}, invalidf("runs: the scenario's probe asks for %d runs and the request for %d; leave runs out", probe.Runs, req.Runs)
+		}
+		runs = probe.Runs
+		if runs < 1 || runs > scenario.MaxProbeRuns {
+			return SimulationRecord{}, invalidf("scenario: probe: runs must be between 1 and %d", scenario.MaxProbeRuns)
+		}
+	} else if req.Runs < 0 || req.Runs > MaxSimulationRuns {
 		return SimulationRecord{}, invalidf("runs must be between 1 and %d", MaxSimulationRuns)
 	}
-	runs := max(req.Runs, 1)
 
 	if req.Scenario.Replay != nil {
 		return SimulationRecord{}, invalidf("scenario: replay: a replay answers from an ended instance's record; start it with POST /v1/replays or `workflow replay`")
@@ -313,11 +335,17 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		// this one must not become one by carrying a block.
 		return SimulationRecord{}, invalidf("scenario: shadow: a shadow run reads production systems; start it with POST /v1/shadow-runs")
 	}
-	if req.Scenario.Probe != nil {
-		// A probe spends money, and the server's ledger, budget and role check
-		// for it do not exist yet: queued here it would fail in the worker
-		// after taking a slot, or worse, be the first path that spends.
-		return SimulationRecord{}, invalidf("scenario: probe: a model probe spends money; run it with `workflow simulate --probe`")
+	if probe != nil {
+		// In the engine and not only in the API: a probe spends the tenant's
+		// money, and a second front door (MCP, a host's own) must not be the
+		// way around the role. The assistant's actor is refused even when it
+		// holds the role, because it never spends a probe budget.
+		if strings.HasPrefix(actor.Name, agentActorPrefix) {
+			return SimulationRecord{}, fmt.Errorf("%w: a model probe spends the tenant's money, and the assistant never starts one", ErrForbidden)
+		}
+		if !actor.Admin && !slices.Contains(actor.Roles, simulatorRole) {
+			return SimulationRecord{}, fmt.Errorf("%w: a model probe needs the tenant token or the %s role", ErrForbidden, simulatorRole)
+		}
 	}
 	if req.Scenario.Case != nil {
 		// Refused for everyone, admin and replay included: the stored report
@@ -339,6 +367,27 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 		return SimulationRecord{}, err
 	}
 	scJSON, defJSON := prep.scenarioJSON, prep.definitionJSON
+
+	var passRequired *int
+	if probe != nil {
+		var budget *int64
+		if err := tx.QueryRow(ctx, `SELECT probe_budget_micros_month FROM tenants WHERE id = $1`, tenantID).Scan(&budget); errors.Is(err, pgx.ErrNoRows) {
+			return SimulationRecord{}, ErrNotFound
+		} else if err != nil {
+			return SimulationRecord{}, err
+		}
+		if budget == nil {
+			return SimulationRecord{}, invalidf("this tenant has no probe budget: set tenants.probe_budget_micros_month (workflow tenant probe-budget) before a model probe may spend on a real model")
+		}
+		// Pricing for the definition and every child that may run for real: an
+		// unpriced one cannot be metered, and would be the one call the
+		// ledger does not count.
+		if err := checkProbeDefinition(SimulationInput{Scenario: &prep.sc, Definition: prep.def, Agents: prep.agents}); err != nil {
+			return SimulationRecord{}, invalidf("%v", err)
+		}
+		req := probe.Required()
+		passRequired = &req
+	}
 
 	var policy string
 	if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); errors.Is(err, pgx.ErrNoRows) {
@@ -366,9 +415,9 @@ func (e *Engine) StartSimulation(ctx context.Context, tenantID string, actor Act
 
 	var id string
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO simulations (tenant_id, created_by, scenario, definition, policy, runs, status)
-		 VALUES ($1, $2, $3::json, $4::json, $5::json, $6, 'queued') RETURNING id::text`,
-		tenantID, actor.Name, string(scJSON), string(defJSON), policy, runs).Scan(&id); err != nil {
+		`INSERT INTO simulations (tenant_id, created_by, scenario, definition, policy, runs, status, pass_required)
+		 VALUES ($1, $2, $3::json, $4::json, $5::json, $6, 'queued', $7) RETURNING id::text`,
+		tenantID, actor.Name, string(scJSON), string(defJSON), policy, runs, passRequired).Scan(&id); err != nil {
 		return SimulationRecord{}, fmt.Errorf("workflow: insert simulation: %w", err)
 	}
 	// Jobs in the same transaction as the row: a row without jobs would sit
@@ -506,19 +555,27 @@ func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in 
 	return preparedSim{scenarioJSON: scJSON, definitionJSON: defJSON, sc: sc, def: def, agents: agentDefs}, nil
 }
 
-const simCols = `s.id::text, s.status, s.scenario->>'name', s.created_by, coalesce(s.failure, ''), s.runs,
+const simBaseCols = `s.id::text, s.status, s.scenario->>'name', s.created_by, coalesce(s.failure, ''), s.runs,
 	(SELECT count(*) FROM simulation_runs r WHERE r.simulation_id = s.id),
 	s.passed, coalesce(s.definition->'workflow'->>'id', s.definition->>'id'),
 	coalesce(s.definition->'workflow'->>'version', s.definition->>'version')::int,
 	coalesce(s.definition->'workflow'->>'draft', s.definition->>'draft')::boolean,
 	s.created_at, s.started_at, s.finished_at`
 
+// simCols is simBaseCols plus what only a scenario simulation has. The shadow
+// and replay queries build on the base, and scan their own tails.
+const simCols = simBaseCols + `, s.pass_required`
+
 func scanSimulation(row pgx.Row) (SimulationRecord, error) {
 	var r SimulationRecord
+	var required *int
 	err := row.Scan(&r.ID, &r.Status, &r.Scenario, &r.CreatedBy, &r.Failure, &r.Runs, &r.FinishedRuns, &r.Passed,
-		&r.Definition.ID, &r.Definition.Version, &r.Definition.Draft, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.Definition.ID, &r.Definition.Version, &r.Definition.Draft, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &required)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SimulationRecord{}, ErrNotFound
+	}
+	if required != nil {
+		r.Probe = &ProbeState{Required: *required}
 	}
 	return r, err
 }
@@ -568,7 +625,51 @@ func (e *Engine) loadReport(ctx context.Context, rec *SimulationRecord) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rec.Result = scenario.NewReport(rec.Scenario, rec.Definition, results)
+	if rec.Probe == nil {
+		rec.Result = scenario.NewReport(rec.Scenario, rec.Definition, results)
+		return nil
+	}
+	// A probe's report carries its verdict, computed from the threshold the row
+	// stored and the model the definition names: both are in the snapshot, and
+	// neither is read from a file that may have been edited since.
+	var scJSON, defJSON string
+	if err := e.pool.QueryRow(ctx, `SELECT scenario::text, definition::text FROM simulations WHERE id = $1`, id).Scan(&scJSON, &defJSON); err != nil {
+		return err
+	}
+	sc, err := scenario.Parse([]byte(scJSON))
+	if err != nil {
+		return fmt.Errorf("workflow: simulation %s: stored scenario: %w", id, err)
+	}
+	doc, agents, err := readSnapshot(defJSON)
+	if err != nil {
+		return fmt.Errorf("workflow: simulation %s: stored definition: %w", id, err)
+	}
+	rec.Result = scenario.NewProbeReport(rec.Scenario, rec.Definition, results, sc.Probe,
+		probeModel(SimulationInput{Scenario: sc, Definition: doc.definition(), Agents: agents}))
+	rec.Probe.Verdict = rec.Result.Summary.Probe.Verdict
+	return nil
+}
+
+// probeVerdict is the verdict of a finished probe from the rows alone, for a
+// list that loads no report. It must agree with scenario.NewProbeReport: a run
+// in error is what makes a miss incomplete.
+func (e *Engine) probeVerdict(ctx context.Context, rec *SimulationRecord) error {
+	if rec.Probe == nil || rec.Status != SimDone || rec.Passed == nil {
+		return nil
+	}
+	var errored int
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM simulation_runs WHERE simulation_id = $1 AND report->>'status' = $2`, rec.ID, scenario.StatusError).Scan(&errored); err != nil {
+		return err
+	}
+	switch {
+	case *rec.Passed >= rec.Probe.Required:
+		rec.Probe.Verdict = scenario.ProbeMet
+	case errored > 0:
+		rec.Probe.Verdict = scenario.ProbeIncomplete
+	default:
+		rec.Probe.Verdict = scenario.ProbeMissed
+	}
 	return nil
 }
 
@@ -595,5 +696,14 @@ func (e *Engine) Simulations(ctx context.Context, tenantID string, limit int) ([
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		if err := e.probeVerdict(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

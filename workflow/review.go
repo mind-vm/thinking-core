@@ -76,6 +76,11 @@ type Review struct {
 	Mutants       []MutantResult         `json:"mutants"`
 	MutantsRun    bool                   `json:"mutants_run"`
 	LiveInstances int                    `json:"live_instances"`
+	// Probes is, for each agent the draft pins, the latest finished model
+	// probe of that exact version, or verdict "none". It is information for the
+	// publisher: a probe is a frequency measured on some day, so it is never a
+	// gate, and the check does not read it.
+	Probes []ReviewProbe `json:"probes"`
 	// PolicyChanged says the tenant's policy is not the one the check ran
 	// under: what it proved is about rules that no longer hold.
 	PolicyChanged bool `json:"policy_changed"`
@@ -83,6 +88,23 @@ type Review struct {
 	// carries the same picture as Diagram.
 	Mermaid string `json:"-"`
 }
+
+// ReviewProbe is the probe a pinned agent version has, as a publisher reads it.
+// Verdict "none" says nobody has probed this version, and the other fields are
+// then empty.
+type ReviewProbe struct {
+	Agent      string     `json:"agent"`
+	Version    int        `json:"version"`
+	Simulation string     `json:"simulation,omitempty"`
+	Passed     int        `json:"passed"`
+	Runs       int        `json:"runs"`
+	Required   int        `json:"required"`
+	Verdict    string     `json:"verdict"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// ProbeNone is the verdict of a pinned agent version no probe has measured.
+const ProbeNone = "none"
 
 // Review builds the Vorlage of a proposal. Author, publisher and admin may
 // read it; a simulator alone may not, since it shows the case and the code.
@@ -125,7 +147,7 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 		}
 	}
 
-	r := Review{Proposal: p.Proposal, Blockers: []string{}, Obligations: []flowstate.Obligation{}, Mutants: []MutantResult{},
+	r := Review{Proposal: p.Proposal, Probes: []ReviewProbe{}, Blockers: []string{}, Obligations: []flowstate.Obligation{}, Mutants: []MutantResult{},
 		Criteria: []ReviewCriterion{}, Stories: []Story{}, Widened: []string{}, Fields: []FieldChange{}}
 	r.Timeline = timeline(ctx, e, tenantID, c, p)
 	c.Scenarios = []CaseScenario{}
@@ -187,7 +209,39 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 			return Review{}, fmt.Errorf("workflow: count live instances: %w", err)
 		}
 	}
+	if r.Probes, err = e.reviewProbes(ctx, tenantID, agents); err != nil {
+		return Review{}, err
+	}
 	return r, nil
+}
+
+// reviewProbes looks up the newest finished probe of each pinned agent version
+// that is not a draft: a draft's probe measured text nobody published.
+func (e *Engine) reviewProbes(ctx context.Context, tenantID string, agents map[string]Definition) ([]ReviewProbe, error) {
+	out := []ReviewProbe{}
+	for _, name := range slices.Sorted(maps.Keys(agents)) {
+		a := agents[name]
+		rp := ReviewProbe{Agent: a.ID, Version: a.Version, Verdict: ProbeNone}
+		rec, err := scanSimulation(e.pool.QueryRow(ctx,
+			`SELECT `+simCols+` FROM simulations s
+			 WHERE s.tenant_id = $1 AND s.kind = 'scenario' AND s.pass_required IS NOT NULL AND s.status = 'done'
+			   AND s.definition->>'id' = $2 AND (s.definition->>'version')::int = $3 AND (s.definition->>'draft')::boolean = false
+			 ORDER BY s.finished_at DESC, s.id LIMIT 1`, tenantID, a.ID, a.Version))
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			if err := e.probeVerdict(ctx, &rec); err != nil {
+				return nil, err
+			}
+			rp.Simulation, rp.Runs, rp.Required, rp.Verdict, rp.FinishedAt = rec.ID, rec.Runs, rec.Probe.Required, rec.Probe.Verdict, rec.FinishedAt
+			if rec.Passed != nil {
+				rp.Passed = *rec.Passed
+			}
+		}
+		out = append(out, rp)
+	}
+	return out, nil
 }
 
 func reviewCriteria(c Case, pc *ProposalCheck) []ReviewCriterion {

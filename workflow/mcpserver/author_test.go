@@ -224,6 +224,30 @@ func TestAuthoringEndToEndThroughMCP(t *testing.T) {
 	}
 }
 
+// A model probe spends the tenant's money: it is not an MCP client's to start,
+// and nothing is written when one asks.
+func TestStartSimulationRefusesAModelProbe(t *testing.T) {
+	r := newAuthorRig(t)
+	a := r.connect(r.principal("alice", workflow.AuthorRole, simulatorRole), TierRead, TierAuthor)
+	budget := int64(100000)
+	// With a budget set, the engine would accept it: the refusal under test is
+	// the tool's own.
+	if err := r.eng.SetProbeBudget(context.Background(), r.tenant.ID, &budget); err != nil {
+		t.Fatal(err)
+	}
+	sc := scn("probe", 11, "gross")
+	sc["model"] = "real"
+	sc["probe"] = map[string]any{"runs": 3}
+	text, isErr := call(t, a, "start_simulation", map[string]any{"scenario": sc})
+	if !isErr || !strings.Contains(text, "workflow simulate --probe") {
+		t.Errorf("a probe through MCP: %q error=%v", text, isErr)
+	}
+	var n int
+	if err := r.pool.QueryRow(context.Background(), `SELECT count(*) FROM simulations`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d simulations stored (%v), want none", n, err)
+	}
+}
+
 func TestStartSimulationThroughMCP(t *testing.T) {
 	r := newAuthorRig(t)
 	a := r.connect(r.principal("alice", workflow.AuthorRole, simulatorRole), TierRead, TierAuthor)

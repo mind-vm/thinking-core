@@ -213,3 +213,19 @@ func TestSimulationsWaitTimesOutWithTheCurrentState(t *testing.T) {
 		t.Fatalf("the wait lasted %s, want about 1s", d)
 	}
 }
+
+// A probe's role and budget are the engine's, so the API shows them as 403 and
+// 400, and the probe's state in the body.
+func TestSimulationsProbeNeedsRoleAndBudget(t *testing.T) {
+	e := newEnv(t, true, 0)
+	e.define(e.tokenA, "d", "countWrite")
+	yaml := "name: p\nagent: d\ninput: x\nmodel: real\nprobe: { runs: 3, pass: 2 }\nexpect:\n  status: completed\n"
+	body := map[string]any{"scenario_yaml": yaml}
+	if code := e.call(e.principal("nora", "approver"), "POST", "/v1/simulations", body, nil); code != http.StatusForbidden {
+		t.Errorf("a principal without simulator: %d, want 403", code)
+	}
+	var out simView
+	if code := e.call(e.principal("sam", "simulator"), "POST", "/v1/simulations", body, &out); code != http.StatusBadRequest || !strings.Contains(out.Error, "probe-budget") {
+		t.Errorf("no budget: %d %q, want 400 naming workflow tenant probe-budget", code, out.Error)
+	}
+}
