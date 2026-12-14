@@ -288,7 +288,7 @@ func TestAuthorPacks_UnknownWithoutAuthoringAndReservedNames(t *testing.T) {
 		}
 	}
 	_ = srv
-	for _, packs := range [][]string{{PackAuthor}, {"nothing"}} {
+	for _, packs := range [][]string{{PackAuthor}, {PackAuthorScenarios}} {
 		if _, err := New(Options{Pool: pool, Authoring: &Authoring{Packs: packs}}); err == nil {
 			t.Errorf("Authoring.Packs %v accepted", packs)
 		}

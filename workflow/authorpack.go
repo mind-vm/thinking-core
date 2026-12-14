@@ -83,9 +83,6 @@ func checkAuthoringOptions(opts *Options) error {
 		if p == PackAuthor || p == PackAuthorScenarios {
 			return fmt.Errorf("workflow: Authoring.Packs lists %q; a proposed workflow cannot hold the pen", p)
 		}
-		if err := checkPacks(*opts, []string{p}); err != nil {
-			return fmt.Errorf("workflow: Authoring.Packs: %w", err)
-		}
 	}
 	opts.Authoring = &a
 	return nil
