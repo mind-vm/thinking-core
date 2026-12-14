@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -23,9 +24,11 @@ import (
 type HTTPConfig struct {
 	// Logger receives the errors a client is not told about.
 	Logger *slog.Logger
-	// AllowedOrigins are the browser origins (scheme://host[:port]) that may
-	// call the endpoint. A request with any other Origin header is refused;
-	// one with no Origin (every non-browser client) is not affected.
+	// AllowedOrigins (scheme://host[:port]) admit requests that carry an Origin
+	// header from them: same-origin pages and non-browser clients. A request
+	// with any other Origin is refused; one with no Origin is not affected.
+	// There is no CORS preflight handling, so cross-origin browser pages are
+	// not supported. A malformed entry, "null" included, is an error.
 	AllowedOrigins []string
 	// SessionTimeout closes a session that saw no request for this long;
 	// zero means 30 minutes, because a forgotten session holds a server.
@@ -49,10 +52,10 @@ func HTTPHandler(eng *workflow.Engine, cfg HTTPConfig) (http.Handler, error) {
 	if eng == nil {
 		return nil, errors.New("mcpserver: no engine")
 	}
-	return newHTTPHandler(eng, cfg), nil
+	return newHTTPHandler(eng, cfg)
 }
 
-func newHTTPHandler(eng engineAPI, cfg HTTPConfig) http.Handler {
+func newHTTPHandler(eng engineAPI, cfg HTTPConfig) (http.Handler, error) {
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -60,6 +63,13 @@ func newHTTPHandler(eng engineAPI, cfg HTTPConfig) http.Handler {
 	timeout := cfg.SessionTimeout
 	if timeout <= 0 {
 		timeout = DefaultHTTPSessionTimeout
+	}
+	// Checked first: a mistyped origin must stop the process at startup, not
+	// leave an endpoint that silently admits fewer (or other) callers than
+	// the operator wrote down.
+	cop, err := crossOrigin(cfg.AllowedOrigins)
+	if err != nil {
+		return nil, err
 	}
 	h := &httpServer{eng: eng, log: log, origins: cfg.AllowedOrigins, stub: sdk.NewServer(&sdk.Implementation{Name: "workflow", Version: "1"}, nil)}
 
@@ -77,14 +87,24 @@ func newHTTPHandler(eng engineAPI, cfg HTTPConfig) http.Handler {
 		// would otherwise refuse a token without an expiry.
 		AllowMissingExpiration: true,
 	})(inner)
+	return h.originCheck(cop.Handler(inner)), nil
+}
+
+func crossOrigin(origins []string) (*http.CrossOriginProtection, error) {
 	cop := http.NewCrossOriginProtection()
-	for _, o := range cfg.AllowedOrigins {
-		// A malformed entry is a startup mistake; AddTrustedOrigin says so.
+	for _, o := range origins {
 		if err := cop.AddTrustedOrigin(o); err != nil {
-			log.Error("mcp: ignoring malformed allowed origin", "origin", o, "err", err)
+			return nil, fmt.Errorf("mcpserver: allowed origin %q: %w", o, err)
 		}
 	}
-	return h.originCheck(cop.Handler(inner))
+	return cop, nil
+}
+
+// ValidateAllowedOrigins reports the first malformed entry, so a caller can
+// refuse to start before it opens anything.
+func ValidateAllowedOrigins(origins []string) error {
+	_, err := crossOrigin(origins)
+	return err
 }
 
 type httpServer struct {
@@ -137,6 +157,10 @@ type sessionPlan struct {
 	tiers  []string
 	tenant string
 	actor  workflow.Actor
+	// once and srv make the SDK's calls to getServer for one initialize
+	// (it makes more than one) see the same server.
+	once sync.Once
+	srv  *sdk.Server
 }
 
 type planKey struct{}
@@ -175,35 +199,44 @@ func (h *httpServer) tiersAtInitialize(next http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), planKey{}, plan))
+			next.ServeHTTP(w, r)
+			// Only a request the SDK turned into a session carries its id; a
+			// refused one (bad Accept, Host, body) has none and is not logged.
+			if sid := w.Header().Get("Mcp-Session-Id"); sid != "" {
+				h.log.Info("mcp http session", "session", sid, "principal", plan.actor.Name, "tenant", plan.tenant, "tiers", plan.tiers)
+			}
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// getServer is called by the SDK for every request, not only for a new
-// session (it reads the protocol versions off the result). So it must be
-// cheap and free of effects for a request that belongs to a session, and
-// build the real server only for the one that creates it.
+// getServer is called by the SDK for every request, and more than once for an
+// initialize (it reads the protocol versions off the result, then creates the
+// session). So it returns a shared stub for a request that creates no session,
+// and builds the real server once per initialize.
 func (h *httpServer) getServer(r *http.Request) *sdk.Server {
 	plan, _ := r.Context().Value(planKey{}).(*sessionPlan)
 	if plan == nil {
 		return h.stub
 	}
-	s := &server{eng: h.eng, tenant: plan.tenant, name: plan.actor.Name, log: h.log,
-		tokenOf: func(req *sdk.CallToolRequest) string {
-			if req.Extra == nil {
-				return ""
-			}
-			return bearerOf(req.Extra.Header)
-		},
-		sessionOf: func(req *sdk.CallToolRequest) string {
-			if req.Session == nil {
-				return ""
-			}
-			return req.Session.ID()
-		}}
-	h.log.Info("mcp http session", "principal", plan.actor.Name, "tenant", plan.tenant, "tiers", plan.tiers)
-	return s.build(plan.tiers)
+	plan.once.Do(func() {
+		s := &server{eng: h.eng, tenant: plan.tenant, name: plan.actor.Name, log: h.log,
+			tokenOf: func(req *sdk.CallToolRequest) string {
+				if req.Extra == nil {
+					return ""
+				}
+				return bearerOf(req.Extra.Header)
+			},
+			sessionOf: func(req *sdk.CallToolRequest) string {
+				if req.Session == nil {
+					return ""
+				}
+				return req.Session.ID()
+			}}
+		plan.srv = s.build(plan.tiers)
+	})
+	return plan.srv
 }
 
 func bearerOf(h http.Header) string {

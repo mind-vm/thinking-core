@@ -143,10 +143,14 @@ the caveat above for remote clients. The rules differ from stdio in these ways:
   `/v1/mcp?tools=read,contents` (default `read,author`). The same exclusivity
   and role rules as `--tools` apply, a refusal names the reason, and a later
   request cannot change them.
-- **Origin.** A request with an `Origin` header outside `--mcp-allowed-origins`
-  (comma separated, `scheme://host[:port]`) is `403`, and so is a cross-site
-  browser fetch. Clients that are not browsers send no `Origin`. On a loopback
-  listener a request whose `Host` is not loopback is `403` (DNS rebinding).
+- **Origin.** `--mcp-allowed-origins` (comma separated, `scheme://host[:port]`)
+  admits requests that carry an `Origin` header from those origins: same-origin
+  pages and non-browser clients. Any other `Origin` is `403`, and so is a
+  cross-site browser fetch. There is no CORS handling (no preflight answer), so
+  cross-origin browser pages are not supported. Clients that are not browsers
+  send no `Origin` and need no entry. A malformed entry, `null` included, stops
+  `serve` at startup and names the entry. On a loopback listener a request
+  whose `Host` is not loopback is `403` (DNS rebinding).
 - **Limits.** Request bodies are capped at 1 MiB and an idle session closes
   after 30 minutes.
 - An instance started over HTTP has origin `mcp` and `origin_ref` equal to the

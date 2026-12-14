@@ -197,6 +197,13 @@ func TestMCPHTTP(t *testing.T) {
 		t.Errorf("/v1/mcp without --mcp: %d, want 404", res.StatusCode)
 	}
 
+	// A malformed origin stops startup and names the entry.
+	bad := exec.Command(st.realBin, "serve", "--role=server", "--mcp", "--mcp-allowed-origins", "null", "--listen", "127.0.0.1:0", "--migrate=false")
+	bad.Env = append(os.Environ(), st.env...)
+	if out, err := bad.CombinedOutput(); err == nil || !strings.Contains(string(out), `"null"`) {
+		t.Errorf("serve with a malformed origin: %v\n%s", err, out)
+	}
+
 	p := start(t, st.env, st.realBin, "serve", "--role=server", "--mcp", "--listen", "127.0.0.1:0", "--migrate=false")
 	base := "http://" + strings.TrimPrefix(p.waitLine("listening on "), "listening on ")
 	hc := &http.Client{Transport: bearerTransport{tok}}

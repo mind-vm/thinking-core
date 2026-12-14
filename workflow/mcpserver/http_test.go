@@ -56,7 +56,10 @@ func newHTTPRig(t *testing.T, origins ...string) *httpRig {
 	t.Helper()
 	r := newRig(t)
 	fe := &flakyEngine{engineAPI: r.eng}
-	h := newHTTPHandler(fe, HTTPConfig{Logger: slog.New(slog.NewJSONHandler(r.logs, nil)), AllowedOrigins: origins})
+	h, err := newHTTPHandler(fe, HTTPConfig{Logger: slog.New(slog.NewJSONHandler(r.logs, nil)), AllowedOrigins: origins})
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/mcp", h)
 	srv := httptest.NewServer(mux)
@@ -335,5 +338,32 @@ func TestHTTPBodyIsCapped(t *testing.T) {
 	big := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"pad":"` + strings.Repeat("x", maxHTTPBody+10) + `"}}`
 	if code, _, _ := h.raw("", tk, "", big, nil); code == http.StatusOK {
 		t.Errorf("oversized body accepted: %d", code)
+	}
+}
+
+// One initialize is one log line, with the session id; a refused one is none.
+func TestHTTPLogsOneLinePerRealSession(t *testing.T) {
+	h := newHTTPRig(t)
+	tk := h.principal("p", workflow.AuthorRole)
+	cs := h.mustClient(tk, "")
+	if n := strings.Count(h.logs.String(), `"mcp http session"`); n != 1 || !strings.Contains(h.logs.String(), cs.ID()) {
+		t.Errorf("want one line naming %q, got %d:\n%s", cs.ID(), n, h.logs.String())
+	}
+	before := strings.Count(h.logs.String(), `"mcp http session"`)
+	if code, _, _ := h.raw("", tk, "", initBody, map[string]string{"Accept": "text/plain"}); code == http.StatusOK {
+		t.Errorf("bad Accept accepted: %d", code)
+	}
+	if n := strings.Count(h.logs.String(), `"mcp http session"`); n != before {
+		t.Errorf("a refused initialize was logged:\n%s", h.logs.String())
+	}
+}
+
+// A malformed allowed origin stops startup and names the entry.
+func TestHTTPRefusesMalformedAllowedOrigins(t *testing.T) {
+	for _, o := range []string{"null", "app.example", "https://app.example/path", "*"} {
+		_, err := newHTTPHandler(nil, HTTPConfig{AllowedOrigins: []string{"https://ok.example", o}})
+		if err == nil || !strings.Contains(err.Error(), o) {
+			t.Errorf("%q: err = %v", o, err)
+		}
 	}
 }
