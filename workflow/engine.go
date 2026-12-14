@@ -141,6 +141,10 @@ type Options struct {
 	// Default 14 days.
 	ReplayRetention time.Duration
 
+	// Authoring opts the engine into proposals (ADR-0034). Nil leaves a
+	// proposal unable to name any pack.
+	Authoring *Authoring
+
 	// Now is a clock seam for tests. Default time.Now.
 	Now func() time.Time
 }
@@ -174,6 +178,9 @@ type Engine struct {
 // hooks let a test act between two steps of the worker, where a race
 // would otherwise have to be waited for.
 type hooks struct {
+	// duringProposalCheck runs after a proposal check was read and before it
+	// is judged, where a test cancels the job's context.
+	duringProposalCheck func(ctx context.Context)
 	// beforeCommit runs after a phase was classified and before its commit
 	// transaction begins.
 	beforeCommit func(ctx context.Context, agentID string)
@@ -298,6 +305,7 @@ func New(opts Options) (*Engine, error) {
 	// Registered on every engine: River refuses to insert a kind it has no
 	// worker for, and an insert-only API process must be able to queue runs.
 	river.AddWorker(workers, &simulationWorker{e: e})
+	river.AddWorker(workers, &proposalCheckWorker{e: e})
 	cfg := &river.Config{
 		Workers:              workers,
 		JobTimeout:           opts.JobTimeout,
@@ -434,6 +442,27 @@ var ErrInvalidDefinition = errors.New("workflow: invalid definition")
 // front of its author instead of failing an instance later. Its agents are
 // resolved here too: the version each name means is fixed at publish.
 func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definition) (Definition, error) {
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return Definition{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
+	d, err = e.putDefinitionTx(ctx, tx, tenantID, d)
+	if err != nil {
+		return Definition{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Definition{}, err
+	}
+	return d, nil
+}
+
+// putDefinitionTx is PutDefinition inside the caller's transaction, so that
+// publishing a proposal can move the proposal's state in the same commit as
+// the version it makes: one place creates versions, and there is no moment
+// where a proposal says published and the version is not there, or the other
+// way round.
+func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string, d Definition) (Definition, error) {
 	if d.Kind == "" {
 		d.Kind = KindAgent
 	}
@@ -500,11 +529,6 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	case d.WatchCount == 0:
 		d.WatchCount = DefaultWatchCount
 	}
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		return Definition{}, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // a committed tx makes this a no-op
 	pins := map[string]int{}
 	if d.Kind == KindWorkflow {
 		if pins, err = pinAgents(ctx, tx, tenantID, d.Agents); err != nil {
@@ -546,9 +570,6 @@ func (e *Engine) PutDefinition(ctx context.Context, tenantID string, d Definitio
 	// In the publish's own transaction: a version and the schedule rows that
 	// say what it starts are published together or not at all.
 	if err := syncCronTriggers(ctx, tx, tenantID, d, e.now()); err != nil {
-		return Definition{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return Definition{}, err
 	}
 	return d, nil

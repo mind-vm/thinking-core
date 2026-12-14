@@ -76,6 +76,10 @@ type ScenarioCheck struct {
 	Passed   bool     `json:"passed"`
 	Criteria []string `json:"criteria,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
+	// Story is the run told as a person reads it (stages, approvals,
+	// effects, how it ended), kept with the check so a review does not rerun
+	// anything to show it.
+	Story string `json:"story,omitempty"`
 }
 
 // CriterionCheck says which passing scenarios stand for a criterion.
@@ -207,6 +211,9 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 		active = append(active, sc)
 		ok := rep.Summary.Passed == rep.Summary.Runs
 		sck := ScenarioCheck{Name: sc.Name, Passed: ok, Criteria: sc.Criteria}
+		if len(rep.Runs) > 0 {
+			sck.Story = storyOf(rep.Runs[0])
+		}
 		if !ok {
 			sck.Detail = failureOf(rep)
 			baselineOK = false
