@@ -106,6 +106,11 @@ type Scenario struct {
 	// Which instances is the request's, so none of it lives here.
 	Replay *Replay `json:"replay,omitempty"`
 	Expect *Expect `json:"expect,omitempty"`
+	// Criteria are the acceptance criteria (K1, K2, ...) of an authoring case
+	// this scenario is evidence for. The runner ignores them: only the
+	// proposal check reads them, to see that every criterion has a passing
+	// scenario.
+	Criteria []string `json:"criteria,omitempty"`
 }
 
 // Replay is the scenario's part of a replay. It has no fields: everything a

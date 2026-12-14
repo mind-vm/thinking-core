@@ -382,6 +382,15 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `DELETE /v1/shadow-runs/{id}` | deletes the run and its report now; `204`. What it spent stays in the month's ledger |
 | `GET /healthz` | no token |
 
+**Proposal check.** `workflow propose-check --file def.json --scenarios DIR --criteria FILE
+[--definitions DIR]` judges a draft the way the engine will judge a proposal (Phase 2.6), offline: every
+scenario passes; every criterion (`criteria: [K1]` in a scenario, `[{"id","text"}]` in the file) has a
+passing scenario; every stage and every way out of a branch or approval is exercised (idle counts as
+uncovered); and every deliberately wrong copy of the code (a `when` negated, a `>` turned into `>=`, an
+`approve` that always says yes, an effect call dropped) is failed by some scenario. It prints the result
+as JSON, each blocker on stderr, and exits 0 ready, 1 blocked, 2 usage, 3 checker error. There is no
+override: the way out of a surviving copy is a scenario.
+
 **Coverage.** `workflow simulate --scenario DIR --coverage out.json` writes what the runs of all
 scenarios covered of the workflow's diagram, in the same shape as `GET /v1/simulations/{id}/coverage`
 (all scenarios must run one workflow). A node is `done` when a run provably went through it (badge

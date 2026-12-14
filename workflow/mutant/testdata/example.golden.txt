@@ -1,0 +1,7 @@
+M1	when-negate	Zeile 17	Bedingung von 'über Limit' umgekehrt
+M2	boundary	Zeile 17	Grenze von 'über Limit' (> statt >=)
+M3	approve-true	Zeile 18	Freigabe 'finance' wird immer erteilt
+M4	when-negate	Zeile 21	Bedingung von 'nicht freigegeben' umgekehrt
+M5	drop-effect	Zeile 44	Aufruf von notify entfällt
+M6	when-negate	Zeile 51	Bedingung von 'bezahlt' umgekehrt
+M7	drop-effect	Zeile 55	Aufruf von notify entfällt

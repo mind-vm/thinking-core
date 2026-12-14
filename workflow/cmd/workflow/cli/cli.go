@@ -68,6 +68,10 @@ commands:
           [--coverage FILE]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
                                    2 usage, 3 simulator error
+  propose-check --file DEF.json --scenarios DIR --criteria FILE [--definitions DIR] [--policy FILE]
+                                   judge a draft as the engine judges a proposal: scenarios,
+                                   criteria, coverage, counter-tests; exit 0 ready, 1 blocked,
+                                   2 usage, 3 checker error
   triggers list --tenant ID --definition X
                                    a workflow's cron triggers: next slot and the last runs
   triggers next --tenant ID --definition X [-n 5] | --file FILE [-n 5]
@@ -132,6 +136,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 		err = runShadow(ctx, args[1:], stdout, stderr, opts)
 	case "simulate":
 		return runSimulate(ctx, args[1:], stdout, stderr, opts)
+	case "propose-check":
+		return runProposeCheck(ctx, args[1:], stdout, stderr, opts)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0

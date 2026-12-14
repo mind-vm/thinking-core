@@ -317,3 +317,20 @@ func TestSignalsListsTheNamesTheCodeWaitsFor(t *testing.T) {
 		t.Fatal("a script that does not parse has no list of signals")
 	}
 }
+
+// The wrapper's first line is longer for the async parse, so an offset taken
+// from the plain prefix would land eight bytes early in a script that uses
+// await (which the check then refuses, but the parse must still be right).
+func TestCodeOffset_BothWrappers(t *testing.T) {
+	for _, code := range []string{"const a = 1;\nconst b = foo(2);", "const a = await 1;\nconst b = foo(2);"} {
+		prog, body, err := ParseWorkflow(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decl := body.List[1]
+		got := code[CodeOffset(prog, decl.Idx0()):CodeOffset(prog, decl.Idx1())]
+		if got != "const b = foo(2)" {
+			t.Errorf("span of the second statement = %q", got)
+		}
+	}
+}
