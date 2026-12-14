@@ -71,6 +71,8 @@ func (e *Engine) startChildren(ctx context.Context, tx pgx.Tx, parent Agent, spa
 	for _, sp := range spawns {
 		_, created, err := e.startTx(ctx, tx, parent.TenantID, StartSpec{
 			Definition: sp.Name, Version: sp.Version, Input: sp.Input, BudgetMicros: sp.BudgetMicros,
+			// started_by is inherited so a subtree is attributable to whoever started its root.
+			Origin: OriginChild, OriginRef: parent.ID, StartedBy: parent.StartedBy,
 		}, &childOf{ParentID: parent.ID, Seq: sp.Seq, Index: sp.Index, ID: sp.ID, Sources: sp.Sources})
 		if err != nil {
 			return fmt.Errorf("workflow: start agent %s for %s: %w", sp.Name, parent.ID, err)

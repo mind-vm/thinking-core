@@ -168,7 +168,12 @@ type Agent struct {
 	ParentID string
 	// ParentSources are the parent's functions that return foreign text, for
 	// the taint check of an agent whose task the parent wrote.
-	ParentSources    []string
+	ParentSources []string
+	// Origin, OriginRef and StartedBy record how the instance began (see
+	// StartSpec). Empty for a row from before they were kept: unknown, not "api".
+	Origin           string
+	OriginRef        string
+	StartedBy        string
 	BudgetMicros     *int64
 	BudgetUsedMicros int64
 	CreatedAt        time.Time
@@ -201,9 +206,20 @@ type StartSpec struct {
 	// can find it. Empty has none. A live instance of the same definition that
 	// has the key already makes the start an ErrState.
 	Key string
+	// Origin, OriginRef and StartedBy are an audit record of who or what
+	// started the instance: api, webhook or mcp (the engine sets cron and
+	// child itself). They are never trusted: taint, policy, shadow and replay
+	// decide from foreign_input, so a caller cannot launder foreign text by
+	// naming an origin. Empty Origin is api, or webhook with Foreign.
+	Origin    string
+	OriginRef string
+	StartedBy string
 
 	// fixedID names the agent a start creates, so that starting the same
 	// thing twice (a trigger's slot, replayed) is one agent. Unexported: a
 	// caller that chooses ids could take over another's.
 	fixedID string
+	// originSlot is the cron slot a trigger start is for, recorded in the
+	// started event; unexported because only the engine starts from a trigger.
+	originSlot string
 }

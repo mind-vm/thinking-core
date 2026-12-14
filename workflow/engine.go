@@ -608,6 +608,15 @@ func nonNil(s []string) []string {
 	return s
 }
 
+// The origins an instance can have. cron and child are the engine's own.
+const (
+	OriginAPI     = "api"
+	OriginCron    = "cron"
+	OriginWebhook = "webhook"
+	OriginChild   = "child"
+	OriginMCP     = "mcp"
+)
+
 // Start creates an agent from a definition and queues its first phase, all in
 // one transaction: an agent without a job would sit running forever, a job
 // without an agent would fail.
@@ -615,6 +624,22 @@ func nonNil(s []string) []string {
 // A workflow instance is started with an Input and an agent with a Message; the
 // definition says which, so a wrong one is refused here with the fix.
 func (e *Engine) Start(ctx context.Context, tenantID string, spec StartSpec) (Agent, error) {
+	switch spec.Origin {
+	case "":
+		spec.Origin = OriginAPI
+		if spec.Foreign {
+			spec.Origin = OriginWebhook
+		}
+	case OriginAPI, OriginMCP:
+	case OriginWebhook:
+		if !spec.Foreign {
+			return Agent{}, invalidf("origin webhook needs Foreign: the input is a third party's")
+		}
+	case OriginCron, OriginChild:
+		return Agent{}, invalidf("origin %q is set by the engine", spec.Origin)
+	default:
+		return Agent{}, invalidf("unknown origin %q", spec.Origin)
+	}
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		return Agent{}, err
@@ -653,6 +678,11 @@ type childOf struct {
 // repeated); nothing else is written then, so the child is not told its first
 // message twice.
 func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec StartSpec, parent *childOf) (id string, created bool, err error) {
+	// A start path that forgot its origin fails here, loudly, instead of
+	// landing as "api" and making the audit record lie.
+	if spec.Origin == "" {
+		return "", false, fmt.Errorf("workflow: start without an origin")
+	}
 	def, err := loadDefinition(ctx, tx, tenantID, spec.Definition, spec.Version)
 	if err != nil {
 		return "", false, err
@@ -704,10 +734,10 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 		foreign = &f
 	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input, correlation_key, run_version)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, nullif($13, ''), $4)
+		`INSERT INTO agents (id, tenant_id, definition_id, definition_version, status, budget_micros, parent_id, parent_seq, parent_index, watched, parent_sources, foreign_input, correlation_key, run_version, origin, origin_ref, started_by)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json, nullif($13, ''), $4, $14, nullif($15, ''), nullif($16, ''))
 		 ON CONFLICT DO NOTHING`,
-		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign, spec.Key)
+		id, tenantID, def.ID, def.Version, StatusRunning, spec.BudgetMicros, parentID, parentSeq, parentIndex, watched, sources, foreign, spec.Key, spec.Origin, spec.OriginRef, spec.StartedBy)
 	if err != nil {
 		return "", false, fmt.Errorf("workflow: insert agent: %w", err)
 	}
@@ -740,6 +770,21 @@ func (e *Engine) startTx(ctx context.Context, tx pgx.Tx, tenantID string, spec S
 	}
 	if err := statusEvent(ctx, tx, Agent{ID: id, TenantID: tenantID, DefinitionID: def.ID, DefinitionVersion: def.Version, Watched: watched},
 		StatusCreated, StatusRunning, map[string]any{"from": StatusCreated, "to": StatusRunning}); err != nil {
+		return "", false, err
+	}
+	// An event, never a step: a step is prompt input. Only the created path
+	// writes it, so a repeated start leaves the first record alone.
+	started := map[string]any{"origin": spec.Origin, "definition_version": def.Version}
+	if spec.OriginRef != "" {
+		started["origin_ref"] = spec.OriginRef
+	}
+	if spec.StartedBy != "" {
+		started["started_by"] = spec.StartedBy
+	}
+	if spec.originSlot != "" {
+		started["slot"] = spec.originSlot
+	}
+	if err := addEvent(ctx, tx, tenantID, id, nil, "started", started); err != nil {
 		return "", false, err
 	}
 	if _, err := e.river.InsertTx(ctx, tx, PhaseArgs{AgentID: id}, nil); err != nil {
