@@ -676,8 +676,8 @@ nur die fremde Welt.
      Seiteneffekten. Lesebestätigungen, Rate-Limits und Audit-Einträge zählen
      auch als Seiteneffekte.
 4. **Wiederholung eines echten Laufs** (entschieden am 14.12.2026, Phase
-   2.2b, nur für beendete Workflow-Instanzen; Agents und das Modell gehören zu
-   2.2a):
+   2.2b, nur für beendete Workflow-Instanzen; Agents mit Modell sind durch
+   Schattenlauf und Probe abgedeckt, siehe 2.8):
    - Die Engine speichert jedes Aufrufergebnis in `pack_calls`, geschlüsselt
      nach Schritt und Index.
    - Ein Produktionslauf lässt sich mit geändertem Prompt, Modell oder
