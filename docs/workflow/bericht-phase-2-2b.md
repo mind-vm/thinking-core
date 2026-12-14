@@ -99,7 +99,7 @@ geändert; die Goldens sind byte-gleich. Der Release ist Sache des Team Leads.
 | #139 | Wiederholung im Speicher aus der Aufzeichnung einer Instanz |
 | #141 | Wiederholungen in der Engine: Migration 0025, Rolle, Quellen, Job, Aufbewahrung |
 | #143 | API `/v1/replays` und CLI `workflow replay` |
-| dieser PR | Export eines Falls als Szenario, dieser Bericht |
+| #146 | Export eines Falls als Szenario, dieser Bericht |
 
 ## Was die Reviews gefunden haben
 
