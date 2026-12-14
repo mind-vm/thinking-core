@@ -472,3 +472,67 @@ func TestShadow_RealPredicate(t *testing.T) {
 		}
 	}
 }
+
+// A child on its own scripted replies must not have ai() freed: the real ai
+// would call that scripted client and eat the replies its loop is waiting for.
+func TestShadow_AiStaysAGapForAScriptedChild(t *testing.T) {
+	r := newSimRig(t)
+	client, srv := realClient(t, fakellm.Script(`answer("unused")`))
+	sc := shadowScenario(t, `
+name: s
+definition:
+  id: flow
+  kind: workflow
+  agents: [thinker]
+  code: |
+    return { a: agent("thinker", "think") };
+input: {}
+shadow: {}
+agents:
+  thinker:
+    llm:
+      - script: |
+          let s; try { s = ai("q") } catch (e) { s = "no ai" } answer(s)
+`)
+	defs := map[string]Definition{"thinker": simDef("thinker")}
+	res := simulateRunWith(context.Background(), withSimDefaults(r.opts),
+		SimulationInput{Scenario: sc, Definition: draftOf(t, sc), Agents: defs, shadowRun: &shadowRun{TenantID: shadowTenant, Client: client}}, 1, simHooks{})
+	if a := agentNamed(res, "thinker"); res.Status != scenario.StatusCompleted || a == nil || a.Answer != "no ai" {
+		t.Fatalf("status %s (%s) agents %+v", res.Status, res.Failure, res.Agents)
+	}
+	if n := len(srv.Requests()); n != 0 {
+		t.Errorf("real client saw %d requests from a scripted child", n)
+	}
+	if len(res.Unused) != 0 || res.Model.Calls != 1 {
+		t.Errorf("unused %v, model calls %d: the one scripted reply must be spent exactly once", res.Unused, res.Model.Calls)
+	}
+	if gapFor(res, "ai") == nil {
+		t.Errorf("gaps = %+v, want ai", res.Gaps)
+	}
+}
+
+// tokenClient reports tokens as a real provider does; the fake endpoint sends
+// none.
+type tokenClient struct{ llm.Client }
+
+func (u tokenClient) Stream(ctx context.Context, req llm.CompletionRequest, f func(string)) (llm.CompletionResponse, error) {
+	r, err := u.Client.Stream(ctx, req, f)
+	r.InputTokens, r.OutputTokens = 11, 7
+	return r, err
+}
+
+func (u tokenClient) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+	r, err := u.Client.Complete(ctx, req)
+	r.InputTokens, r.OutputTokens = 11, 7
+	return r, err
+}
+
+func TestShadow_ModelUsageHasTokens(t *testing.T) {
+	r := newSimRig(t)
+	client, _ := realClient(t, fakellm.Script(`answer("x")`))
+	sc := shadowScenario(t, "name: s\nagent: sh\ninput: go\nshadow: {}\n")
+	res := r.shadow(sc, shadowDef(), "", &shadowRun{Client: tokenClient{client}})
+	if res.Model.Calls != 1 || res.Model.InputTokens != 11 || res.Model.OutputTokens != 7 {
+		t.Errorf("model = %+v, want 1 call, 11 in, 7 out", res.Model)
+	}
+}

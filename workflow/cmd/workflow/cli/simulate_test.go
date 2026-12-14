@@ -244,3 +244,15 @@ expect:
 		t.Errorf("misspelt agent: exit %d, stderr %s", code, errs)
 	}
 }
+
+// A shadow scenario reads production, which this command has no tenant,
+// sources or budget for: it is refused as a usage error, before anything runs.
+func TestSimulateRefusesAShadowScenarioWithUsageCode(t *testing.T) {
+	dir := t.TempDir()
+	def := write(t, dir, "def.json", defJSON)
+	sc := write(t, dir, "shadow.yaml", "name: s\nagent: fetcher\ninput: go\nshadow: {}\n")
+	code, out, errs := sim(t, "--scenario", sc, "--definition", def)
+	if code != 2 || out != "" || !strings.Contains(errs, "/v1/shadow-runs") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 2 pointing to /v1/shadow-runs", code, out, errs)
+	}
+}

@@ -432,7 +432,10 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 		return &driveOut{status: scenario.StatusError, failure: fmt.Sprintf("agent %q cannot start: %v", sp.Name, err)}
 	}
 	var model llm.Client
-	if len(ans.LLM) == 0 && r.shadowClient != nil {
+	// ai() is freed only for a child whose model really is the real client:
+	// freed on a scripted child it would spend that child's scripted replies.
+	childOnRealClient := len(ans.LLM) == 0 && r.shadowClient != nil
+	if childOnRealClient {
 		model = r.shadowClient
 	} else {
 		scripted := r.models[sp.Name]
@@ -462,7 +465,7 @@ func (r *simRun) runChild(ctx context.Context, a *simAgent, sp stagedSpawn, def 
 		rules:       func(context.Context) (tenantPolicy, error) { return r.pol, nil },
 		stage:       stage,
 		observer:    rec,
-		simulation:  simulationFor(r.in, r.answers, r.st, r.shadowClient != nil),
+		simulation:  simulationFor(r.in, r.answers, r.st, childOnRealClient),
 		wrapBuilder: rec.wrapBuilder,
 		wrapPolicy:  rec.wrapPolicy,
 		now:         r.clock.Now,

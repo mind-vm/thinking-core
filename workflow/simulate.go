@@ -482,6 +482,11 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 		res.Unused = run.unusedAgents(res.Unused)
 	}
 	res.Model = scenario.ModelUsage{Calls: modelCalls}
+	if shadowClient != nil {
+		// Tokens of the real model; the engine fills CostMicros from its meter,
+		// which prices them, so a shadow run reports one cost field.
+		res.Model.InputTokens, res.Model.OutputTokens = int(shadowClient.inTokens.Load()), int(shadowClient.outTokens.Load())
+	}
 	res.Duration = scenario.Duration{SimulatedMs: clock.Now().Sub(simStart(in)).Milliseconds(), WallMs: time.Since(wall).Milliseconds()}
 	res.World = clipWorld(world)
 	res.Transcript = transcript(steps)
@@ -556,21 +561,32 @@ func hostIn(hosts []string) func(string) bool {
 	return func(target string) bool { return allHostsAllowed([]string{target}, hosts) }
 }
 
-// countingClient counts the model calls of a shadow run, top-level and
+// countingClient counts the model calls and tokens of a shadow run, top-level and
 // children alike, so the report says how many the real model was asked.
 type countingClient struct {
 	llm.Client
-	calls atomic.Int64
+	calls     atomic.Int64
+	inTokens  atomic.Int64
+	outTokens atomic.Int64
+}
+
+func (c *countingClient) record(r llm.CompletionResponse) {
+	c.inTokens.Add(int64(r.InputTokens))
+	c.outTokens.Add(int64(r.OutputTokens))
 }
 
 func (c *countingClient) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
 	c.calls.Add(1)
-	return c.Client.Complete(ctx, req)
+	r, err := c.Client.Complete(ctx, req)
+	c.record(r)
+	return r, err
 }
 
 func (c *countingClient) Stream(ctx context.Context, req llm.CompletionRequest, f func(string)) (llm.CompletionResponse, error) {
 	c.calls.Add(1)
-	return c.Client.Stream(ctx, req, f)
+	r, err := c.Client.Stream(ctx, req, f)
+	c.record(r)
+	return r, err
 }
 
 func cmpErr(errs ...error) error {
