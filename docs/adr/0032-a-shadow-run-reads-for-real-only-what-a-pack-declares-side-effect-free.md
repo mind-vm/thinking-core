@@ -1,7 +1,7 @@
 # ADR-0032: A shadow run reads for real only what a pack declares side-effect free
 
-- **Status:** Exploring
-- **Confidence:** Low — decided on paper before the build; the audit of the built-in packs and the budget have not met a real tenant, and "a read leaves nothing behind" is a claim about systems this repository does not own
+- **Status:** Working
+- **Confidence:** Medium — built and reviewed (every rule has a test that fails when the rule is removed); the declarations of the built-in packs and the budget have not met a real tenant yet
 - **Decided:** 2026-12-14
 - **Last reviewed:** 2026-12-14
 - **Consumers:** `sandbox.FuncSpec.Shadow`, `sandbox.Simulation.Shadow`,
@@ -165,3 +165,10 @@ read would be keyed to nothing the tenant owns.
   "a Read function whose handler is real under a permissive `Real` can still
   observe the host" is the cost this record removes. Status moves to Working
   when the build ships.
+
+- 2026-12-14 — Built (PR #126 to #133). From the reviews: a redirect must
+  pass `Reach` again even on the same host; a simulated `fetch` refuses
+  method-override headers (core v0.16.1); an unpriced definition is refused;
+  deleting a shadow run stops it; the diff compares only calls that were
+  answered, clips arguments alike on both sides, takes an agent's first turn,
+  and names what it compared only in part (`limited`).

@@ -3,6 +3,7 @@ package scenario
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -170,5 +171,17 @@ func TestDiff_OnlyRecordedCallsCount(t *testing.T) {
 	d := Diff(RealSide{Calls: []string{"ok", "secretWrite"}}, res)
 	if !d.CallsSame {
 		t.Errorf("calls differ: %+v", d.FirstCallDifference)
+	}
+}
+
+// A "same" over a truncated list is not a "same" over the instance; the
+// diff has to say which parts it compared only in part.
+func TestDiff_LimitedNamesTheTruncatedParts(t *testing.T) {
+	d := Diff(RealSide{Status: StatusCompleted, CallsTruncated: true, EffectsTruncated: true, LaterTurnsIgnored: true}, Result{Status: StatusCompleted})
+	if got := strings.Join(d.Limited, ","); got != "calls,effects,later_turns" {
+		t.Errorf("limited = %q", got)
+	}
+	if d := Diff(RealSide{Status: StatusCompleted}, Result{Status: StatusCompleted}); d.Limited != nil {
+		t.Errorf("full real side marked limited: %v", d.Limited)
 	}
 }

@@ -152,7 +152,8 @@ sie so ([Leitbeispiel](../../workflow/examples/rechnungsfreigabe/README.md)):
 ## Abweichungen und Entscheidungen (Stand Phase 2.4)
 
 Grundlage ist [ADR-0030](../adr/0030-signals-are-buffered-per-instance-and-consumed-by-the-wait-at-commit.md).
-Was unten steht, gilt, bis die Phase ausgeliefert ist.
+Ausgeliefert mit Core `v0.16.0`/`v0.16.1` und `workflow/v0.8.0`
+([Bericht](bericht-phase-2-5.md)).
 
 **Signale**
 
@@ -197,7 +198,8 @@ Was unten steht, gilt, bis die Phase ausgeliefert ist.
 ## Abweichungen und Entscheidungen (Stand Phase 2.5)
 
 Grundlage ist [ADR-0032](../adr/0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md).
-Was unten steht, gilt, bis die Phase ausgeliefert ist.
+Ausgeliefert mit Core `v0.16.0`/`v0.16.1` und `workflow/v0.8.0`
+([Bericht](bericht-phase-2-5.md)).
 
 **Read-Semantik**
 
@@ -243,6 +245,24 @@ Was unten steht, gilt, bis die Phase ausgeliefert ist.
 - **Wiederholung (2.2b) bleibt getrennt.**
 - **Grenze:** Ein simuliertes Schreiben wird von einem echten Lesen nicht
   gesehen. Das ist dokumentiert, nicht gelöst.
+
+**Entschieden beim Bau (aus den Reviews)**
+
+- **Eine Weiterleitung muss `Reach` erneut bestehen**, auch auf demselben
+  Host. Sonst umgeht ein 302 eine Freigabe, die nur einen Pfad oder nur https
+  erlaubt.
+- **Ein simuliertes `fetch` lehnt Header ab, die die Methode umschreiben**
+  (`X-HTTP-Method-Override` und Verwandte; Core `v0.16.1`).
+- **Eine Definition ohne Preise wird abgelehnt.** Sonst wären ihre Modellaufrufe
+  „kostenlos“ und das Monatsbudget wirkungslos.
+- **Löschen hält einen laufenden Schattenlauf an**, beim nächsten Modellaufruf
+  oder spätestens nach einer Sekunde.
+- **Die Obergrenze je Lauf gilt je Versuch** (bis zu drei Versuche). Was hält,
+  ist das Monatsbudget, das jeden Versuch zählt.
+- **Der Vergleich zählt auf beiden Seiten dieselben Aufrufe:** nur solche, die
+  eine Antwort bekamen, ohne sensible Lesezugriffe. Argumente werden auf beiden
+  Seiten gleich gekürzt. Bei einem Agent zählt nur die erste Runde. Was nur
+  zum Teil verglichen wurde, nennt der Bericht (`limited`).
 
 ## Teil A: Simulation
 
@@ -868,7 +888,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
 | **2.6 Assistent als Autor** | Packs `catalog`, `checkWorkflow`, `simulate`, `coverage`, `proposeWorkflow`; Kriterien vor Code; zweiter Agent für Szenarien; Abdeckungspflicht und Gegenproben; Vorlage mit Diff, Bericht und Abdeckung | 2.3, 2.2 |
-| **2.5 Schattenlauf** | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
+| **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
