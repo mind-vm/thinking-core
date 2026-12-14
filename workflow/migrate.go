@@ -606,7 +606,12 @@ func judgeCall(i int, s dryCall, ev dryEvent, recorded map[int]sandbox.CallRecor
 				fmt.Sprintf("the new definition would not let call #%d through (%s: %s); the script would get an error where the instance got an answer", i, ev.verdict, ev.err), ""
 		case !s.answers:
 			return at(rec.Name+" with other arguments", ev.name), fmt.Sprintf("call #%d is %s with other arguments than the instance made it with", i, ev.name), ""
-		case ev.err != rec.Err:
+		case ev.err != rec.Err && ev.err != ev.name+": "+rec.Err:
+			// Production stores the handler's raw error, and a simulated answer
+			// reaches the script with the function's name in front (the gate adds
+			// it to every error a Simulator returns). Same failure, so not a
+			// difference; the script does read the prefixed text, a known limit
+			// of answering from the record without a core change.
 			return at(rec.Name+" (answered)", fmt.Sprintf("%s (%s)", ev.name, ev.err)),
 				fmt.Sprintf("the recorded answer of call #%d does not reach the script under the new definition (%s)", i, ev.err), ""
 		}
@@ -622,9 +627,12 @@ func judgeCall(i int, s dryCall, ev dryEvent, recorded map[int]sandbox.CallRecor
 	if has && old.name == ev.name && isRefusal(old.verdict) && ev.verdict == old.verdict && !ev.cached {
 		return nil, "", ""
 	}
-	if s.sensitive && !s.marked && !isRefusal(ev.verdict) {
+	if s.sensitive && !s.marked && has && old.name == ev.name && !isRefusal(old.verdict) && !isRefusal(ev.verdict) {
 		// A Sensitive read or external call is never stored, so a missing row
-		// is what a faithful run looks like; the scenario or the pack answers it.
+		// is what a faithful run looks like, but only where the events say the
+		// instance made this very call and was not refused: absence of a row
+		// must not hide a different call, an extra one, or a refusal.
+		// The scenario or the pack answers it.
 		return nil, "", noteUnrecorded
 	}
 	was := "(no call recorded)"

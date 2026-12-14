@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +44,7 @@ name: %s
 definition:
   id: order
   kind: workflow
-  packs: [crm.lookup, mailEffect, readInbox, vault.read, vault.write]
+  packs: [crm.lookup, mailEffect, readInbox, vault.read, vault.peek, vault.write]
   allow_irreversible: [%s]
   code: |
 %s
@@ -124,6 +125,7 @@ func capture(t *testing.T, r *simRig, sc *scenario.Scenario, def Definition) v1C
 func replayRig(t *testing.T) *simRig {
 	r := newSimRig(t)
 	r.caps.add("vault.read", sandbox.FuncSpec{Name: "vault.read", Class: sandbox.Read, Sensitive: true, NoSimulation: "the vault is the world's"})
+	r.caps.add("vault.peek", sandbox.FuncSpec{Name: "vault.peek", Class: sandbox.Read, Sensitive: true, NoSimulation: "the vault is the world's"})
 	r.caps.add("vault.write", sandbox.FuncSpec{Name: "vault.write", Class: sandbox.Write, Sensitive: true,
 		Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return "stored", nil }})
 	return r
@@ -181,7 +183,7 @@ func TestReplay_IdenticalCodeFollowsTheRecord(t *testing.T) {
 	if c := callNamed(res, "crm.lookup"); c == nil || c.Source != "recorded" {
 		t.Errorf("crm.lookup = %+v, want source recorded", c)
 	}
-	if string(res.Output) != string(cap.res.Output) {
+	if !sameValue(res.Output, cap.res.Output) {
 		t.Errorf("output %s, first run %s", res.Output, cap.res.Output)
 	}
 }
@@ -318,7 +320,7 @@ func TestReplay_ClockAndSeedComeFromTheRecord(t *testing.T) {
 	sc := shadowScenario(t, replayYAML("v1", "", code, "start: 2026-03-02T09:30:00Z\nseed: 7\n"))
 	cap := capture(t, r, sc, draftOf(t, sc))
 	res := r.replay(t, cap.run, replayYAML("again", "", code, "start: 2031-01-01T00:00:00Z\nseed: 99\n"), "")
-	if string(res.Output) != string(cap.res.Output) {
+	if !sameValue(res.Output, cap.res.Output) {
 		t.Fatalf("output %s, first run %s", res.Output, cap.res.Output)
 	}
 	var out struct{ Now int64 }
@@ -358,4 +360,80 @@ func TestReplay_CallWithNoRecordAndNoAnswerIsAGap(t *testing.T) {
 	if res.Replay.Divergence == nil || res.Replay.Divergence.Index != 1 {
 		t.Errorf("divergence = %+v", res.Replay.Divergence)
 	}
+}
+
+// A handler's error is stored raw; the script is given it with the function's
+// name in front. That is the same failure, not a divergence.
+func TestReplay_RawRecordedErrorIsNotADivergence(t *testing.T) {
+	r := replayRig(t)
+	cap := v1(t, r)
+	rec := cap.run.Calls[1]
+	rec.Err = "no such customer"
+	cap.run.Calls[1] = rec
+	res := r.replay(t, cap.run, replayYAML("v1-again", "mailEffect", v1Code, replayExtra), "")
+	if res.Replay.Divergence != nil {
+		t.Fatalf("divergence = %+v (%s)", res.Replay.Divergence, res.Replay.Reason)
+	}
+	var out struct{ Bad string }
+	if err := json.Unmarshal(res.Output, &out); err != nil || !strings.Contains(out.Bad, "no such customer") {
+		t.Fatalf("output %s (%v)", res.Output, err)
+	}
+}
+
+// A missing row proves nothing only for the very Sensitive call the events say
+// the instance made.
+func TestReplay_UnrecordedSensitiveCallNeedsItsAccount(t *testing.T) {
+	r := replayRig(t)
+	code := `const k = crm.lookup(input.order); const s = vault.read("key"); return { k: k.id, s };`
+	extra := "functions:\n  crm.lookup: { returns: { id: \"K-7\" } }\n  vault.read: { returns: \"s3\" }\n  vault.peek: { returns: \"p\" }\n"
+	sc := shadowScenario(t, replayYAML("v1", "mailEffect", code, extra))
+	cap := capture(t, r, sc, draftOf(t, sc))
+	again := func(code string) *scenario.ReplayInfo {
+		return r.replay(t, cap.run, replayYAML("again", "mailEffect", code, extra), "").Replay
+	}
+	if rp := again(code); rp.Divergence != nil || len(rp.Unrecorded) != 1 {
+		t.Fatalf("same code: %+v", rp)
+	}
+	if rp := again(strings.Replace(code, "vault.read", "vault.peek", 1)); rp.Divergence == nil || rp.Divergence.Index != 1 {
+		t.Errorf("other sensitive name: %+v", rp)
+	}
+	if rp := again(strings.Replace(code, "return", `vault.read("again"); return`, 1)); rp.Divergence == nil || rp.Divergence.Index != 2 {
+		t.Errorf("extra sensitive call: %+v", rp)
+	}
+	cap.run.Old[1] = oldCall{name: "vault.read", verdict: "deny"}
+	if rp := again(code); rp.Divergence == nil || rp.Divergence.Index != 1 {
+		t.Errorf("refused then: %+v", rp)
+	}
+}
+
+// An instance killed while it waited: its last call is a wait with no row, and
+// a replay of the same code that waits there matches.
+func TestReplay_KilledWhileWaitingMatches(t *testing.T) {
+	r := replayRig(t)
+	cap := v1(t, r)
+	for i := range cap.run.Calls {
+		if i >= 3 {
+			delete(cap.run.Calls, i)
+		}
+	}
+	for i := range cap.run.Old {
+		if i > 3 {
+			delete(cap.run.Old, i)
+		}
+	}
+	cap.run.Old[3] = oldCall{name: "wf.signal", verdict: "suspended"}
+	res := r.replay(t, cap.run, replayYAML("again", "mailEffect", v1Code, "start: 2031-01-01T00:00:00Z\n"), "")
+	if res.WaitingFor == nil {
+		t.Fatalf("status %s: the replay did not wait", res.Status)
+	}
+	if rp := res.Replay; rp == nil || rp.Divergence != nil {
+		t.Fatalf("replay = %+v", rp)
+	}
+}
+
+// sameValue compares values, not bytes: an object a pack returned and the same
+// object read back from the record list their keys in different orders.
+func sameValue(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }

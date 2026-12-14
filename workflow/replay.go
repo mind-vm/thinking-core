@@ -217,6 +217,12 @@ func (j *replayJudge) verdict(code string, status string) *scenario.ReplayInfo {
 			}
 			continue
 		}
+		if old, has := j.run.Old[i]; has && i == max && old.verdict == "suspended" && ev.verdict == "suspended" && old.name == ev.name {
+			// An instance killed while it waited has a wait as its last call
+			// and no row for it; a replay that waits in the same call is the
+			// same account, not a call the record lacks.
+			continue
+		}
 		div, reason, note := judgeCall(i, j.seen[i], ev, j.run.Calls, j.run.Old, false)
 		switch note {
 		case noteLimited:
