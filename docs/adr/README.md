@@ -149,6 +149,7 @@ it bears on.
 | [0030](0030-signals-are-buffered-per-instance-and-consumed-by-the-wait-at-commit.md) | Signals are buffered per instance and consumed by the wait at commit; triggers are rows | Working | Medium |
 | [0031](0031-migrating-a-waiting-instance-rewrites-its-script-after-a-replay-proves-it.md) | Migrating a waiting instance rewrites its script, after a replay proves it | Exploring | Low |
 | [0032](0032-a-shadow-run-reads-for-real-only-what-a-pack-declares-side-effect-free.md) | A shadow run reads for real only what a pack declares side-effect free | Working | Medium |
+| [0033](0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md) | A replay answers a new version from an ended instance's record and reports where it leaves it | Exploring | Low |
 
 ## Lineage
 

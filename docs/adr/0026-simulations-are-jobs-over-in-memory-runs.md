@@ -107,3 +107,8 @@ only.
 - 2026-12-12 — Written with the API and jobs change (S5), after
   [ADR-0025](0025-simulation-is-a-gate-seam-that-fails-closed.md) and
   `workflow.Simulate`.
+
+- 2026-12-14 — A third kind, `replay`, joins `scenario` and `shadow`
+  ([ADR-0033](0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md)).
+  The `kind` check is widened and the existing reads already filter their own
+  kind, which is what keeps a replay out of the simulator's sight.

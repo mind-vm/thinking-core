@@ -172,3 +172,11 @@ read would be keyed to nothing the tenant owns.
   deleting a shadow run stops it; the diff compares only calls that were
   answered, clips arguments alike on both sides, takes an agent's first turn,
   and names what it compared only in part (`limited`).
+
+- 2026-12-14 — Correction found while designing replay
+  ([ADR-0033](0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md)).
+  The real side read only call rows with `forgotten_at IS NULL`, taking
+  "forgotten" for "replaced". A script that ends is forgotten, so for an ended
+  instance the real calls came out empty and the diff compared the shadow run
+  against nothing. The rows are evidence, not superseded ones; the filter is
+  removed. Reports already stored are unchanged.

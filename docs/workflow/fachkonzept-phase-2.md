@@ -264,6 +264,46 @@ Ausgeliefert mit Core `v0.16.0`/`v0.16.1` und `workflow/v0.8.0`
   Seiten gleich gekürzt. Bei einem Agent zählt nur die erste Runde. Was nur
   zum Teil verglichen wurde, nennt der Bericht (`limited`).
 
+## Abweichungen und Entscheidungen (Stand Phase 2.2b)
+
+Entschieden am 14.12.2026, vor dem Bau ([ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md)).
+
+- **Nur Workflows, kein Modell.** Eine Wiederholung spielt eine beendete
+  Workflow-Instanz gegen eine andere Version ab. Das braucht keinen
+  Schlüssel und lässt sich deshalb prüfen.
+- **Agents werden abgelehnt.** Ihre Aufrufe folgen dem, was das Modell
+  schrieb. Mit einem neuen Prompt weicht der Lauf früh ab, und der Rest wäre
+  Lücke. Für neue Prompts auf echten Eingaben gibt es den Schattenlauf; die
+  Häufigkeit misst die Modell-Probe (2.2a).
+- **Wartende Instanzen werden abgelehnt.** Dafür gibt es den Trockenlauf der
+  Migration. So teilen sich beide die Arbeit, ohne sich zu überlappen.
+- **Die Aufzeichnung antwortet nur bei gleicher Identität.** Gleiche Stelle,
+  gleicher Name, gleiche Argumente. Eine eingefügte Funktion verschiebt alle
+  späteren Stellen. Der Bericht nennt die erste Abweichung. Danach antwortet die
+  Aufzeichnung nur noch dort, wo die Identität stimmt.
+- **`wf.*`, `sleep` und `ask` antwortet immer die Engine.** Sie steuern
+  Stufen, Kinder und Wartezeiten. Aus einer Zeile beantwortet würden sie diesen
+  Zustand überspringen.
+- **Uhr und Zufall kommen aus der Aufzeichnung.** Sonst weicht ein Skript, das
+  `Date.now()` oder `Math.random()` liest, von seiner eigenen Geschichte ab.
+- **Eingaben werden erst im Job roh gelesen.** Verglichen werden Hashes von
+  Argumenten. Ein geschwärzter Wert würde jede davon abgeleitete Eingabe zur
+  falschen Abweichung machen. Beim Start wird nur die geschwärzte reale Seite
+  mit einem Fingerabdruck der Aufzeichnung gespeichert. Der Bericht geht durch
+  den Redactor.
+- **Neue Rolle `replay`.** `shadow` und Admin dürfen ebenfalls wiederholen,
+  denn sie sehen dieselbe Art von Daten. `simulator` nie, auch nicht über die
+  Engine: der Assistent trägt diese Rolle.
+- **Aufbewahrung 14 Tage**, wie beim Schattenlauf. Quote und Sperre teilen sich
+  alle drei Arten.
+- **Der Fall lässt sich als Szenario exportieren.** Daraus entsteht der
+  Regressionstest für die CI, ohne Datenbank. Die Erwartungen stammen von der
+  realen Seite. Die Datei enthält Produktionsdaten und sagt das in ihrem Kopf.
+- **Fehler in 2.5, hier behoben:** Die reale Seite des Schattenvergleichs las
+  nur Zeilen ohne `forgotten_at`. Ein beendetes Skript gilt als vergessen,
+  also war die reale Seite beendeter Instanzen leer. Vergessen heißt erledigt,
+  nicht ersetzt.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -385,7 +425,9 @@ nur die fremde Welt.
    - Voraussetzung: Eine Funktion der Klasse `Read` ist wirklich frei von
      Seiteneffekten. Lesebestätigungen, Rate-Limits und Audit-Einträge zählen
      auch als Seiteneffekte.
-4. **Wiederholung eines echten Laufs:**
+4. **Wiederholung eines echten Laufs** (entschieden am 14.12.2026, Phase
+   2.2b, nur für beendete Workflow-Instanzen; Agents und das Modell gehören zu
+   2.2a):
    - Die Engine speichert jedes Aufrufergebnis in `pack_calls`, geschlüsselt
      nach Schritt und Index.
    - Ein Produktionslauf lässt sich mit geändertem Prompt, Modell oder
@@ -438,7 +480,8 @@ Aufrufbar ist das so:
 
 - **Eine Simulation ist nur so gut wie ihr Fake.** Weicht ein Fake von der
   echten API ab, sind die Tests grün und die Produktion scheitert. Gegenmittel:
-  - Fakes aus aufgezeichneten echten Antworten erzeugen (Modus 4);
+  - Fakes aus aufgezeichneten echten Antworten erzeugen: gebaut als Export
+    eines wiederholten Falls als Szenario (Modus 4, Phase 2.2b);
   - für jedes `Simulate` ein Contract-Test gegen die echte API, der außerhalb
     der CI läuft.
 - **Die Modell-Probe liefert Häufigkeiten, keine Beweise.** Sicherheit kommt
@@ -883,7 +926,8 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | --- | --- | --- |
 | **2.0 Simulation im Core** (**erledigt**, PR #74, #76, #78; Core `v0.12.0`) | Seam `Simulator` im `GateConfig` mit Verweigerung ohne Simulation; `FuncSpec.Simulate`; Simulationsspeicher; Test „jede Funktion außer `Compute` hat eine Simulation oder eine begründete Ausnahme“; Simulationen für alle eingebauten Packs | – |
 | **2.1 Szenario-Runner** (**erledigt**, PR #72, #73, #75, #79, #81, #82, #85; [Bericht](bericht-phase-2-0-2-1.md)) | Szenario-Format, Bericht, virtuelle Uhr, `workflow simulate`, `POST /v1/simulations`; Injection-Korpus auf das Format umgestellt | 2.0 |
-| **2.2 Modell-Probe und Wiederholung** | N-fache Läufe mit echtem Modell und Auswertung; Wiederholung aus `pack_calls` mit Abweichungsbericht | 2.1, API-Zugang für das Modell |
+| **2.2a Modell-Probe** (offen, braucht API-Schlüssel) | N-fache Läufe mit echtem Modell und Auswertung; dazu die Wiederholung von Agents, die ein Modell braucht | 2.1, API-Zugang für das Modell |
+| **2.2b Wiederholung beendeter Workflow-Instanzen** (in Arbeit; [ADR-0033](../adr/0033-a-replay-answers-a-new-version-from-an-ended-instances-record-and-reports-where-it-leaves-it.md)) | Wiederholung aus `pack_calls` mit Abweichungsbericht, Rolle `replay`, Export eines Falls als Szenario; kein Modell | 2.1, 2.5 |
 | **2.3 Workflows als Code** (**erledigt**, PR #88 bis #97 und #98; Core `v0.13.0`) | Workflow-Definitionen und -Instanzen (#90), Simulation von Workflows (#92), `agent()` und Kinder (#94), Ausgabe-Schema (#95), `approve(rolle)` (#93), beobachtete Versionen und `kill --version` (#91), `all`/`race` und Fristen (#96), simulierte Kinder (#97), Skript-Prüfung `CheckWorkflow` (#88), Programmläufe im Core (#89), Leitbeispiel Rechnungsfreigabe und ADR-0028 (#98); `signal` ist nach 2.4 verschoben; [Bericht](bericht-phase-2-3.md) | 2.1 (jeder Workflow-PR bringt Szenarien mit) |
 | **2.4 Auslöser und Versionen** (**erledigt**, PR #110 bis #122; `workflow/v0.6.0`, `workflow/v0.7.0`; [Bericht](bericht-phase-2-4.md)) | Signale, Cron, eingehende Webhooks; Versionierung laufender Instanzen mit Trockenlauf | 2.3 |
 | **2.3a Diagramm** (**erledigt**, PR #100 bis #108; Core `v0.14.0`, `workflow/v0.5.0`; [Bericht](bericht-phase-2-3a.md)) | Diagramm aus dem AST als FlowJSON für Flowit (Abschnitt 20.5), Live-Strom und Momentaufnahme im Format des Status-Plugins, Mermaid-Export, `when`-Beschriftungen, Position im Skript für Aufrufe in Bericht und Feed, Abdeckung im Diagramm | 2.3, Core-Release |
@@ -912,8 +956,9 @@ Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
    Prompt des Unter-Agents ändert? Das wäre eine Prompt-Änderung und braucht
    dann einen Bench.
 3. ~~Simulationen fremder Packs~~ — umgesetzt: MCP-Tools haben keine
-   Standard-Simulation (`NoSimulation`); das Szenario beantwortet sie, in 2.2
-   kommen aufgezeichnete Antworten dazu.
+   Standard-Simulation (`NoSimulation`); das Szenario beantwortet sie, aufgezeichnete
+   Antworten kommen in 2.2b über den Export eines wiederholten Falls als
+   Szenario.
 4. ~~Kosten der Modell-Probe~~ — entschieden, siehe unten. Offen bleibt nur
    die Höhe eines Monatsbudgets pro Tenant für Simulationen; es kommt mit 2.2.
 5. ~~Schattenlauf in der Produktion~~ — entschieden am 14.12.2026: ja
