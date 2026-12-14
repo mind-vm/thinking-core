@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mind-vm/thinking-core/workflow"
@@ -69,7 +70,13 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer, opts O
 	// not change its schema, but a server on an old schema fails in ways
 	// that read as bugs in the tools.
 	if _, err := pool.Exec(ctx, `SELECT origin FROM agents LIMIT 0`); err != nil {
-		return errors.New("the database schema is behind this binary (no agents.origin); run `workflow migrate`")
+		// Only a missing column means "migrate"; a dropped connection or a
+		// missing table is a different problem and must read as one.
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "42703" {
+			return errors.New("the database schema is behind this binary (no agents.origin); run `workflow migrate`")
+		}
+		return fmt.Errorf("check the database schema: %w", err)
 	}
 
 	log := slog.New(slog.NewJSONHandler(stderr, nil))

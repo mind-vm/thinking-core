@@ -27,9 +27,9 @@ func contentsTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceSteps) }),
 		reg("instance_events", "An instance's feed: steps and status changes, oldest first. Page with after (the last id seen).",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceEvents) }),
-		reg("instance_signals", "The signals sent to an instance, with their payloads and whether each was consumed.",
+		reg("instance_signals", "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after (the last signal id seen).",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instanceSignals) }),
-		reg("approvals_list", "The tenant's approvals, oldest first, optionally by status (pending, approved, denied, expired). Deciding one is a person's act and is not a tool.",
+		reg("approvals_list", "The tenant's approvals, newest first, optionally by status (pending, approved, denied, expired). Page with after (the last id seen). Deciding one is a person's act and is not a tool.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.approvalsList) }),
 	}
 }
@@ -109,24 +109,42 @@ func (s *server) instanceEvents(ctx context.Context, c caller, in pageArgs) (any
 	return map[string]any{"events": out}, nil
 }
 
-func (s *server) instanceSignals(ctx context.Context, c caller, in idArgs) (any, error) {
-	if !uuidRe.MatchString(in.ID) {
+type signalsArgs struct {
+	ID    string `json:"id" jsonschema:"the instance id"`
+	After int64  `json:"after,omitempty" jsonschema:"continue after this signal id; default 0"`
+	Limit int    `json:"limit,omitempty" jsonschema:"at most this many, up to 200; default 50"`
+}
+
+func (s *server) instanceSignals(ctx context.Context, c caller, in signalsArgs) (any, error) {
+	if !uuidRe.MatchString(in.ID) || in.After < 0 {
 		return nil, workflow.ErrNotFound
 	}
 	list, err := s.eng.Signals(ctx, c.tenant, in.ID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]map[string]any, len(list))
-	for i, sg := range list {
-		out[i] = map[string]any{"id": sg.ID, "instance_id": sg.InstanceID, "name": sg.Name, "payload": sg.Payload, "source": sg.Source,
-			"sent_by": sg.SentBy, "idempotency_key": sg.IdempotencyKey, "created_at": sg.CreatedAt, "consumed_at": sg.ConsumedAt}
+	// The engine returns the instance's signals oldest first in one read, so
+	// the page is cut here: ids only grow, which makes "after" a cursor.
+	limit := pageLimit(in.Limit)
+	out := []map[string]any{}
+	truncated := false
+	for _, sg := range list {
+		if sg.ID <= in.After {
+			continue
+		}
+		if len(out) == limit {
+			truncated = true
+			break
+		}
+		out = append(out, map[string]any{"id": sg.ID, "instance_id": sg.InstanceID, "name": sg.Name, "payload": sg.Payload, "source": sg.Source,
+			"sent_by": sg.SentBy, "idempotency_key": sg.IdempotencyKey, "created_at": sg.CreatedAt, "consumed_at": sg.ConsumedAt})
 	}
-	return map[string]any{"signals": out}, nil
+	return map[string]any{"signals": out, "truncated": truncated}, nil
 }
 
 type approvalsArgs struct {
 	Status string `json:"status,omitempty" jsonschema:"pending, approved, denied or expired; omit for all"`
+	After  string `json:"after,omitempty" jsonschema:"the id of the last approval seen; returns the ones older than it"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many, up to 200; default 50"`
 }
 
@@ -136,20 +154,22 @@ func (s *server) approvalsList(ctx context.Context, c caller, in approvalsArgs) 
 	default:
 		return nil, clientError("status is pending, approved, denied or expired")
 	}
-	list, err := s.eng.Approvals(ctx, c.tenant, in.Status)
+	limit := pageLimit(in.Limit)
+	// One more than asked, to know whether there is a next page.
+	list, err := s.eng.ApprovalsPage(ctx, c.tenant, in.Status, in.After, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	limit := pageLimit(in.Limit)
+	truncated := len(list) > limit
+	if truncated {
+		list = list[:limit]
+	}
 	out := []map[string]any{}
 	for _, a := range list {
-		if len(out) == limit {
-			break
-		}
 		out = append(out, map[string]any{"id": a.ID, "agent_id": a.AgentID, "func": a.Func, "class": a.Class, "role": a.Role,
 			"question": a.Question, "reason": a.Reason, "targets": a.Targets, "payload": a.Payload, "script": a.Script,
 			"status": a.Status, "decided_by": a.DecidedBy, "decision_reason": a.DecisionReason,
 			"created_at": a.CreatedAt, "expires_at": a.ExpiresAt, "decided_at": a.DecidedAt})
 	}
-	return map[string]any{"approvals": out}, nil
+	return map[string]any{"approvals": out, "truncated": truncated}, nil
 }

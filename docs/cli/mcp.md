@@ -22,13 +22,21 @@ only: a client starts it as a child process.
    checks and queued simulations are worked by `serve`. Start both with the
    same `--authoring-packs` (or `WORKFLOW_AUTHORING_PACKS`), or a proposal is
    accepted here and refused by the check there.
-3. A principal exists, with the roles of the tiers you want:
+3. A principal exists, with the roles of the tiers you want. One principal per
+   job is the point:
 
    ```sh
-   workflow principal create --tenant "$TENANT" --name claude --roles author,simulator
+   # read,author: writes workflows, runs simulations
+   workflow principal create --tenant "$TENANT" --name claude-author --roles author,simulator
+   # contents: reads outputs, failures, steps, signal payloads, approvals
+   workflow principal create --tenant "$TENANT" --name claude-contents --roles mcp.contents
+   # ops: starts, signals, pauses, resumes, kills
+   workflow principal create --tenant "$TENANT" --name claude-ops --roles mcp.ops
    ```
 
-   The token is printed once. The tenant's own token is refused.
+   `author` cannot be combined with `mcp.contents` or `mcp.ops`: the token that
+   writes code must not read or steer production. The token is printed once. The
+   tenant's own token is refused.
 
 ## Flags and environment
 
@@ -90,7 +98,7 @@ container's environment or a mounted file:
     "workflow": {
       "command": "docker",
       "args": ["exec", "-i", "-e", "WORKFLOW_MCP_TOKEN", "workflow", "/workflow", "mcp", "--tools", "read,author"],
-      "env": { "WORKFLOW_MCP_TOKEN": "wfp_..." }
+      "env": { "WORKFLOW_MCP_TOKEN": "<the principal's token>" }
     }
   }
 }
@@ -100,7 +108,7 @@ That is the `mcpServers` block of Claude Desktop's `claude_desktop_config.json`
 and of Claude Code's `.mcp.json`; for Claude Code:
 
 ```sh
-claude mcp add workflow --env WORKFLOW_MCP_TOKEN=wfp_... -- docker exec -i -e WORKFLOW_MCP_TOKEN workflow /workflow mcp
+claude mcp add workflow --env WORKFLOW_MCP_TOKEN=<token> -- docker exec -i -e WORKFLOW_MCP_TOKEN workflow /workflow mcp
 ```
 
 `-i` keeps stdin open and no `-t` is given: a terminal would add carriage
@@ -111,5 +119,5 @@ Locally, against a development database:
 ```sh
 export WORKFLOW_DATABASE_URL=postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable
 workflow migrate
-claude mcp add workflow --env WORKFLOW_DATABASE_URL --env WORKFLOW_MCP_TOKEN=wfp_... -- workflow mcp --tools read,contents
+claude mcp add workflow --env WORKFLOW_DATABASE_URL="$WORKFLOW_DATABASE_URL" --env WORKFLOW_MCP_TOKEN=<token> -- workflow mcp --tools read,contents
 ```

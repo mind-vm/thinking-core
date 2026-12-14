@@ -597,10 +597,41 @@ func (e *Engine) Approvals(ctx context.Context, tenantID, status string) ([]Appr
 	if err := notFoundIfNotUUID(tenantID); err != nil {
 		return nil, err
 	}
+	return e.queryApprovals(ctx, `ORDER BY created_at, id`, tenantID, status)
+}
+
+// ApprovalsPage lists the tenant's approvals newest first, at most limit, for
+// a reader that wants the recent ones and not the whole history. After is the
+// id of the last approval seen (empty for the first page); the next page is
+// the ones older than it. An unknown After is ErrNotFound.
+func (e *Engine) ApprovalsPage(ctx context.Context, tenantID, status, after string, limit int) ([]Approval, error) {
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return nil, err
+	}
+	if after == "" {
+		return e.queryApprovals(ctx, `ORDER BY created_at DESC, id DESC LIMIT $3`, tenantID, status, pageSize(limit))
+	}
+	if err := notFoundIfNotUUID(after); err != nil {
+		return nil, err
+	}
+	var exists bool
+	if err := e.pool.QueryRow(ctx, `SELECT true FROM approvals WHERE tenant_id = $1 AND id = $2`, tenantID, after).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("workflow: list approvals: %w", err)
+	}
+	return e.queryApprovals(ctx, `AND (created_at, id) < (SELECT created_at, id FROM approvals WHERE id = $4 AND tenant_id = $1)
+		 ORDER BY created_at DESC, id DESC LIMIT $3`, tenantID, status, pageSize(limit), after)
+}
+
+// queryApprovals is the one scan of the approvals table; tail is the part of
+// the statement after the tenant and status filter, with $1 and $2 taken.
+func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) ([]Approval, error) {
 	rows, err := e.pool.Query(ctx,
 		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, coalesce(role, ''), question, reason, targets, payload::text, script,
 		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at
-		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) ORDER BY created_at, id`, tenantID, status)
+		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) `+tail, args...)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list approvals: %w", err)
 	}

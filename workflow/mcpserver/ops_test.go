@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -195,5 +196,135 @@ func TestOpsControls(t *testing.T) {
 	}
 	if text, isErr := call(t, ops, "kill", map[string]any{"id": "nope"}); !isErr || text != "not found" {
 		t.Errorf("kill nope = %q error=%v", text, isErr)
+	}
+}
+
+// An input is any JSON, as through POST /v1/agents: null is an input, absence
+// is a mistake, and a number past 2^53 arrives as written.
+func TestStartInstanceInputIsPassedThroughExactly(t *testing.T) {
+	r := newRig(t)
+	r.fixture()
+	cs := r.connect(r.principal("ops", workflow.MCPOpsRole), TierOps)
+	start := func(raw string) (string, bool) {
+		t.Helper()
+		var args map[string]json.RawMessage
+		mustUnmarshal(t, raw, &args)
+		return call(t, cs, "start_instance", args)
+	}
+	stored := func(text string) (body, state string) {
+		t.Helper()
+		var v struct {
+			ID string `json:"id"`
+		}
+		mustUnmarshal(t, text, &v)
+		if err := r.pool.QueryRow(context.Background(), `SELECT body, initial_state::text FROM agent_inbox WHERE agent_id = $1`, v.ID).Scan(&body, &state); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	text, isErr := start(`{"definition":"wf","input":null}`)
+	if isErr {
+		t.Fatal(text)
+	}
+	if body, state := stored(text); body != "(started over MCP)" || state != `{"input":null}` {
+		t.Errorf("null input: body %q state %s", body, state)
+	}
+	text, isErr = start(`{"definition":"wf","input":{"n":9007199254740993}}`)
+	if isErr {
+		t.Fatal(text)
+	}
+	if _, state := stored(text); state != `{"input":{"n":9007199254740993}}` {
+		t.Errorf("2^53+1 input: state %s", state)
+	}
+	if text, isErr := start(`{"definition":"wf"}`); !isErr || !strings.Contains(text, "input") {
+		t.Errorf("missing input = %q error=%v", text, isErr)
+	}
+	if text, isErr := start(`{"definition":"wf","version":-1,"input":1}`); !isErr || !strings.Contains(text, "version") {
+		t.Errorf("negative version = %q error=%v", text, isErr)
+	}
+	if text, isErr := start(`{"definition":"","input":1}`); !isErr || !strings.Contains(text, "definition is required") {
+		t.Errorf("empty definition = %q error=%v", text, isErr)
+	}
+}
+
+func TestSignalPayloadKeepsLargeNumbers(t *testing.T) {
+	r := newRig(t)
+	r.fixture()
+	ctx := context.Background()
+	if _, err := r.eng.PutDefinition(ctx, r.tenant.ID, workflow.Definition{ID: "sig", Kind: workflow.KindWorkflow, Signals: []string{"go"}, Code: `return signal("go");`}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := r.eng.Start(ctx, r.tenant.ID, workflow.StartSpec{Definition: "sig", Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := r.connect(r.principal("ops", workflow.MCPOpsRole), TierOps)
+	var args map[string]json.RawMessage
+	mustUnmarshal(t, `{"instance":"`+inst.ID+`","name":"go","payload":{"n":9007199254740993}}`, &args)
+	if text, isErr := call(t, cs, "signal", args); isErr {
+		t.Fatal(text)
+	}
+	var payload string
+	if err := r.pool.QueryRow(ctx, `SELECT payload::text FROM signals WHERE agent_id = $1`, inst.ID).Scan(&payload); err != nil || !strings.Contains(payload, "9007199254740993") {
+		t.Errorf("payload = %s, %v", payload, err)
+	}
+}
+
+// Both lists are bounded and say so: a feed with more rows than a page must
+// not arrive whole in a model's context.
+func TestContentsListsArePaged(t *testing.T) {
+	r := newRig(t)
+	f := r.fixture()
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if _, err := r.pool.Exec(ctx, `INSERT INTO signals (tenant_id, agent_id, name, payload, payload_hash, source, sent_by) VALUES ($1, $2, 'go', '{}', '\x00', 'api', 'x')`, r.tenant.ID, f.instance); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, status, expires_at)
+			VALUES ($1, $2, $3, 0, 'sendMail', 'irreversible', $4, '', '{}', '{}', '', 'pending', now() + interval '1 day')`, r.tenant.ID, f.instance, i, fmt.Sprintf("q%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs := r.connect(r.principal("c", workflow.MCPContentsRole), TierContents)
+
+	type sigPage struct {
+		Signals   []struct{ ID int64 } `json:"signals"`
+		Truncated bool                 `json:"truncated"`
+	}
+	var sp sigPage
+	text, _ := call(t, cs, "instance_signals", map[string]any{"id": f.instance, "limit": 2})
+	mustUnmarshal(t, text, &sp)
+	if len(sp.Signals) != 2 || !sp.Truncated {
+		t.Fatalf("first page = %s", text)
+	}
+	var next sigPage
+	text, _ = call(t, cs, "instance_signals", map[string]any{"id": f.instance, "limit": 10, "after": sp.Signals[1].ID})
+	mustUnmarshal(t, text, &next)
+	if len(next.Signals) != 3 || next.Truncated || next.Signals[0].ID <= sp.Signals[1].ID {
+		t.Errorf("next page = %s", text)
+	}
+
+	type apPage struct {
+		Approvals []struct {
+			ID       string `json:"id"`
+			Question string `json:"question"`
+		} `json:"approvals"`
+		Truncated bool `json:"truncated"`
+	}
+	var ap apPage
+	text, _ = call(t, cs, "approvals_list", map[string]any{"limit": 2})
+	mustUnmarshal(t, text, &ap)
+	if len(ap.Approvals) != 2 || !ap.Truncated || ap.Approvals[0].Question != "q4" || ap.Approvals[1].Question != "q3" {
+		t.Fatalf("first approvals page (newest first) = %s", text)
+	}
+	var ap2 apPage
+	text, _ = call(t, cs, "approvals_list", map[string]any{"limit": 10, "after": ap.Approvals[1].ID, "status": "pending"})
+	mustUnmarshal(t, text, &ap2)
+	if len(ap2.Approvals) != 3 || ap2.Truncated || ap2.Approvals[0].Question != "q2" || ap2.Approvals[2].Question != "q0" {
+		t.Errorf("second approvals page = %s", text)
+	}
+	if text, isErr := call(t, cs, "approvals_list", map[string]any{"after": noCase}); !isErr || text != "not found" {
+		t.Errorf("unknown cursor = %q error=%v", text, isErr)
 	}
 }

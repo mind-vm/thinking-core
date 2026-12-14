@@ -33,25 +33,24 @@ func opsTools() []tool {
 }
 
 type startArgs struct {
-	Definition string `json:"definition" jsonschema:"the definition's id"`
-	Version    int    `json:"version,omitempty" jsonschema:"a version number; omit for the latest"`
-	Input      any    `json:"input" jsonschema:"the instance's input, any JSON value"`
-	Key        string `json:"key,omitempty" jsonschema:"a business key to signal the instance by later"`
+	Definition string          `json:"definition" jsonschema:"the definition's id"`
+	Version    int             `json:"version,omitempty" jsonschema:"a version number; omit for the latest"`
+	Input      json.RawMessage `json:"input" jsonschema:"the instance's input, any JSON value including null"`
+	Key        string          `json:"key,omitempty" jsonschema:"a business key to signal the instance by later"`
 }
 
 func (s *server) startInstance(ctx context.Context, c caller, in startArgs) (any, error) {
-	if in.Definition == "" || in.Version < 0 {
+	switch {
+	case in.Definition == "":
 		return nil, clientError("definition is required")
-	}
-	if in.Input == nil {
-		return nil, clientError("input is required")
-	}
-	raw, err := json.Marshal(in.Input)
-	if err != nil {
-		return nil, clientError("input must be JSON")
+	case in.Version < 0:
+		return nil, clientError("version must be 0 (the latest) or a version number")
+	case len(in.Input) == 0:
+		// Missing is not null: null is an input, absence is a mistake.
+		return nil, clientError("input is required (any JSON value, null if there is none)")
 	}
 	a, err := s.eng.Start(ctx, c.tenant, workflow.StartSpec{
-		Definition: in.Definition, Version: in.Version, Input: raw, Key: in.Key,
+		Definition: in.Definition, Version: in.Version, Input: in.Input, Key: in.Key,
 		// What an MCP client sends is a model's text. Foreign makes the engine
 		// treat it so (taint, policy, shadow); the origin is only the record.
 		Foreign: true, Origin: workflow.OriginMCP, OriginRef: s.sessionID, StartedBy: c.actor.Name,
@@ -63,12 +62,12 @@ func (s *server) startInstance(ctx context.Context, c caller, in startArgs) (any
 }
 
 type signalArgs struct {
-	Instance       string `json:"instance,omitempty" jsonschema:"the instance id; or give definition and key instead"`
-	Definition     string `json:"definition,omitempty" jsonschema:"with key, addresses an instance by its business key"`
-	Key            string `json:"key,omitempty"`
-	Name           string `json:"name" jsonschema:"1 to 64 letters, digits, _ . or -"`
-	Payload        any    `json:"payload,omitempty" jsonschema:"a JSON object; default {}"`
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"makes a retry the same signal"`
+	Instance       string          `json:"instance,omitempty" jsonschema:"the instance id; or give definition and key instead"`
+	Definition     string          `json:"definition,omitempty" jsonschema:"with key, addresses an instance by its business key"`
+	Key            string          `json:"key,omitempty"`
+	Name           string          `json:"name" jsonschema:"1 to 64 letters, digits, _ . or -"`
+	Payload        json.RawMessage `json:"payload,omitempty" jsonschema:"a JSON object; default {}"`
+	IdempotencyKey string          `json:"idempotency_key,omitempty" jsonschema:"makes a retry the same signal"`
 }
 
 func (s *server) sendSignal(ctx context.Context, c caller, in signalArgs) (any, error) {
@@ -77,13 +76,7 @@ func (s *server) sendSignal(ctx context.Context, c caller, in signalArgs) (any, 
 	}
 	spec := workflow.SignalSpec{InstanceID: in.Instance, Definition: in.Definition, Key: in.Key, Name: in.Name,
 		IdempotencyKey: in.IdempotencyKey, Source: "api", By: c.actor}
-	if in.Payload != nil {
-		raw, err := json.Marshal(in.Payload)
-		if err != nil {
-			return nil, clientError("payload must be JSON")
-		}
-		spec.Payload = raw
-	}
+	spec.Payload = in.Payload
 	sig, err := s.eng.Signal(ctx, c.tenant, spec)
 	if err != nil {
 		return nil, err

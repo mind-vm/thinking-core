@@ -370,10 +370,14 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The tenant's approvals, oldest first, optionally by status (pending, approved, denied, expired). Deciding one is a person's act and is not a tool.",
+      "description": "The tenant's approvals, newest first, optionally by status (pending, approved, denied, expired). Page with after (the last id seen). Deciding one is a person's act and is not a tool.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "description": "the id of the last approval seen; returns the ones older than it",
+            "type": "string"
+          },
           "limit": {
             "description": "at most this many, up to 200; default 50",
             "type": "integer"
@@ -445,13 +449,21 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The signals sent to an instance, with their payloads and whether each was consumed.",
+      "description": "The signals sent to an instance, oldest first, with their payloads and whether each was consumed. Page with after (the last signal id seen).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "description": "continue after this signal id; default 0",
+            "type": "integer"
+          },
           "id": {
-            "description": "the instance or simulation id",
+            "description": "the instance id",
             "type": "string"
+          },
+          "limit": {
+            "description": "at most this many, up to 200; default 50",
+            "type": "integer"
           }
         },
         "required": [
@@ -623,7 +635,7 @@
             "type": "string"
           },
           "input": {
-            "description": "the instance's input, any JSON value"
+            "description": "the instance's input, any JSON value including null"
           },
           "key": {
             "description": "a business key to signal the instance by later",

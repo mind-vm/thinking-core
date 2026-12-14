@@ -187,6 +187,11 @@ func startMessage(def Definition, spec StartSpec) (message string, state any, er
 // wrote, and whatever the sender put in the body must not.
 const foreignStartBody = "(started by webhook)"
 
+// foreignStartBodyMCP is the same for an instance an MCP client started: the
+// first step should not tell the model a third party's webhook woke it when a
+// model's tool call did. Still a constant, never the data.
+const foreignStartBodyMCP = "(started over MCP)"
+
 // foreignStart is startMessage for StartSpec.Foreign, the same for agents and
 // workflows: the input is state.input for the script to read, never a message.
 func foreignStart(spec StartSpec, hasInput bool) (string, any, error) {
@@ -208,7 +213,11 @@ func foreignStart(spec StartSpec, hasInput bool) (string, any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return foreignStartBody, string(st), nil
+	body := foreignStartBody
+	if spec.Origin == OriginMCP {
+		body = foreignStartBodyMCP
+	}
+	return body, string(st), nil
 }
 
 // canonicalJSON re-encodes a JSON value with no insignificant whitespace and

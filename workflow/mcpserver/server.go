@@ -80,7 +80,7 @@ type engineAPI interface {
 	Steps(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]agentloop.RunStep, error)
 	Events(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]workflow.Event, error)
 	Signals(ctx context.Context, tenantID, instanceID string) ([]workflow.Signal, error)
-	Approvals(ctx context.Context, tenantID, status string) ([]workflow.Approval, error)
+	ApprovalsPage(ctx context.Context, tenantID, status, after string, limit int) ([]workflow.Approval, error)
 	// The ops tier moves instances. There is no Message, Decide or Answer here
 	// on purpose: those are a person's words and a person's decisions.
 	Start(ctx context.Context, tenantID string, spec workflow.StartSpec) (workflow.Agent, error)
@@ -244,7 +244,8 @@ func (s *server) fail(tool string, err error) error {
 	case errors.Is(err, workflow.ErrNotFound):
 		return errors.New("not found")
 	case errors.Is(err, workflow.ErrInvalid), errors.Is(err, workflow.ErrState),
-		errors.Is(err, workflow.ErrForbidden), errors.Is(err, workflow.ErrQuota):
+		errors.Is(err, workflow.ErrForbidden), errors.Is(err, workflow.ErrQuota),
+		errors.Is(err, workflow.ErrInvalidDefinition), errors.Is(err, workflow.ErrUnknownPack):
 		return err
 	}
 	s.log.Error("mcp tool failed", "tool", tool, "principal", s.name, "err", err)
