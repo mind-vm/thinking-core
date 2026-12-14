@@ -373,6 +373,7 @@ type preparedSim struct {
 	definitionJSON []byte
 	sc             scenario.Scenario
 	def            Definition
+	agents         map[string]Definition
 }
 
 // prepareSim is everything a simulation (of either kind) needs settled before
@@ -481,7 +482,7 @@ func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in 
 	if err != nil {
 		return preparedSim{}, err
 	}
-	return preparedSim{scenarioJSON: scJSON, definitionJSON: defJSON, sc: sc, def: def}, nil
+	return preparedSim{scenarioJSON: scJSON, definitionJSON: defJSON, sc: sc, def: def, agents: agentDefs}, nil
 }
 
 const simCols = `s.id::text, s.status, s.scenario->>'name', s.created_by, coalesce(s.failure, ''), s.runs,

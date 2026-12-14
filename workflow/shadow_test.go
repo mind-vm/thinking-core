@@ -27,6 +27,8 @@ type shadowAPI struct {
 
 const callMicros = 18
 
+var microPricing = json.RawMessage(`{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}`)
+
 func repeatReply(n int, reply string) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -53,12 +55,15 @@ func newShadowAPI(t *testing.T, mod func(*Options), replies ...string) *shadowAP
 	if _, err := s.pool.Exec(ctx, `UPDATE tenants SET shadow_budget_micros_month = 1000000 WHERE id = $1`, s.tenant.ID); err != nil {
 		t.Fatal(err)
 	}
-	// A priced agent, so that spend is visible: a micro per token.
-	d := simDef("priced", "sendEmail")
-	d.Version = 0
-	d.Pricing = json.RawMessage(`{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}`)
-	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, d); err != nil {
-		t.Fatal(err)
+	// A shadow run refuses an unpriced definition, so every agent here is
+	// priced, a micro a token; "priced" is the one the cost tests name.
+	for _, id := range []string{"priced", "thinker", "invoicing", "mailer"} {
+		d := simDef(id, "sendEmail")
+		d.Version = 0
+		d.Pricing = microPricing
+		if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, d); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return s
 }
@@ -470,7 +475,7 @@ func TestShadowRun_PerRunCapIsTheDefinitionsBudget(t *testing.T) {
 	ctx := context.Background()
 	d := simDef("capped", "sendEmail")
 	d.Version = 0
-	d.Pricing = json.RawMessage(`{"input_micros_per_mtok":1000000,"output_micros_per_mtok":1000000}`)
+	d.Pricing = microPricing
 	capMicros := int64(2 * callMicros)
 	d.Limits.BudgetMicros = &capMicros
 	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, d); err != nil {
@@ -547,7 +552,7 @@ func TestShadowRun_SignalsArriveAtTheirRecordedOffsets(t *testing.T) {
 	wf := Definition{ID: "waiter", Kind: KindWorkflow, Code: `
 const t0 = Date.now();
 const p = signal("go");
-return { n: p.n, waited: Date.now() - t0 };`}
+return { n: p.n, waited: Date.now() - t0 };`, Pricing: microPricing}
 	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, wf); err != nil {
 		t.Fatal(err)
 	}
@@ -687,5 +692,83 @@ func TestShadowRun_SharesTheQuotaAndTheChecks(t *testing.T) {
 	}
 	if _, err := s.start("name: s\nagent: nosuch\ninput: x\nshadow: {}\n"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("an unknown agent: %v, want invalid", err)
+	}
+}
+
+// With no price a call costs nothing, so neither the ledger nor the run cap
+// could ever stop it: the run is refused at POST, for the definition, for a
+// draft the caller supplies, and for a child it may call on the real client.
+func TestShadowRun_RefusesUnpricedDefinitions(t *testing.T) {
+	s := newShadowAPI(t, nil)
+	ctx := context.Background()
+	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, Definition{ID: "free", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.start(agentShadow("free")); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "no pricing") {
+		t.Errorf("unpriced definition: %v", err)
+	}
+	draft := Definition{ID: "mine", Model: "m"}
+	sc, _ := scenario.Parse([]byte("name: s\nagent: mine\ninput: x\nshadow: {}\n"))
+	if _, err := s.eng.StartShadowRun(ctx, s.tenant.ID, s.shadowActor(), ShadowRequest{Scenario: sc, Definition: &draft}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unpriced draft: %v", err)
+	}
+	draft.Pricing = json.RawMessage(`{}`)
+	if _, err := s.eng.StartShadowRun(ctx, s.tenant.ID, s.shadowActor(), ShadowRequest{Scenario: sc, Definition: &draft}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty pricing: %v", err)
+	}
+	draft.Pricing = microPricing
+	if _, err := s.eng.StartShadowRun(ctx, s.tenant.ID, s.shadowActor(), ShadowRequest{Scenario: sc, Definition: &draft}); err != nil {
+		t.Errorf("priced draft: %v", err)
+	}
+	// A priced workflow that may call an unpriced agent.
+	wf := Definition{ID: "boss", Kind: KindWorkflow, Agents: map[string]int{"free": 0}, Pricing: microPricing, Code: `return agent("free", "x");`}
+	if _, err := s.eng.PutDefinition(ctx, s.tenant.ID, wf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.start("name: s\nworkflow: boss\ninput: null\nshadow: {}\n"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "free") {
+		t.Errorf("unpriced child: %v", err)
+	}
+}
+
+// gateClient holds the first call's reply until the test says go, so the test
+// can act while the run is in the middle of its work.
+type gateClient struct {
+	llm.Client
+	reached chan struct{}
+	release chan struct{}
+	once    atomic.Bool
+}
+
+func (g *gateClient) Stream(ctx context.Context, req llm.CompletionRequest, fn func(string)) (llm.CompletionResponse, error) {
+	r, err := g.Client.Stream(ctx, req, fn)
+	if g.once.CompareAndSwap(false, true) {
+		close(g.reached)
+		<-g.release
+	}
+	return r, err
+}
+
+// Deleting a shadow run stops its spending: the next model call is refused
+// before it is made, and the job gives up instead of storing a result.
+func TestShadowRun_DeleteMidRunStopsTheModelCalls(t *testing.T) {
+	g := &gateClient{reached: make(chan struct{}), release: make(chan struct{})}
+	s := newShadowAPI(t, func(o *Options) { g.Client = o.LLM; o.LLM = g },
+		repeatReply(5, fakellm.Script(`const x = 1`))...)
+	s.run()
+	rec := s.mustStart(agentShadow("priced"))
+	select {
+	case <-g.reached:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the run never made its first call")
+	}
+	if err := s.eng.DeleteShadowRun(context.Background(), s.tenant.ID, s.shadowActor(), rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(g.release)
+	eventually(t, "the job to give up", 20*time.Second, func() bool {
+		return s.count(`SELECT count(*) FROM river_job WHERE kind = 'simulation_run' AND state IN ('available', 'running', 'retryable', 'scheduled')`) == 0
+	})
+	if n := len(s.srv.Requests()); n != 1 {
+		t.Errorf("the endpoint saw %d requests, want 1: a deleted run must not call the model again", n)
 	}
 }

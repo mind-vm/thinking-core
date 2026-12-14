@@ -157,6 +157,10 @@ func (e *Engine) shadowJob(ctx context.Context, args SimulationRunArgs, scJSON, 
 	def := doc.definition()
 	sr.Client, sr.ClientFor = meterFor(def), meterFor
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go e.watchShadow(ctx, args.SimulationID, cancel)
+
 	o := withSimDefaults(e.opts)
 	in := SimulationInput{Scenario: sc, Definition: def, Policy: json.RawMessage(polJSON), Agents: agents, shadowRun: sr}
 	res = simulateRun(ctx, o, in, args.Run)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -139,6 +140,18 @@ func (e *Engine) StartShadowRun(ctx context.Context, tenantID string, actor Acto
 	if err != nil {
 		return ShadowRecord{}, err
 	}
+	// Fail closed on money: with no price a call costs nothing, so the ledger
+	// and the run cap would never bind and the run could spend without limit.
+	// The caller may supply a draft, so this is checked on what will run, the
+	// definition and every agent it may call (they run on the real client).
+	if err := requirePriced(prep.def); err != nil {
+		return ShadowRecord{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(prep.agents)) {
+		if err := requirePriced(prep.agents[name]); err != nil {
+			return ShadowRecord{}, err
+		}
+	}
 	var policy string
 	var budget *int64
 	if err := tx.QueryRow(ctx, `SELECT policy::text, shadow_budget_micros_month FROM tenants WHERE id = $1`, tenantID).Scan(&policy, &budget); errors.Is(err, pgx.ErrNoRows) {
@@ -210,6 +223,14 @@ func (e *Engine) StartShadowRun(ctx context.Context, tenantID string, actor Acto
 		return ShadowRecord{}, err
 	}
 	return e.readShadow(ctx, tenantID, id)
+}
+
+func requirePriced(d Definition) error {
+	p, err := parsePricing(d.Pricing)
+	if err != nil || (p.InputMicrosPerMTok <= 0 && p.OutputMicrosPerMTok <= 0) {
+		return invalidf("definition %s has no pricing: a shadow run spends real money; give the definition pricing (input_micros_per_mtok, output_micros_per_mtok)", d.ID)
+	}
+	return nil
 }
 
 // resolveShadowSources reads the real instances to replay and snapshots each,
@@ -482,6 +503,30 @@ func (e *Engine) purgeShadowRuns(ctx context.Context) (int, error) {
 	return int(tag.RowsAffected()), nil
 }
 
+// errShadowGone ends a run whose shadow run was deleted.
+var errShadowGone = errors.New("workflow: the shadow run was deleted")
+
+// watchShadow cancels the run when its row is gone, so a script that makes no
+// model calls (and so never meets the meter) stops reading production too.
+func (e *Engine) watchShadow(ctx context.Context, simID string, cancel context.CancelFunc) {
+	t := time.NewTicker(shadowWatchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			var live bool
+			if err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM simulations WHERE id = $1)`, simID).Scan(&live); err == nil && !live {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+const shadowWatchEvery = time.Second
+
 // shadowMeter is the real model of one definition in a shadow run: it refuses a
 // call once the month's shadow budget or the definition's own cap is spent, and
 // records what each call cost. The agent's meter cannot be reused, because it
@@ -501,8 +546,9 @@ type shadowMeter struct {
 	pricing    Pricing
 	pricingErr error
 	// cap is the definition's Limits.BudgetMicros: what one run of it may spend.
-	// Per attempt, since the attempt's own calls are what this meter sees; the
-	// ledger is what bounds the retries.
+	// Per attempt, not per run: this meter sees only its attempt's calls, and a
+	// simulation job is retried up to 3 times, so a run may spend up to 3x the
+	// cap in the worst case. The monthly ledger is the bound that holds.
 	cap   *int64
 	spent atomic.Int64
 	// total is what every meter of the run spent, for the report.
@@ -524,12 +570,18 @@ func (m *shadowMeter) check(ctx context.Context) error {
 	}
 	var budget *int64
 	var used int64
+	var live bool
 	err := m.e.pool.QueryRow(ctx,
-		`SELECT t.shadow_budget_micros_month,
+		`SELECT EXISTS (SELECT 1 FROM simulations s WHERE s.id = $3), t.shadow_budget_micros_month,
 		        coalesce((SELECT u.used_micros FROM simulation_usage u WHERE u.tenant_id = t.id AND u.period_start = $2), 0)
-		 FROM tenants t WHERE t.id = $1`, m.tenant, periodStart(m.e.now())).Scan(&budget, &used)
+		 FROM tenants t WHERE t.id = $1`, m.tenant, periodStart(m.e.now()), m.simID).Scan(&live, &budget, &used)
 	if err != nil {
 		return fmt.Errorf("workflow: read shadow budget: %w", err)
+	}
+	if !live {
+		// Deleted while it ran: nobody will read its result, and every further
+		// call would spend money and read production for nothing.
+		return errShadowGone
 	}
 	if budget == nil {
 		// Cleared after the run was queued: fail closed, as the POST does.
