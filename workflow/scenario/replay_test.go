@@ -66,3 +66,10 @@ func TestValidate_AgentSequenceIsOneOfTheForms(t *testing.T) {
 		t.Fatalf("err = %v, want sequence[0]", err)
 	}
 }
+
+func TestValidate_EmptyAgentSequenceIsRefused(t *testing.T) {
+	_, err := replayParse(t, "name: s\nworkflow: wf\ninput: null\nagents:\n  a: {sequence: []}\n")
+	if err == nil || !strings.Contains(err.Error(), "every spawn would be a gap") {
+		t.Fatalf("err = %v", err)
+	}
+}

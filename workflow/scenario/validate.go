@@ -243,6 +243,9 @@ func validateAgents(m map[string]AgentAnswer, add func(string, string, ...any)) 
 		}
 		if a.Sequence != nil {
 			forms++
+			if len(a.Sequence) == 0 {
+				add(p+".sequence", "is empty, so every spawn would be a gap")
+			}
 		}
 		switch {
 		case forms == 0:

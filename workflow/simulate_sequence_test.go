@@ -137,3 +137,27 @@ agents:
 		t.Errorf("unused %v gaps %+v", res.Unused, res.Gaps)
 	}
 }
+
+// A child cancelled by a failing all() did start in production, so it holds
+// its place in spawn order.
+func TestSimulateAgents_CancelledChildKeepsItsPlaceInTheSequence(t *testing.T) {
+	r := newSimRig(t)
+	sc := seqScenario(t, `
+name: cancel
+definition:
+  id: cancelwf
+  kind: workflow
+  agents: [thinker]
+  code: |
+    try { all([() => agent("thinker", "a"), () => agent("thinker", JSON.parse("{").x)]); } catch (e) {}
+    return agent("thinker", "b");
+input: null
+agents:
+  thinker:
+    sequence: [ { returns: A }, { returns: B } ]
+`)
+	res := r.workflowWith(sc, childDefs())
+	if res.Status != scenario.StatusCompleted || string(res.Output) != `"B"` || len(res.Unused) != 0 {
+		t.Fatalf("status %s failure %q output %s unused %v", res.Status, res.Failure, res.Output, res.Unused)
+	}
+}

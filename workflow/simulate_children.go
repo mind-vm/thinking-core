@@ -338,6 +338,14 @@ func (r *simRun) cancelled(sp stagedSpawn) *simAgent {
 	r.agents = append(r.agents, a)
 	r.byID[sp.ID] = a
 	r.called[sp.Name] = true
+	if r.sc.Agents[sp.Name].Sequence != nil {
+		// In production a cancelled child did start and was killed, so it held
+		// its place in spawn order; skipping it would hand its entry to the next.
+		if r.seqUsed == nil {
+			r.seqUsed = map[string]int{}
+		}
+		r.seqUsed[sp.Name]++
+	}
 	return a
 }
 
@@ -386,7 +394,10 @@ func (r *simRun) child(ctx context.Context, sp stagedSpawn) (*simAgent, *driveOu
 	case answered && ans.Sequence != nil:
 		// Consumed here, once per spawn id (the byID check above returns early
 		// on a re-run after a wait), so the Nth agent() the workflow starts
-		// gets the Nth entry however often a wait lists it.
+		// gets the Nth entry however often a wait lists it. A race() with
+		// stubbed children picks the first listed as winner (all take no
+		// time), so a replay must map race losers to their recorded entries
+		// by spawn order, not by who won.
 		n := r.seqUsed[sp.Name]
 		r.seqUsed[sp.Name] = n + 1
 		if n >= len(ans.Sequence) {
