@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mind-vm/thinking-core/workflow"
@@ -85,6 +86,13 @@ func (s *Server) failEdit(w http.ResponseWriter, err error) {
 			"error": ee.Message, "code": ee.Code, "node": ee.Node, "index": ee.Index})
 		return
 	}
+	// The engine's not-found text for an edit names what is missing (the
+	// version, and the latest there is), which a bare "not found" would hide.
+	// The names in it are the caller's own, in the caller's own tenant.
+	if text, ok := strings.CutPrefix(err.Error(), workflow.ErrNotFound.Error()+": "); ok && errors.Is(err, workflow.ErrNotFound) {
+		writeError(w, http.StatusNotFound, text)
+		return
+	}
 	s.fail(w, err)
 }
 
@@ -116,14 +124,9 @@ func (s *Server) edit(w http.ResponseWriter, r *http.Request, caseID, definition
 		s.failEdit(w, err)
 		return
 	}
-	env, err := s.eng.DraftDiagram(r.Context(), tenantOf(r), res.Edit.Definition, res.Case.BaseVersion)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
 	e := res.Edit
 	writeJSON(w, http.StatusCreated, editAnswerWire{
-		Case: res.Case, Diagram: env, Changes: res.Changes, Next: res.Next, Proposal: res.Proposal,
+		Case: res.Case, Diagram: res.Diagram, Changes: res.Changes, Next: res.Next, Proposal: res.Proposal,
 		Edit: editRecordWire{ID: e.ID, CaseID: e.CaseID, Seq: e.Seq, By: e.By, Via: e.Via, BaseCodeHash: e.BaseCodeHash,
 			CodeHash: e.CodeHash, Steps: e.Steps, Renamed: e.Renamed, Warnings: e.Warnings, CreatedAt: e.CreatedAt}})
 }

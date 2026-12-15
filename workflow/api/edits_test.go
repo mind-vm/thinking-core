@@ -93,9 +93,18 @@ func TestEditRoutes_ReaderAndDraftDiagram(t *testing.T) {
 		if code := e.call(tok, "GET", path, nil, &env); code != 200 {
 			t.Fatalf("GET draft diagram = %d", code)
 		}
-		if env.Meta.CodeHash != out.Edit.CodeHash || !hasEdits(env) {
-			t.Fatalf("draft diagram hash %q (want %q), edits offered %v", env.Meta.CodeHash, out.Edit.CodeHash, hasEdits(env))
+		// A publisher cannot edit, so the diagram does not offer edits to them.
+		if want := tok == e.alice; env.Meta.CodeHash != out.Edit.CodeHash || hasEdits(env) != want {
+			t.Fatalf("draft diagram hash %q (want %q), edits offered %v (want %v)", env.Meta.CodeHash, out.Edit.CodeHash, hasEdits(env), want)
 		}
+	}
+	// A closed case takes no edit, so it offers none, even to its author.
+	if code := e.call(e.alice, "POST", "/v1/authoring/cases/"+out.Case.ID+"/close", nil, nil); code != 200 {
+		t.Fatalf("close = %d", code)
+	}
+	var closed diagram.Envelope
+	if code := e.call(e.alice, "GET", path, nil, &closed); code != 200 || hasEdits(closed) || closed.Meta.CodeHash != out.Edit.CodeHash {
+		t.Fatalf("closed case diagram = %d, edits offered %v", code, hasEdits(closed))
 	}
 	if code := e.call("", "GET", path, nil, nil); code != http.StatusUnauthorized {
 		t.Fatalf("GET without token = %d", code)
@@ -190,5 +199,131 @@ func TestEditRoutes_FollowUpProposeWithdraw(t *testing.T) {
 	if code := e.call(e.alice, "POST", path+"/scenarios/withdraw", map[string]any{"names": []string{"nope"}}, &refused); code != http.StatusBadRequest ||
 		!strings.Contains(refused.Error, `has no carried scenario "nope"`) {
 		t.Fatalf("withdraw unknown = %d %q", code, refused.Error)
+	}
+}
+
+func TestEditRoutes_NotFoundNamesWhatIsMissing(t *testing.T) {
+	e := authoringEnv(t)
+	hash := baseHash(t, e)
+	var body struct {
+		Error string `json:"error"`
+	}
+	missing := thresholdBody(hash, 30)
+	missing["base_version"] = 99
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", missing, &body); code != 404 ||
+		body.Error != `definition "wf" has no version 99 (the latest is 1)` {
+		t.Fatalf("unknown version = %d %q", code, body.Error)
+	}
+	if code := e.call(e.alice, "POST", "/v1/workflows/nope/edits", thresholdBody(hash, 30), &body); code != 404 || body.Error != `definition "nope"` {
+		t.Fatalf("unknown workflow = %d %q", code, body.Error)
+	}
+	zero := thresholdBody(hash, 30)
+	zero["base_version"] = 0
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", zero, &body); code != 400 ||
+		!strings.Contains(body.Error, "name the base version you loaded") {
+		t.Fatalf("version 0 = %d %q", code, body.Error)
+	}
+}
+
+func TestEditRoutes_OtherTenantSeesNothing(t *testing.T) {
+	e := authoringEnv(t)
+	hash := baseHash(t, e)
+	var first editAnswer
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", thresholdBody(hash, 30), &first); code != 201 {
+		t.Fatalf("edit = %d", code)
+	}
+	c := "/v1/authoring/cases/" + first.Case.ID
+	follow := map[string]any{"code_hash": first.Edit.CodeHash,
+		"edits": []any{map[string]any{"op": "set_threshold", "node": "a/branch:groß", "value": 40}}}
+	for _, r := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/v1/workflows/wf/edits", thresholdBody(hash, 30)},
+		{"POST", c + "/edits", follow},
+		{"POST", c + "/edits/propose", map[string]any{"code_hash": first.Edit.CodeHash}},
+		{"POST", c + "/scenarios/withdraw", map[string]any{"names": []string{"x"}}},
+		{"GET", c + "/diagram", nil},
+	} {
+		if code := e.call(e.tokenB, r.method, r.path, r.body, nil); code != http.StatusNotFound {
+			t.Errorf("tenant B %s %s = %d, want 404", r.method, r.path, code)
+		}
+	}
+}
+
+func TestEditRoutes_FollowUpDiagramAndSpoofedFields(t *testing.T) {
+	e := authoringEnv(t)
+	hash := baseHash(t, e)
+	var first, second editAnswer
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", thresholdBody(hash, 30), &first); code != 201 {
+		t.Fatalf("first = %d", code)
+	}
+	path := "/v1/authoring/cases/" + first.Case.ID + "/edits"
+	follow := map[string]any{"code_hash": first.Edit.CodeHash,
+		"edits": []any{map[string]any{"op": "set_threshold", "node": "a/branch:groß", "value": 40}}}
+	if code := e.call(e.alice, "POST", path, follow, &second); code != 201 {
+		t.Fatalf("follow-up = %d", code)
+	}
+	if second.Diagram.Meta.CodeHash != second.Edit.CodeHash || second.Edit.CodeHash == first.Edit.CodeHash || !hasEdits(second.Diagram) {
+		t.Fatalf("follow-up diagram hash %q, edit hash %q, first %q", second.Diagram.Meta.CodeHash, second.Edit.CodeHash, first.Edit.CodeHash)
+	}
+	// Who made an edit and through which door is the server's to say.
+	for _, field := range []string{"via", "by"} {
+		spoofed := map[string]any{"code_hash": second.Edit.CodeHash, field: "mcp", "edits": follow["edits"]}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if code := e.call(e.alice, "POST", path, spoofed, &body); code != http.StatusBadRequest || !strings.Contains(body.Error, `unknown field "`+field+`"`) {
+			t.Errorf("body field %s = %d %q", field, code, body.Error)
+		}
+	}
+}
+
+func TestEditRoutes_WithdrawCarriedScenario(t *testing.T) {
+	e := authoringEnv(t)
+	// Version 2 is published by a case that has scenarios, so an edit of it
+	// carries them.
+	c := e.confirmedCase()
+	e.scenarios(c)
+	p := e.proposal(c, authDraftCode)
+	if got := e.waitChecked(p.ID); got.Status != "ready" {
+		t.Fatalf("proposal is %s", got.Status)
+	}
+	if code := e.call(e.pia, "POST", "/v1/proposals/"+p.ID+"/publish", nil, nil); code != 200 {
+		t.Fatalf("publish = %d", code)
+	}
+	var env diagram.Envelope
+	if code := e.call(e.alice, "GET", "/v1/workflows/wf/diagram", nil, &env); code != 200 || env.Meta.Version != 2 {
+		t.Fatalf("GET diagram = %d version %d", code, env.Meta.Version)
+	}
+	body := thresholdBody(env.Meta.CodeHash, 30)
+	body["base_version"] = 2
+	var out editAnswer
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", body, &out); code != 201 {
+		t.Fatalf("edit of v2 = %d", code)
+	}
+	var withdrawn struct {
+		Scenarios []struct {
+			Carried  bool `json:"carried"`
+			Scenario struct {
+				Name string `json:"name"`
+			} `json:"scenario"`
+		} `json:"scenarios"`
+		Withdrawn []struct {
+			Name string `json:"name"`
+			By   string `json:"by"`
+		} `json:"withdrawn"`
+	}
+	path := "/v1/authoring/cases/" + out.Case.ID + "/scenarios/withdraw"
+	if code := e.call(e.alice, "POST", path, map[string]any{"names": []string{"gross"}}, &withdrawn); code != 200 {
+		t.Fatalf("withdraw = %d", code)
+	}
+	if len(withdrawn.Withdrawn) != 1 || withdrawn.Withdrawn[0].Name != "gross" || withdrawn.Withdrawn[0].By != "alice" || len(withdrawn.Scenarios) != 2 {
+		t.Fatalf("after withdraw: %+v", withdrawn)
+	}
+	for _, s := range withdrawn.Scenarios {
+		if s.Scenario.Name == "gross" || !s.Carried {
+			t.Fatalf("scenario %q (carried %v) should have gone or stayed carried", s.Scenario.Name, s.Carried)
+		}
 	}
 }
