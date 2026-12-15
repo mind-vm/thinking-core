@@ -73,7 +73,7 @@ flowchart TD
     %% prüfung/stage:prüfung
     n2[["prüfung"]]
     %% prüfung/branch:über Limit
-    n3{"über Limit<br/>#gt; 10 000"}
+    n3{"über Limit<br/>#gt; 10 000"}
     %% prüfung/approval:finance
     n4{{"Freigabe durch finance<br/>Frist 2d"}}
     %% prüfung/end:1

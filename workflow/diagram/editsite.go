@@ -20,6 +20,9 @@ type editSite struct {
 	thr       *thresholdSite
 	dl        *deadlineSite
 	ins       *insertSite
+	// numberLeft: the threshold is the left operand (`10000 < x`), so the
+	// operator as written points the wrong way for a reader of "x ? 10000".
+	numberLeft bool
 }
 
 type byteSpan struct{ start, end int }
