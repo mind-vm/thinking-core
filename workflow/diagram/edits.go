@@ -1,6 +1,7 @@
 package diagram
 
 import (
+	"math"
 	"reflect"
 	"regexp"
 	"sort"
@@ -24,6 +25,8 @@ const (
 	BlockedNoDeadline     = "no_deadline"
 	BlockedShadowedMS     = "shadowed_ms"
 	BlockedPlacement      = "placement"
+	BlockedBadValue       = "bad_value"
+	BlockedOptions        = "options_unreadable"
 	editSetThreshold      = "set_threshold"
 	editSetDeadline       = "set_deadline"
 	editAddApproval       = "add_approval"
@@ -34,12 +37,18 @@ const (
 
 // plainDecimal is the only number spelling a threshold edit rewrites: hex,
 // exponent, separators and BigInt have a form the new value cannot be written
-// in without changing what the author wrote.
-var plainDecimal = regexp.MustCompile(`^\d+(\.\d+)?$`)
+// in without changing what the author wrote. A leading zero is excluded too:
+// scripts run sloppy, where 010000 is octal 4096, and offering "10000" would
+// show the customer a value the script does not have.
+var plainDecimal = regexp.MustCompile(`^(0|[1-9]\d*)(\.\d+)?$`)
 
 // msGrammar is the grammar of ms() (wfpack.go). A literal outside it would
 // not run, so the diagram offers nothing for it rather than a value to "edit".
 var msGrammar = regexp.MustCompile(`^\d+(\.\d+)?(ms|s|m|h|d)$`)
+
+// maxThreshold is the largest value a threshold edit will write; Apply refuses
+// the same bound, so the diagram never offers a number it would then refuse.
+const maxThreshold = 1e15
 
 type blocked struct{ code, reason string }
 
@@ -56,9 +65,10 @@ type topDecl struct {
 type editScan struct {
 	tops map[string]*topDecl
 	// uses lists the line of every reference to a name other than the
-	// top-level declaration itself. A shadowing parameter or a second binding
-	// shows up here too, which only makes the name look shared: refusing too
-	// much is the safe direction.
+	// top-level declaration itself. Every other binding of the name (a
+	// parameter, a block-level const, a destructuring pattern, a catch
+	// parameter) shows up here too, so the const an edit offers is the one the
+	// comparison reads, and refusing too much is the safe direction.
 	uses  map[string][]int
 	place map[ast.Statement]string
 }
@@ -91,9 +101,19 @@ func (b *builder) scanEdits(body *ast.BlockStatement) {
 		}
 	}
 	walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
-		if id, ok := n.(*ast.Identifier); ok && !declIdent[id] {
-			name := id.Name.String()
-			s.uses[name] = append(s.uses[name], b.pos(id.Idx0()).Line)
+		switch x := n.(type) {
+		case *ast.Identifier:
+			if !declIdent[x] {
+				name := x.Name.String()
+				s.uses[name] = append(s.uses[name], b.pos(x.Idx0()).Line)
+			}
+		case *ast.PropertyShort:
+			// The name of a shorthand property is a value Identifier, which
+			// walkAST does not reach: `{ LIMIT }` reads the const, and in a
+			// pattern (`const { LIMIT } = x`) it declares a shadowing one.
+			// Either way the name is not used exactly once any more.
+			name := x.Name.Name.String()
+			s.uses[name] = append(s.uses[name], b.pos(x.Name.Idx0()).Line)
 		}
 		return true
 	})
@@ -216,6 +236,10 @@ type number struct {
 	value float64
 	cname string // the const it was read through, if any
 	line  int
+	// known is set when value is the number the script really has, also for a
+	// spelling the diagram will not rewrite: a review compares values, and a
+	// blocked node whose value moved is still a changed control.
+	known bool
 	block *blocked
 }
 
@@ -263,6 +287,12 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 
 func (b *builder) literalNumber(x *ast.NumberLiteral) number {
 	n := number{text: x.Literal, line: b.pos(x.Idx0()).Line}
+	switch v := x.Value.(type) {
+	case int64:
+		n.value, n.known = float64(v), true
+	case float64:
+		n.value, n.known = v, !math.IsInf(v, 0) && !math.IsNaN(v)
+	}
 	if !plainDecimal.MatchString(x.Literal) {
 		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal)}
 		return n
@@ -272,7 +302,12 @@ func (b *builder) literalNumber(x *ast.NumberLiteral) number {
 		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal)}
 		return n
 	}
-	n.value = v
+	if math.IsInf(v, 0) || math.Abs(v) > maxThreshold {
+		n.block = &blocked{BlockedBadValue, reasonBadValue(x.Literal)}
+		n.known = false
+		return n
+	}
+	n.value, n.known = v, true
 	return n
 }
 
@@ -339,8 +374,17 @@ func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
 	case !lok && !rok:
 		return
 	case lok && rok:
-		b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
-		return
+		// A name that can change is the thing being measured, not the limit:
+		// `n > 3` with `let n` is a threshold of 3.
+		switch {
+		case isReassignable(l) && !isReassignable(r):
+			lok = false
+		case isReassignable(r) && !isReassignable(l):
+			rok = false
+		default:
+			b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
+			return
+		}
 	}
 	num := l
 	if rok {
@@ -352,16 +396,20 @@ func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
 		b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
 		return
 	}
-	if num.block != nil {
-		b.addEdit(n, editSetThreshold, blockedEdit(num.block.code, num.block.reason))
-		return
+	v := map[string]any{"op": bin.Operator.String(), "line": num.line}
+	if num.known {
+		v["value"] = num.value
 	}
-	v := map[string]any{"value": num.value, "op": bin.Operator.String(), "line": num.line}
 	if num.cname != "" {
 		v["const"] = num.cname
 	}
+	if num.block != nil {
+		v["blocked"], v["reason"] = num.block.code, num.block.reason
+	}
 	b.addEdit(n, editSetThreshold, v)
 }
+
+func isReassignable(n number) bool { return n.block != nil && n.block.code == BlockedReassignable }
 
 // comparesNumber reports whether a condition that is not a single comparison
 // still holds one against a number.
@@ -383,21 +431,48 @@ func (b *builder) comparesNumber(e ast.Expression) bool {
 
 // ---- deadlines ----
 
-// msLiteral is `ms("<literal>")`. There is no shadowed_ms refusal here:
+// msCall is `ms(<one argument>)`. There is no shadowed_ms refusal here:
 // CheckWorkflow, which Generate runs first, already refuses a script that
 // declares its own ms, so a call named ms is always the builtin.
-func msLiteral(e ast.Expression) (string, bool) {
+func msCall(e ast.Expression) (ast.Expression, bool) {
 	c, ok := e.(*ast.CallExpression)
 	if !ok || calleeName(c) != "ms" || len(c.ArgumentList) != 1 {
+		return nil, false
+	}
+	return c.ArgumentList[0], true
+}
+
+// plainString is the value of a string literal whose source between the quotes
+// is exactly that value. Apply splices raw text between the quotes, so an
+// escape or a template would be rewritten into something else.
+func plainString(e ast.Expression) (string, bool) {
+	l, ok := e.(*ast.StringLiteral)
+	if !ok || len(l.Literal) < 2 || l.Literal[1:len(l.Literal)-1] != l.Value.String() {
 		return "", false
 	}
-	return litString(c.ArgumentList[0])
+	return l.Value.String(), true
+}
+
+// deadlineParts reads `ms("x")` or `<expr> ?? ms("x")`. shape is true when the
+// expression has one of those forms, even if the duration text cannot be
+// edited (plain is then false).
+func (b *builder) deadlineParts(e ast.Expression) (val, def string, shape, plain bool) {
+	target := e
+	if bin, ok := e.(*ast.BinaryExpression); ok && bin.Operator == token.COALESCE {
+		target = bin.Right
+		def = strings.Join(strings.Fields(b.text(bin.Left.Idx0(), bin.Left.Idx1())), " ")
+	}
+	arg, ok := msCall(target)
+	if !ok {
+		return "", "", false, false
+	}
+	val, plain = plainString(arg)
+	return val, def, true, plain
 }
 
 // deadlineEdit offers set_deadline on the option text of a node. e is nil when
-// the option is absent, which is a near miss only when the arguments are
-// written out (the caller decides): adding a deadline changes what happens on
-// expiry, so it is not an edit of a value.
+// the option is absent: adding a deadline changes what happens on expiry, so
+// it is not an edit of a value.
 func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 	if e == nil {
 		b.addEdit(n, editSetDeadline, blockedEdit(BlockedNoDeadline, reasonNoDeadline))
@@ -405,6 +480,7 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 	}
 	use := e
 	cname := ""
+	var cblock *blocked
 	if id, ok := e.(*ast.Identifier); ok {
 		d := b.scan.tops[id.Name.String()]
 		if d == nil || d.init == nil {
@@ -412,24 +488,18 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 		}
 		cname = id.Name.String()
 		use = d.init
-		if bl := b.constBlock(cname, d); bl != nil && b.isDurationish(use) {
-			b.addEdit(n, editSetDeadline, blockedEdit(bl.code, bl.reason))
-			return
-		}
+		cblock = b.constBlock(cname, d)
 	}
-	if b.isNumberLiteral(use) {
+	if _, ok := use.(*ast.NumberLiteral); ok {
 		b.addEdit(n, editSetDeadline, blockedEdit(BlockedNumberDeadline, reasonNumberDeadline))
 		return
 	}
-	val, def := "", ""
-	if s, ok := msLiteral(use); ok {
-		val = s
-	} else if bin, ok := use.(*ast.BinaryExpression); ok && bin.Operator == token.COALESCE {
-		if s, ok := msLiteral(bin.Right); ok {
-			val, def = s, strings.Join(strings.Fields(b.text(bin.Left.Idx0(), bin.Left.Idx1())), " ")
-		}
+	val, def, shape, plain := b.deadlineParts(use)
+	if !shape {
+		return
 	}
-	if val == "" {
+	if !plain {
+		b.addEdit(n, editSetDeadline, blockedEdit(BlockedLiteralForm, reasonTemplateString))
 		return
 	}
 	if !msGrammar.MatchString(val) {
@@ -442,65 +512,62 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 	if cname != "" {
 		v["const"] = cname
 	}
+	if cblock != nil {
+		v["blocked"], v["reason"] = cblock.code, cblock.reason
+	}
 	b.addEdit(n, editSetDeadline, v)
-}
-
-func (b *builder) isNumberLiteral(e ast.Expression) bool {
-	_, ok := e.(*ast.NumberLiteral)
-	return ok
-}
-
-// isDurationish is true for the shapes a deadline const can hold, so that a
-// const that is shared for another reason is not reported as a blocked
-// deadline.
-func (b *builder) isDurationish(e ast.Expression) bool {
-	if _, ok := msLiteral(e); ok {
-		return true
-	}
-	if bin, ok := e.(*ast.BinaryExpression); ok && bin.Operator == token.COALESCE {
-		_, ok := msLiteral(bin.Right)
-		return ok
-	}
-	return b.isNumberLiteral(e)
 }
 
 // optionExpr is the value expression of option key in argument i. present is
 // true when the argument is an object written out, so an absent key can be
-// told from an options object the diagram cannot read.
-func (b *builder) optionExpr(c *ast.CallExpression, i int, key string) (e ast.Expression, present bool) {
+// told from an options object the diagram cannot read; unreadable is true when
+// the object has a shape that makes the key's value uncertain. JavaScript
+// takes the last of a repeated key, and a spread, a computed key or a
+// shorthand can set it from somewhere the diagram cannot see.
+func (b *builder) optionExpr(c *ast.CallExpression, i int, key string) (e ast.Expression, present, unreadable bool) {
 	if i >= len(c.ArgumentList) {
-		return nil, true
+		return nil, true, false
 	}
 	obj, ok := c.ArgumentList[i].(*ast.ObjectLiteral)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 	for _, p := range obj.Value {
-		kv, ok := p.(*ast.PropertyKeyed)
-		if !ok || kv.Computed {
-			continue
-		}
-		name := ""
-		switch k := kv.Key.(type) {
-		case *ast.Identifier:
-			name = k.Name.String()
-		case *ast.StringLiteral:
-			name = k.Value.String()
-		}
-		if name == key {
-			return kv.Value, true
+		switch kv := p.(type) {
+		case *ast.PropertyKeyed:
+			if kv.Computed || kv.Kind != ast.PropertyKindValue {
+				return nil, true, true
+			}
+			name := ""
+			switch k := kv.Key.(type) {
+			case *ast.Identifier:
+				name = k.Name.String()
+			case *ast.StringLiteral:
+				name = k.Value.String()
+			}
+			if name == key {
+				e = kv.Value
+			}
+		case *ast.PropertyShort:
+			if kv.Name.Name.String() == key {
+				return nil, true, true
+			}
+		default:
+			return nil, true, true
 		}
 	}
-	return nil, true
+	return e, true, false
 }
 
 // optionDeadline is deadlineEdit for a deadline given as an option.
 func (b *builder) optionDeadline(n *Node, c *ast.CallExpression, i int, key string) {
-	e, present := b.optionExpr(c, i, key)
-	if !present {
-		return
+	e, present, unreadable := b.optionExpr(c, i, key)
+	switch {
+	case unreadable:
+		b.addEdit(n, editSetDeadline, blockedEdit(BlockedOptions, reasonOptions))
+	case present:
+		b.deadlineEdit(n, key, e)
 	}
-	b.deadlineEdit(n, key, e)
 }
 
 // ---- reading edits back ----
@@ -515,6 +582,8 @@ func editValues(n *Node) []editedField {
 	m, _ := n.Data[editsKey].(map[string]any)
 	var out []editedField
 	if t, ok := m[editSetThreshold].(map[string]any); ok {
+		// Read through a refusal too: a blocked threshold whose number changed
+		// is still a change of what the workflow does.
 		if v, ok := t["value"].(float64); ok {
 			out = append(out, editedField{"threshold", strconv.FormatFloat(v, 'f', -1, 64)})
 		}

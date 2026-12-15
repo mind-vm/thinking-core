@@ -251,3 +251,161 @@ func TestCompareEdited(t *testing.T) {
 		t.Errorf("nil sides: %s", raw)
 	}
 }
+
+// ---- review fixes ----
+
+const kAgent = "const k = agent(\"klassifizieren\", {});\n"
+
+func editsMap(t *testing.T, g *Graph, id, op string) map[string]any {
+	t.Helper()
+	m, _ := node(t, g, id).Data["edits"].(map[string]any)
+	v, _ := m[op].(map[string]any)
+	return v
+}
+
+// A name that is read or bound anywhere else is not "the" const of the
+// comparison: walkAST does not reach the name of a shorthand property, so each
+// of these once counted as a single use.
+func TestConstNamedElsewhereIsBlocked(t *testing.T) {
+	cmp := "const LIMIT = 10;\n" + kAgent + "if (when(\"a\", k.x > LIMIT)) return 1;\n"
+	cases := []struct{ name, tail string }{
+		{"shorthand read", "return { status: \"ok\", LIMIT };\n"},
+		{"loop destructuring shadow", "for (const { LIMIT } of input.xs) { }\n"},
+		{"block destructuring shadow", "{ const { LIMIT } = input; }\n"},
+		{"catch destructuring shadow", "try { notify(1); } catch ({ LIMIT }) { }\n"},
+		{"inner const", "{ const LIMIT = 5; notify(LIMIT); }\n"},
+		{"template", "notify(`${LIMIT}`);\n"},
+		{"typeof", "notify(typeof LIMIT);\n"},
+		{"parameter", "function f(LIMIT) { return LIMIT; }\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := gen(t, cmp+c.tail)
+			if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "shared_constant" {
+				t.Errorf("blocked = %q, edits %s", got, editsOf(t, g, "/branch:a"))
+			}
+		})
+	}
+	// A property of that name is not a reference to the const.
+	g := gen(t, cmp+"notify(input.LIMIT);\n")
+	wantEdits(t, g, "/branch:a", `{"set_threshold":{"const":"LIMIT","line":1,"op":">","value":10}}`)
+}
+
+func TestDeadlineConstShorthandRead(t *testing.T) {
+	g := gen(t, "const TTL = ms(\"2d\");\nconst ok = approve(\"finance\", {}, { ttl: TTL });\nif (when(\"nein\", !ok)) return 1;\nnotify({ TTL });\n")
+	if got := blockedOf(t, g, "/approval:finance", "set_deadline"); got != "shared_constant" {
+		t.Errorf("deadline blocked = %q", got)
+	}
+}
+
+func TestLegacyOctalIsNotADecimal(t *testing.T) {
+	g := gen(t, kAgent+"if (when(\"a\", k.x > 010000)) return 1;\n")
+	if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "literal_form" {
+		t.Errorf("literal: blocked = %q (%s)", got, editsOf(t, g, "/branch:a"))
+	}
+	g = gen(t, "const L = 010000;\n"+kAgent+"if (when(\"a\", k.x > L)) return 1;\n")
+	if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "literal_form" {
+		t.Errorf("const: blocked = %q (%s)", got, editsOf(t, g, "/branch:a"))
+	}
+	// The one leading zero that is a decimal.
+	g = gen(t, kAgent+"if (when(\"a\", k.x > 0.5)) return 1;\n")
+	wantEdits(t, g, "/branch:a", `{"set_threshold":{"line":2,"op":">","value":0.5}}`)
+}
+
+func TestOptionObjectShapes(t *testing.T) {
+	ap := func(opt string) string {
+		return "const ok = approve(\"finance\", {}, " + opt + ");\nif (when(\"nein\", !ok)) return 1;\n"
+	}
+	cases := []struct{ name, opt, want string }{
+		{"last duplicate wins", `{ ttl: ms("1d"), ttl: ms("2d") }`, `"set_deadline":{"field":"ttl","value":"2d"}`},
+		{"spread after", `{ ttl: ms("2d"), ...input.optionen }`, `"set_deadline":{"blocked":"options_unreadable","reason":` + jstr(reasonOptions) + `}`},
+		{"spread before", `{ ...input.optionen, ttl: ms("2d") }`, `"set_deadline":{"blocked":"options_unreadable","reason":` + jstr(reasonOptions) + `}`},
+		{"computed key", `{ ["t" + "tl"]: ms("2d"), ttl: ms("1d") }`, `"set_deadline":{"blocked":"options_unreadable","reason":` + jstr(reasonOptions) + `}`},
+		{"shorthand", `{ ttl }`, `"set_deadline":{"blocked":"options_unreadable","reason":` + jstr(reasonOptions) + `}`},
+		{"other shorthand is harmless", `{ foo, ttl: ms("2d") }`, `"set_deadline":{"field":"ttl","value":"2d"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code := ap(c.opt)
+			if c.name == "shorthand" || c.name == "other shorthand is harmless" {
+				code = "const ttl = ms(\"3h\");\nconst foo = 1;\n" + code
+			}
+			g := gen(t, code)
+			wantEdits(t, g, "/approval:finance", `{`+bothPositions+`,`+c.want+`}`)
+		})
+	}
+}
+
+// Compare must see a changed number even when the node is blocked on one side
+// or on both: a refusal says "the diagram cannot edit this", not "this did not
+// change".
+func TestEditedThroughRefusals(t *testing.T) {
+	mk := func(v string) string {
+		return "const L = " + v + ";\n" + kAgent +
+			"if (when(\"a\", k.x > L)) return 1;\nif (when(\"b\", k.y > L)) return 2;\n"
+	}
+	c := Compare(gen(t, mk("10")), gen(t, mk("20")))
+	want := []Edited{
+		{ID: "/branch:a", Field: "threshold", Was: "10", Now: "20"},
+		{ID: "/branch:b", Field: "threshold", Was: "10", Now: "20"},
+	}
+	if len(c.Edited) != 2 || c.Edited[0] != want[0] || c.Edited[1] != want[1] {
+		t.Errorf("edited = %+v", c.Edited)
+	}
+	// Blocked on the draft side only: the lead example, whose LIMIT is read a
+	// second time in the draft.
+	base := lead(t)
+	draft := strings.Replace(base, "const LIMIT = 10000;", "const LIMIT = 15000;", 1) + "\nnotify(k.email, \"s\", String(LIMIT));\n"
+	c = Compare(gen(t, base), gen(t, draft))
+	found := false
+	for _, e := range c.Edited {
+		found = found || e == Edited{ID: "prüfung/branch:über Limit", Field: "threshold", Was: "10000", Now: "15000"}
+	}
+	if !found {
+		t.Errorf("edited = %+v", c.Edited)
+	}
+	// A blocked deadline const that changed.
+	mkT := func(v string) string {
+		return "const T = ms(\"" + v + "\");\nconst a = approve(\"x\", {}, { ttl: T });\nconst b = approve(\"y\", {}, { ttl: T });\n"
+	}
+	c = Compare(gen(t, mkT("1d")), gen(t, mkT("2d")))
+	if len(c.Edited) != 2 || c.Edited[0] != (Edited{ID: "/approval:x", Field: "ttl", Was: "1d", Now: "2d"}) {
+		t.Errorf("deadline edited = %+v", c.Edited)
+	}
+}
+
+func TestReassignableNameIsTheMeasuredValue(t *testing.T) {
+	g := gen(t, "let n = 0;\n"+kAgent+"n = k.x;\nif (when(\"zu oft\", n > 3)) return 1;\n")
+	wantEdits(t, g, "/branch:zu oft", `{"set_threshold":{"line":4,"op":">","value":3}}`)
+	// With a reassignable name alone the refusal stays.
+	g = gen(t, "let L = 10;\n"+kAgent+"if (when(\"a\", k.x > L)) return 1;\n")
+	if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "reassignable" {
+		t.Errorf("blocked = %q", got)
+	}
+}
+
+func TestDurationSpelling(t *testing.T) {
+	for _, arg := range []string{"`2d`", "\"2\\u0064\""} {
+		g := gen(t, "const ok = approve(\"finance\", {}, { ttl: ms("+arg+") });\nif (when(\"nein\", !ok)) return 1;\n")
+		if got := blockedOf(t, g, "/approval:finance", "set_deadline"); got != "literal_form" {
+			t.Errorf("%s: blocked = %q", arg, got)
+		}
+	}
+}
+
+func TestMultiBindingDeclaration(t *testing.T) {
+	g := gen(t, "const A = 1, LIMIT = 10000;\n"+kAgent+"if (when(\"a\", k.x > LIMIT)) return A;\n")
+	// A is another binding, LIMIT is read once: it is offered.
+	wantEdits(t, g, "/branch:a", `{"set_threshold":{"const":"LIMIT","line":1,"op":">","value":10000}}`)
+}
+
+func TestHugeThreshold(t *testing.T) {
+	g := gen(t, kAgent+"if (when(\"a\", k.x > 10000000000000000)) return 1;\n")
+	if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "bad_value" {
+		t.Errorf("blocked = %q", got)
+	}
+	g = gen(t, kAgent+"if (when(\"a\", k.x > 1000000000000000)) return 1;\n")
+	if got := blockedOf(t, g, "/branch:a", "set_threshold"); got != "" {
+		t.Errorf("1e15 itself must be offered, blocked = %q", got)
+	}
+}

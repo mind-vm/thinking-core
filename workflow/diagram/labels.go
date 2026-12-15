@@ -74,7 +74,13 @@ func reasonLiteralForm(text string) string {
 	return fmt.Sprintf("Die Zahl %s ist hexadezimal, ein Exponent, negativ oder ein BigInt; das Diagramm ändert nur gewöhnliche Dezimalzahlen. Den Assistenten bitten.", text)
 }
 
+func reasonBadValue(text string) string {
+	return fmt.Sprintf("Die Zahl %s ist zu groß für eine Änderung im Diagramm. Den Assistenten bitten.", text)
+}
+
 const (
+	reasonOptions        = "Die Optionen dieses Aufrufs enthalten ...-Ausdrücke, berechnete oder doppelt geschriebene Schlüssel, sodass nicht klar ist, welche Frist gilt; im Diagramm nicht änderbar. Den Assistenten bitten."
+	reasonTemplateString = "Die Dauer ist als Vorlagentext oder mit Escape-Zeichen geschrieben; das Diagramm ändert nur eine gewöhnlich geschriebene Dauer wie ms(\"2d\"). Den Assistenten bitten."
 	reasonNotAComparison = "Die Bedingung ist kein einzelner Vergleich mit >, >=, < oder <= (sondern &&, ||, ! oder Gleichheit, oder beide Seiten sind feste Zahlen); im Diagramm nicht änderbar. Den Assistenten bitten."
 	reasonNumberDeadline = "Die Frist ist eine rohe Zahl in Millisekunden; im Diagramm nicht änderbar. Den Assistenten bitten, sie als ms(\"…\") zu schreiben."
 	reasonNoDeadline     = "Es gibt hier keine Frist. Eine hinzuzufügen ändert, was bei Ablauf geschieht; den Assistenten bitten."
