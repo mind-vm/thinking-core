@@ -100,6 +100,9 @@ type Proposal struct {
 	DeclineReason    string         `json:"decline_reason,omitempty"`
 	CreatedAt        time.Time      `json:"created_at"`
 	CheckedAt        *time.Time     `json:"checked_at,omitempty"`
+	// DiagramEdit is the edit whose draft this is; empty for a draft someone
+	// wrote.
+	DiagramEdit string `json:"diagram_edit,omitempty"`
 }
 
 // proposalRow is a proposal with the snapshots the engine's own code reads and
@@ -114,7 +117,7 @@ type proposalRow struct {
 
 const proposalCols = `id::text, tenant_id::text, case_id::text, revision, proposed_by, definition::text, agents::text, coalesce(policy::text, ''),
 	scenarios::text, base_version, code_hash, status, coalesce(check_report::text, ''), coalesce(failure, ''), published_version,
-	coalesce(decided_by, ''), decided_at, coalesce(decline_reason, ''), created_at, checked_at`
+	coalesce(decided_by, ''), decided_at, coalesce(decline_reason, ''), created_at, checked_at, coalesce(diagram_edit::text, '')`
 
 func scanProposal(row pgx.Row) (proposalRow, error) {
 	var p proposalRow
@@ -122,7 +125,7 @@ func scanProposal(row pgx.Row) (proposalRow, error) {
 	var pub *int
 	err := row.Scan(&p.ID, &p.tenantID, &p.CaseID, &p.Revision, &p.ProposedBy, &p.definition, &agents, &p.policy,
 		&scen, &p.BaseVersion, &p.CodeHash, &p.Status, &check, &p.Failure, &pub,
-		&p.DecidedBy, &p.DecidedAt, &p.DeclineReason, &p.CreatedAt, &p.CheckedAt)
+		&p.DecidedBy, &p.DecidedAt, &p.DeclineReason, &p.CreatedAt, &p.CheckedAt, &p.DiagramEdit)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return proposalRow{}, ErrNotFound
 	}
@@ -204,13 +207,22 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	if def.Kind != KindWorkflow {
 		return Proposal{}, invalidf("a proposal is for a workflow; set kind to %q", KindWorkflow)
 	}
-	var id string
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, draft); err != nil {
 		return Proposal{}, invalidf("the draft is not JSON: %v", err)
 	}
 	kind, hash := idemPrint("propose", []any{caseID, json.RawMessage(compact.Bytes())})
-	err = e.withTx(ctx, func(tx pgx.Tx) error {
+	return e.runPropose(ctx, tenantID, actor, caseID, idemKey, kind, hash, func(tx pgx.Tx, c Case) (string, error) {
+		return e.proposeTx(ctx, tx, tenantID, actor, c, def, nil, idemKey, kind, hash)
+	})
+}
+
+// runPropose is what every way of proposing shares: the refusals that do not
+// depend on the draft, the case's lock, and a retry getting back the proposal
+// its key made. do stores the proposal under that lock.
+func (e *Engine) runPropose(ctx context.Context, tenantID string, actor Actor, caseID, idemKey, kind, hash string, do func(tx pgx.Tx, c Case) (string, error)) (Proposal, error) {
+	var id string
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		// The scenario writer reads the criteria and never the code; one that
 		// also proposed would have seen both.
 		if err := refuseAgentWithPack(ctx, tx, tenantID, actor, "author.scenarios", "writes scenarios, so it does not propose the code they judge"); err != nil {
@@ -235,58 +247,8 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 				return err
 			}
 		}
-		if c.Status != CaseConfirmed {
-			return fmt.Errorf("%w: "+notConfirmedMsg, ErrState, c.ID)
-		}
-		if err := adoptCase(&def, c); err != nil {
-			return err
-		}
-		if len(c.Scenarios) == 0 {
-			return invalidf("case %s has no scenarios yet; a draft is checked by what scenarios show of it", c.ID)
-		}
-		for _, s := range c.Scenarios {
-			if s.By == actor.Name {
-				return fmt.Errorf("%w: %s wrote scenario %q; the scenarios that judge a draft come from another writer", ErrForbidden, actor.Name, s.Scenario.Name)
-			}
-		}
-		pins, agentDefs, err := e.pinDraft(ctx, tx, tenantID, &def)
-		if err != nil {
-			return err
-		}
-		var policy string
-		if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); err != nil {
-			return fmt.Errorf("workflow: read policy: %w", err)
-		}
-		if _, err := parseTenantPolicy(json.RawMessage(policy)); err != nil {
-			return err
-		}
-		snapshot, err := snapshotJSON(def, true, agentDefs)
-		if err != nil {
-			return err
-		}
-		pinning, _ := json.Marshal(pins)
-		scen, err := json.Marshal(c.Scenarios)
-		if err != nil {
-			return err
-		}
-		var key, kindArg, hashArg *string
-		if idemKey != "" {
-			key, kindArg, hashArg = &idemKey, &kind, &hash
-		}
-		err = tx.QueryRow(ctx,
-			`INSERT INTO proposals (tenant_id, case_id, revision, proposed_by, definition, agents, policy, scenarios, base_version, code_hash, status, idem_key, idem_kind, idem_hash)
-			 SELECT $1, $2, coalesce(max(revision), 0) + 1, $3, $4::json, $5::json, $6::json, $7::json, $8, $9, 'checking', $10, $11, $12
-			 FROM proposals WHERE case_id = $2
-			 RETURNING id::text`,
-			tenantID, c.ID, actor.Name, string(snapshot), string(pinning), policy, string(scen), c.BaseVersion, def.CodeHash, key, kindArg, hashArg).Scan(&id)
-		if err != nil {
-			return fmt.Errorf("workflow: store proposal: %w", err)
-		}
-		// With the row: a proposal without a job would sit checking forever.
-		if _, err := e.river.InsertTx(ctx, tx, ProposalCheckArgs{ProposalID: id}, nil); err != nil {
-			return fmt.Errorf("workflow: enqueue proposal check: %w", err)
-		}
-		return nil
+		id, err = do(tx, c)
+		return err
 	})
 	var pgErr *pgconn.PgError
 	if idemKey != "" && errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -306,6 +268,117 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	}
 	p, err := scanProposal(e.pool.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, id))
 	return p.Proposal, err
+}
+
+// proposeTx stores def as the next revision of a locked case and queues its
+// check. Every rule of proposing lives here, so a draft that came out of a
+// diagram edit passes exactly the ones a draft someone typed does: the case is
+// confirmed, has scenarios, none of them the proposer's, and the draft is
+// pinned and checked as a workflow. diagramEdit names the edit the draft is
+// the result of; nil for one written by hand.
+func (e *Engine) proposeTx(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, c Case, def Definition, diagramEdit *string, idemKey, kind, hash string) (string, error) {
+	if c.Status != CaseConfirmed {
+		return "", fmt.Errorf("%w: "+notConfirmedMsg, ErrState, c.ID)
+	}
+	if err := adoptCase(&def, c); err != nil {
+		return "", err
+	}
+	if len(c.Scenarios) == 0 {
+		return "", invalidf("case %s has no scenarios yet; a draft is checked by what scenarios show of it", c.ID)
+	}
+	for _, s := range c.Scenarios {
+		if s.By == actor.Name {
+			return "", fmt.Errorf("%w: %s wrote scenario %q; the scenarios that judge a draft come from another writer", ErrForbidden, actor.Name, s.Scenario.Name)
+		}
+	}
+	pins, agentDefs, err := e.pinDraft(ctx, tx, tenantID, &def)
+	if err != nil {
+		return "", err
+	}
+	var policy string
+	if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&policy); err != nil {
+		return "", fmt.Errorf("workflow: read policy: %w", err)
+	}
+	if _, err := parseTenantPolicy(json.RawMessage(policy)); err != nil {
+		return "", err
+	}
+	snapshot, err := snapshotJSON(def, true, agentDefs)
+	if err != nil {
+		return "", err
+	}
+	pinning, _ := json.Marshal(pins)
+	scen, err := json.Marshal(c.Scenarios)
+	if err != nil {
+		return "", err
+	}
+	var key, kindArg, hashArg *string
+	if idemKey != "" {
+		key, kindArg, hashArg = &idemKey, &kind, &hash
+	}
+	var id string
+	err = tx.QueryRow(ctx,
+		`INSERT INTO proposals (tenant_id, case_id, revision, proposed_by, definition, agents, policy, scenarios, base_version, code_hash, status, idem_key, idem_kind, idem_hash, diagram_edit)
+		 SELECT $1, $2, coalesce(max(revision), 0) + 1, $3, $4::json, $5::json, $6::json, $7::json, $8, $9, 'checking', $10, $11, $12, $13
+		 FROM proposals WHERE case_id = $2
+		 RETURNING id::text`,
+		tenantID, c.ID, actor.Name, string(snapshot), string(pinning), policy, string(scen), c.BaseVersion, def.CodeHash, key, kindArg, hashArg, diagramEdit).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("workflow: store proposal: %w", err)
+	}
+	// With the row: a proposal without a job would sit checking forever.
+	if _, err := e.river.InsertTx(ctx, tx, ProposalCheckArgs{ProposalID: id}, nil); err != nil {
+		return "", fmt.Errorf("workflow: enqueue proposal check: %w", err)
+	}
+	return id, nil
+}
+
+// ProposeDiagramDraft proposes the draft a case's latest diagram edit
+// produced, by the same path and under the same rules as Propose. The caller
+// names the code hash of the edit it read: a follow-up edit made since would
+// otherwise be proposed unseen.
+func (e *Engine) ProposeDiagramDraft(ctx context.Context, tenantID string, actor Actor, caseID, codeHash, idemKey string) (Proposal, error) {
+	if err := authorOrAdmin(actor, "proposing a workflow"); err != nil {
+		return Proposal{}, err
+	}
+	switch {
+	case codeHash == "":
+		return Proposal{}, invalidf("name the code hash of the edit you read (the code_hash of the case's latest edit), so a draft is never proposed unseen")
+	case len(idemKey) > maxIdempotencyKey:
+		return Proposal{}, invalidf("the idempotency key is %d bytes, over the %d it may have", len(idemKey), maxIdempotencyKey)
+	}
+	kind, hash := idemPrint("propose_edit", []any{caseID, codeHash})
+	return e.runPropose(ctx, tenantID, actor, caseID, idemKey, kind, hash, func(tx pgx.Tx, c Case) (string, error) {
+		if c.Origin != OriginDiagram {
+			return "", fmt.Errorf("%w: case %s is not a diagram case; propose a draft of your own", ErrState, c.ID)
+		}
+		last, err := scanDiagramEdit(tx.QueryRow(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE case_id = $1 ORDER BY seq DESC LIMIT 1`, c.ID))
+		if err != nil {
+			return "", fmt.Errorf("workflow: case %s has no edit to propose: %w", c.ID, err)
+		}
+		if last.CodeHash != codeHash {
+			return "", fmt.Errorf("%w: case %s holds code with hash %s, not the %s you read; read its latest edit and propose again", ErrState, c.ID, last.CodeHash, codeHash)
+		}
+		if latest, err := latestVersion(ctx, tx, tenantID, c.DefinitionID); err != nil {
+			return "", err
+		} else if latest != c.BaseVersion {
+			return "", fmt.Errorf("%w: version %d of %s was published since you loaded version %d; reload the diagram and edit again", ErrState, latest, c.DefinitionID, c.BaseVersion)
+		}
+		// One draft is one proposal while it is being checked or waits to be
+		// published: a second request for it is the first one's answer.
+		var open string
+		err = tx.QueryRow(ctx, `SELECT id::text FROM proposals WHERE diagram_edit = $1 AND status IN ('checking', 'ready') ORDER BY revision DESC LIMIT 1`, last.ID).Scan(&open)
+		if err == nil {
+			return open, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("workflow: read proposals of the edit: %w", err)
+		}
+		def, err := ParseDraft(last.Definition)
+		if err != nil {
+			return "", fmt.Errorf("workflow: diagram edit %s is unreadable: %w", last.ID, err)
+		}
+		return e.proposeTx(ctx, tx, tenantID, actor, c, def, &last.ID, idemKey, kind, hash)
+	})
 }
 
 // adoptCase gives a draft the id of the case's definition. A draft that named
@@ -564,12 +637,17 @@ func (e *Engine) PublishProposal(ctx context.Context, tenantID string, actor Act
 		if actor.Name == p.ProposedBy {
 			return fmt.Errorf("%w: %s proposed this; another person publishes it", ErrForbidden, actor.Name)
 		}
-		if p.Status != ProposalReady {
-			return fmt.Errorf("%w: proposal %s is %s; only a ready proposal is published", ErrState, p.ID, p.Status)
-		}
 		c, err := lockCase(ctx, tx, tenantID, p.CaseID)
 		if err != nil {
 			return err
+		}
+		// Before the state checks, so the refusal is the same whatever the
+		// proposal's state is.
+		if err := refuseDiagramEditor(ctx, tx, c, actor); err != nil {
+			return err
+		}
+		if p.Status != ProposalReady {
+			return fmt.Errorf("%w: proposal %s is %s; only a ready proposal is published", ErrState, p.ID, p.Status)
 		}
 		if c.Status == CaseClosed {
 			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
@@ -636,6 +714,32 @@ func (e *Engine) PublishProposal(ctx context.Context, tenantID string, actor Act
 		return Proposal{}, stale
 	}
 	return e.Proposal(ctx, tenantID, actor, id)
+}
+
+// refuseDiagramEditor keeps whoever changed a workflow in its diagram from
+// publishing the change. A diagram edit changes exactly the controls (who
+// approves, above what, by when), and the author rule does not reach an admin
+// or a CLI principal, who hold no author role yet can make the edit: without
+// this the editor could publish what another author merely proposed. It holds
+// for every proposal of a diagram case, not only the one a diagram edit
+// produced, since a hand-written draft in that case is still the edit's case.
+// The record cannot tell two tokens of one person apart; the limit is stated
+// in ADR-0037, and the names of both stay on the case.
+func refuseDiagramEditor(ctx context.Context, tx pgx.Tx, c Case, actor Actor) error {
+	if c.Origin != OriginDiagram {
+		return nil
+	}
+	var editor bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diagram_edits WHERE case_id = $1 AND by_name = $2)`, c.ID, actor.Name).Scan(&editor); err != nil {
+		return fmt.Errorf("workflow: read diagram editors: %w", err)
+	}
+	switch {
+	case editor:
+		return fmt.Errorf("%w: a principal that edited this workflow in the diagram does not publish it; ask another publisher", ErrForbidden)
+	case actor.Name == c.OpenedBy:
+		return fmt.Errorf("%w: a principal that opened this diagram case does not publish it; ask another publisher", ErrForbidden)
+	}
+	return nil
 }
 
 // DeclineProposal records that a person will not publish a proposal. The case

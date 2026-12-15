@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/flowstate"
 	"github.com/mind-vm/thinking-core/workflow/internal/linediff"
@@ -55,6 +57,32 @@ type FieldChange struct {
 	Now   string `json:"now"`
 }
 
+// ReviewEdit is one change made in the diagram, in the words a customer
+// reads: what changed and from what to what, and who made it through which
+// door.
+type ReviewEdit struct {
+	Text string    `json:"text"`
+	By   string    `json:"by"`
+	Via  string    `json:"via"`
+	At   time.Time `json:"at"`
+}
+
+// Regression is a carried scenario that passed when the base version was
+// published and fails against this draft: the diagram edit changed something
+// the old scenario pinned, which is for a person to accept or to withdraw the
+// scenario for.
+type Regression struct {
+	Scenario string `json:"scenario"`
+	Story    string `json:"story,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Draft origins in a review.
+const (
+	DraftOriginCode    = "code"
+	DraftOriginDiagram = "diagram"
+)
+
 // Review is what a person reads before publishing. It is computed on every
 // read from the proposal's snapshots and the base version, never stored: a
 // stored review is a second copy that can disagree with the proposal.
@@ -84,6 +112,20 @@ type Review struct {
 	// PolicyChanged says the tenant's policy is not the one the check ran
 	// under: what it proved is about rules that no longer hold.
 	PolicyChanged bool `json:"policy_changed"`
+	// Origin says how the draft was made: "diagram" for the result of a diagram
+	// edit, "code" for a draft someone wrote, also in a diagram case.
+	Origin string `json:"origin"`
+	// Edits are the diagram changes of the case up to the draft's own.
+	Edits []ReviewEdit `json:"edits"`
+	// EditsNotInDraft says the edits are the case's history and the draft was
+	// written by hand, so they are not what it contains.
+	EditsNotInDraft bool `json:"edits_not_in_draft"`
+	// Regressions are carried scenarios that passed in the check that
+	// published the base version and fail now.
+	Regressions []Regression `json:"regressions"`
+	// Withdrawn are the carried scenarios an author took out of the case, so a
+	// publisher sees what no longer judges the draft.
+	Withdrawn []WithdrawnScenario `json:"withdrawn"`
 	// Mermaid is the draft's diagram as text, for ?format=mermaid; the JSON
 	// carries the same picture as Diagram.
 	Mermaid string `json:"-"`
@@ -148,8 +190,25 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 	}
 
 	r := Review{Proposal: p.Proposal, Probes: []ReviewProbe{}, Blockers: []string{}, Obligations: []flowstate.Obligation{}, Mutants: []MutantResult{},
-		Criteria: []ReviewCriterion{}, Stories: []Story{}, Widened: []string{}, Fields: []FieldChange{}}
+		Criteria: []ReviewCriterion{}, Stories: []Story{}, Widened: []string{}, Fields: []FieldChange{},
+		Origin: DraftOriginCode, Edits: []ReviewEdit{}, Regressions: []Regression{}, Withdrawn: append([]WithdrawnScenario{}, c.Withdrawn...)}
 	r.Timeline = timeline(ctx, e, tenantID, c, p)
+	if p.DiagramEdit != "" {
+		r.Origin = DraftOriginDiagram
+	}
+	if c.Origin == OriginDiagram {
+		// A draft contains the edits up to the one it was made from; a later
+		// edit is in a later draft. A draft someone wrote contains none of
+		// them, so the case's history is shown and said not to be in it.
+		if r.Edits, err = e.reviewEdits(ctx, tenantID, c.ID, p.DiagramEdit); err != nil {
+			return Review{}, err
+		}
+		r.EditsNotInDraft = p.DiagramEdit == "" && len(r.Edits) > 0
+
+		if r.Regressions, err = e.regressions(ctx, tenantID, c, p); err != nil {
+			return Review{}, err
+		}
+	}
 	c.Scenarios = []CaseScenario{}
 	r.Case = c
 	if pc := p.Check; pc != nil {
@@ -213,6 +272,82 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 		return Review{}, err
 	}
 	return r, nil
+}
+
+// reviewEdits tells the case's diagram edits step by step, oldest first.
+func (e *Engine) reviewEdits(ctx context.Context, tenantID, caseID, upTo string) ([]ReviewEdit, error) {
+	rows, err := e.pool.Query(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE tenant_id = $1 AND case_id = $2
+		AND ($3 = '' OR seq <= (SELECT seq FROM diagram_edits WHERE id = nullif($3, '')::uuid)) ORDER BY seq`, tenantID, caseID, upTo)
+	if err != nil {
+		return nil, fmt.Errorf("workflow: list diagram edits: %w", err)
+	}
+	defer rows.Close()
+	out := []ReviewEdit{}
+	for rows.Next() {
+		d, err := scanDiagramEdit(rows)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range d.Steps {
+			out = append(out, ReviewEdit{Text: stepText(s), By: d.By, Via: d.Via, At: d.CreatedAt})
+		}
+	}
+	return out, rows.Err()
+}
+
+// stepText is a step as a customer says it: what, and from what to what.
+func stepText(s diagram.Step) string {
+	switch {
+	case s.Was != "" && s.Now != "":
+		return fmt.Sprintf("%s %s → %s", s.Label, s.Was, s.Now)
+	case s.Now != "":
+		return s.Label + " " + s.Now
+	}
+	return s.Label
+}
+
+// regressions are the carried scenarios the check of this draft failed that
+// the check which published the base had passed. A scenario that was already
+// failing before the edit is not the edit's doing and is left to the blockers.
+// A base nobody published through a proposal has no such check, so nothing is
+// claimed.
+func (e *Engine) regressions(ctx context.Context, tenantID string, c Case, p proposalRow) ([]Regression, error) {
+	out := []Regression{}
+	if p.Check == nil {
+		return out, nil
+	}
+	var report string
+	err := e.pool.QueryRow(ctx,
+		`SELECT coalesce(check_report::text, '') FROM proposals
+		 WHERE tenant_id = $1 AND status = 'published' AND published_version = $2
+		   AND case_id IN (SELECT id FROM authoring_cases WHERE tenant_id = $1 AND definition_id = $3)
+		 ORDER BY decided_at DESC LIMIT 1`, tenantID, c.BaseVersion, c.DefinitionID).Scan(&report)
+	if errors.Is(err, pgx.ErrNoRows) || report == "" {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("workflow: read the base's check: %w", err)
+	}
+	var base ProposalCheck
+	if err := json.Unmarshal([]byte(report), &base); err != nil {
+		return nil, fmt.Errorf("workflow: the base's check is unreadable: %w", err)
+	}
+	passed := map[string]bool{}
+	for _, s := range base.Scenarios {
+		passed[s.Name] = s.Passed
+	}
+	carried := map[string]bool{}
+	for _, s := range p.scenarios {
+		if s.Carried {
+			carried[s.Scenario.Name] = true
+		}
+	}
+	for _, s := range p.Check.Scenarios {
+		if !s.Passed && carried[s.Name] && passed[s.Name] {
+			out = append(out, Regression{Scenario: s.Name, Story: s.Story, Detail: s.Detail})
+		}
+	}
+	return out, nil
 }
 
 // reviewProbes looks up the newest finished probe of each pinned agent version

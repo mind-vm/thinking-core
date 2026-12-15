@@ -217,12 +217,48 @@ func checkCriterionTexts(texts []string) error {
 }
 
 func criteriaHash(c []CaseCriterion, in Interface) string {
+	return criteriaHashWith(c, in, nil)
+}
+
+// caseHash is the hash a person confirms. For a diagram case it also covers
+// which carried scenarios remain: withdrawing one is a change to what judges
+// the draft, so a confirmation read before it must not hold after it. The
+// names are appended only when there are some, so the hash of every case that
+// carries none (all code cases) is the one it always was.
+func caseHash(c Case) string {
+	return caseHashOf(c.Origin, c.Criteria, c.Interface, c.Scenarios)
+}
+
+func caseHashOf(origin string, crit []CaseCriterion, in Interface, scen []CaseScenario) string {
+	var carried []string
+	if origin == OriginDiagram {
+		for _, s := range scen {
+			if s.Carried {
+				carried = append(carried, s.Scenario.Name)
+			}
+		}
+	}
+	return criteriaHashWith(crit, in, carried)
+}
+
+func criteriaHashWith(c []CaseCriterion, in Interface, carried []string) string {
 	// The structs marshal in field order and the interface is canonical, so
 	// the same content gives the same hash whoever sent it.
-	b, err := json.Marshal(struct {
+	var v any = struct {
 		Criteria  []CaseCriterion `json:"criteria"`
 		Interface Interface       `json:"interface"`
-	}{c, in})
+	}{c, in}
+	if len(carried) > 0 {
+		// Sorted: the order a scenario was stored in is not something a
+		// person confirmed.
+		carried = slices.Sorted(slices.Values(carried))
+		v = struct {
+			Criteria  []CaseCriterion `json:"criteria"`
+			Interface Interface       `json:"interface"`
+			Carried   []string        `json:"carried"`
+		}{c, in, carried}
+	}
+	b, err := json.Marshal(v)
 	if err != nil {
 		panic("workflow: criteria hash: " + err.Error())
 	}
@@ -514,7 +550,7 @@ func (e *Engine) ReviseCriteria(ctx context.Context, tenantID string, actor Acto
 		if ni != nil {
 			c.Interface = *ni
 		}
-		c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+		c.CriteriaHash = caseHash(c)
 		ifaceJSON, _ := json.Marshal(c.Interface)
 		if err := storeCriteria(ctx, tx, c); err != nil {
 			return err
@@ -562,7 +598,7 @@ func (e *Engine) AddCriteria(ctx context.Context, tenantID string, actor Actor, 
 			return invalidf("%d criteria in all, over the %d allowed", len(c.Criteria)+len(criteria), maxCriteria)
 		}
 		c.Criteria = append(c.Criteria, numbered(criteria, len(c.Criteria), actor.Name, c.Status == CaseConfirmed)...)
-		c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+		c.CriteriaHash = caseHash(c)
 		if err := storeCriteria(ctx, tx, c); err != nil {
 			return err
 		}
@@ -594,6 +630,21 @@ func (e *Engine) ConfirmCriteria(ctx context.Context, tenantID string, actor Act
 		}
 		if actor.Name == c.OpenedBy {
 			return fmt.Errorf("%w: %s opened this case; another person confirms its criteria", ErrForbidden, actor.Name)
+		}
+		if c.Status != CaseClosed && c.Origin == OriginDiagram {
+			// The criteria and interface of a diagram case are what the edit
+			// changed; whoever made or shaped that change does not also
+			// confirm it. An admin is not stopped by the author rule, and may
+			// follow up on a case it did not open.
+			shaped := slices.ContainsFunc(c.Withdrawn, func(w WithdrawnScenario) bool { return w.By == actor.Name })
+			if !shaped {
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diagram_edits WHERE case_id = $1 AND by_name = $2)`, c.ID, actor.Name).Scan(&shaped); err != nil {
+					return fmt.Errorf("workflow: read diagram editors: %w", err)
+				}
+			}
+			if shaped {
+				return fmt.Errorf("%w: %s edited this workflow in the diagram or withdrew scenarios of this case; another person confirms its criteria", ErrForbidden, actor.Name)
+			}
 		}
 		switch {
 		case c.Status == CaseClosed:
@@ -727,6 +778,12 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 			}
 			if err := checkCaseScenario(sc, c); err != nil {
 				errs = append(errs, invalidf("scenario %q: %v", sc.Name, err))
+				continue
+			}
+			if slices.ContainsFunc(c.Withdrawn, func(w WithdrawnScenario) bool { return w.Name == sc.Name }) {
+				// Under the old name a re-added scenario would read, in the
+				// review, as the carried one that was withdrawn.
+				errs = append(errs, invalidf("scenario %q: a scenario of that name was withdrawn from this case; pick another name for a new one", sc.Name))
 				continue
 			}
 			if names[sc.Name] {
@@ -913,4 +970,86 @@ func (e *Engine) CloseCase(ctx context.Context, tenantID string, actor Actor, id
 		return err
 	})
 	return out, err
+}
+
+// WithdrawScenarios takes carried scenarios out of a diagram case that is
+// still collecting its criteria. A diagram edit can make a scenario of the
+// version before it false on purpose (the threshold it pins is the thing that
+// changed), and a carried scenario that can never pass would block the case
+// for good; withdrawing it is the author's recorded choice, and the review
+// lists it so a publisher sees what no longer judges the draft.
+//
+// Only before the confirmation, and only carried ones: the confirmation covers
+// the scenarios that remain (the hash names them), so a scenario that left
+// after a person confirmed would be a change to what they confirmed, and a
+// scenario another person wrote for this case is theirs to remove.
+func (e *Engine) WithdrawScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, names []string) (Case, error) {
+	if err := authorOrAdmin(actor, "withdrawing scenarios"); err != nil {
+		return Case{}, err
+	}
+	if len(names) == 0 {
+		return Case{}, invalidf("name the carried scenarios to withdraw")
+	}
+	var out Case
+	err := e.withTx(ctx, func(tx pgx.Tx) error {
+		c, err := lockCase(ctx, tx, tenantID, caseID)
+		if err != nil {
+			return err
+		}
+		if c.Status != CaseCriteria {
+			return fmt.Errorf("%w: case %s is %s; carried scenarios are withdrawn while the criteria are open, because the confirmation covers the scenarios that remain", ErrState, c.ID, c.Status)
+		}
+		drop := map[string]bool{}
+		for _, n := range names {
+			i := slices.IndexFunc(c.Scenarios, func(s CaseScenario) bool { return s.Scenario.Name == n })
+			switch {
+			case i >= 0 && !c.Scenarios[i].Carried:
+				return invalidf("scenario %q was written for this case, not carried from an earlier one; only a carried scenario is withdrawn", n)
+			case i >= 0:
+				drop[n] = true
+			case slices.ContainsFunc(c.Withdrawn, func(w WithdrawnScenario) bool { return w.Name == n }):
+				// A retry of a withdrawal that went through.
+			default:
+				return invalidf("case %s has no carried scenario %q; it has: %s", c.ID, n, carriedNames(c))
+			}
+		}
+		if len(drop) == 0 {
+			out = c
+			return nil
+		}
+		now := e.now()
+		kept := make([]CaseScenario, 0, len(c.Scenarios))
+		for _, s := range c.Scenarios {
+			if drop[s.Scenario.Name] {
+				c.Withdrawn = append(c.Withdrawn, WithdrawnScenario{Name: s.Scenario.Name, By: actor.Name, At: now})
+				continue
+			}
+			kept = append(kept, s)
+		}
+		c.Scenarios = kept
+		c.CriteriaHash = caseHash(c)
+		scen, _ := json.Marshal(c.Scenarios)
+		wd, _ := json.Marshal(c.Withdrawn)
+		if _, err := tx.Exec(ctx,
+			`UPDATE authoring_cases SET scenarios = $2::json, withdrawn = $3::json, criteria_hash = $4, updated_at = now() WHERE id = $1`,
+			c.ID, string(scen), string(wd), c.CriteriaHash); err != nil {
+			return fmt.Errorf("workflow: withdraw scenarios: %w", err)
+		}
+		out, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID))
+		return err
+	})
+	return out, err
+}
+
+func carriedNames(c Case) string {
+	var n []string
+	for _, s := range c.Scenarios {
+		if s.Carried {
+			n = append(n, s.Scenario.Name)
+		}
+	}
+	if len(n) == 0 {
+		return "none"
+	}
+	return strings.Join(n, ", ")
 }

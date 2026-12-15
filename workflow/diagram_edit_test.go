@@ -169,8 +169,10 @@ func TestEditDiagram_CarriesTheBasesCase(t *testing.T) {
 		c.Criteria[0].Text != src.Criteria[0].Text || c.Criteria[1].Text != src.Criteria[1].Text {
 		t.Errorf("criteria = %+v, want the source's with their ids", c.Criteria)
 	}
-	if c.CriteriaHash != criteriaHash(c.Criteria, c.Interface) || c.CriteriaHash != src.CriteriaHash {
-		t.Errorf("hash %s: it covers what the case holds, which is what the source had", c.CriteriaHash)
+	// The criteria and the interface are the source's, and the hash also covers
+	// the scenarios carried along, so it is not the source's.
+	if c.CriteriaHash != caseHash(c) || c.CriteriaHash == src.CriteriaHash || criteriaHash(c.Criteria, c.Interface) != src.CriteriaHash {
+		t.Errorf("hash %s: it covers what the case holds and the carried scenarios' names", c.CriteriaHash)
 	}
 	if got, want := compactJSON(t, c.Interface), compactJSON(t, src.Interface); got != want {
 		t.Errorf("interface = %s, want %s", got, want)
@@ -336,7 +338,7 @@ func TestEditDiagram_FollowUp(t *testing.T) {
 	if !slices.Contains(res.Case.Interface.Roles, "controlling") || res.Case.CriteriaHash == first.Case.CriteriaHash {
 		t.Errorf("interface roles %v, hash unchanged = %v", res.Case.Interface.Roles, res.Case.CriteriaHash == first.Case.CriteriaHash)
 	}
-	if res.Case.CriteriaHash != criteriaHash(res.Case.Criteria, res.Case.Interface) {
+	if res.Case.CriteriaHash != caseHash(res.Case) {
 		t.Errorf("the hash does not cover the merged interface")
 	}
 	// The draft keeps both edits.
@@ -402,7 +404,7 @@ func TestEditDiagram_NewRoleJoinsTheInterface(t *testing.T) {
 	if !slices.Contains(res.Case.Interface.Roles, "controlling") {
 		t.Errorf("interface roles = %v", res.Case.Interface.Roles)
 	}
-	if res.Case.CriteriaHash != criteriaHash(res.Case.Criteria, res.Case.Interface) {
+	if res.Case.CriteriaHash != caseHash(res.Case) {
 		t.Errorf("the hash does not cover the merged interface")
 	}
 	src, _ := er.eng.Case(context.Background(), er.tenant.ID, rootActor, er.kase.ID)
