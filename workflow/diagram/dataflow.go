@@ -180,6 +180,9 @@ type flow struct {
 	// written holds the names the script may change through a path the
 	// analysis does not follow; none of them is a wire.
 	written map[string]bool
+	// rebound are the names assigned as a whole: no wire for them, but they
+	// change nothing they were bound from.
+	rebound map[string]bool
 }
 
 type decl struct {
@@ -218,6 +221,7 @@ func analyzeDataflow(code string, g *Graph) (df *dataFlow, err error) {
 		nodes:    map[string]*Node{},
 		decls:    map[string][]decl{},
 		written:  map[string]bool{},
+		rebound:  map[string]bool{},
 	}
 	for _, a := range g.anchors {
 		f.anchorAt[a.at] = a.id
@@ -344,6 +348,13 @@ var pureMethods = map[string]bool{
 	"entries": true, "get": true, "has": true,
 }
 
+// namespaces are the globals whose methods work on their arguments and keep
+// nothing of their own.
+var namespaces = map[string]bool{
+	"JSON": true, "Math": true, "Object": true, "Array": true, "Number": true, "String": true,
+	"Date": true, "Reflect": true, "console": true, "Boolean": true,
+}
+
 // mutatingGlobals change the object they are given.
 var mutatingGlobals = map[string]bool{
 	"Object.assign": true, "Object.defineProperty": true, "Object.defineProperties": true,
@@ -356,7 +367,145 @@ var mutatingGlobals = map[string]bool{
 // script assigns, deletes, passes to its own function or to Object.assign no
 // longer says that. Anything a host function receives is not here: the pack
 // gets a copy of the data, and the diagram already trusts its calls.
+//
+// A part of a producer is the producer: `const t = k.items; t.push(1)` changes
+// k. So every name that is bound to something that may share structure with
+// another (a member chain, an object or array holding it, the result of a
+// method call on it) is an alias of that name, and a change through the alias
+// is a change of the name. The tracking is by name and ignores order, so a
+// reassigned alias, a shadowing one or a closure that writes through it are
+// covered without being followed.
 func (f *flow) findWrites() {
+	// aliases[a] are the names a may share structure with.
+	aliases := map[string]map[string]bool{}
+	link := func(to, from []string) {
+		for _, t := range to {
+			for _, s := range from {
+				if aliases[t] == nil {
+					aliases[t] = map[string]bool{}
+				}
+				aliases[t][s] = true
+			}
+		}
+	}
+	// roots are the names a value may share structure with.
+	var roots func(e ast.Expression) []string
+	roots = func(e ast.Expression) []string {
+		switch x := e.(type) {
+		case *ast.Identifier:
+			return []string{x.Name.String()}
+		case *ast.DotExpression:
+			return roots(x.Left)
+		case *ast.BracketExpression:
+			return roots(x.Left)
+		case *ast.CallExpression:
+			// A method may hand back the object it was called on, or one of its
+			// elements; a plain call is a function the walk below judges.
+			if d, ok := x.Callee.(*ast.DotExpression); ok {
+				return roots(d.Left)
+			}
+		case *ast.ObjectLiteral:
+			var out []string
+			for _, p := range x.Value {
+				switch v := p.(type) {
+				case *ast.PropertyShort:
+					out = append(out, v.Name.Name.String())
+				case *ast.PropertyKeyed:
+					out = append(out, roots(v.Value)...)
+				case *ast.SpreadElement:
+					out = append(out, roots(v.Expression)...)
+				}
+			}
+			return out
+		case *ast.ArrayLiteral:
+			var out []string
+			for _, el := range x.Value {
+				out = append(out, roots(el)...)
+			}
+			return out
+		case *ast.SpreadElement:
+			return roots(x.Expression)
+		case *ast.ConditionalExpression:
+			return append(roots(x.Consequent), roots(x.Alternate)...)
+		case *ast.BinaryExpression:
+			if x.Operator == token.LOGICAL_AND || x.Operator == token.LOGICAL_OR || x.Operator == token.COALESCE {
+				return append(roots(x.Left), roots(x.Right)...)
+			}
+		case *ast.SequenceExpression:
+			if n := len(x.Sequence); n > 0 {
+				return roots(x.Sequence[n-1])
+			}
+		case *ast.AwaitExpression:
+			return roots(x.Argument)
+		}
+		return nil
+	}
+	// targets are the names a write to e lands on, and whether it is the
+	// name itself (a rebinding) or something inside it (a change).
+	var mark func(e ast.Node, inside bool) []string
+	mark = func(e ast.Node, inside bool) []string {
+		var out []string
+		note := func(name string, in bool) {
+			out = append(out, name)
+			if in {
+				f.written[name] = true
+			} else {
+				f.rebound[name] = true
+			}
+		}
+		switch x := e.(type) {
+		case *ast.Identifier:
+			note(x.Name.String(), inside)
+		case *ast.DotExpression, *ast.BracketExpression:
+			for _, r := range roots(x.(ast.Expression)) {
+				note(r, true)
+			}
+		case *ast.PropertyShort:
+			note(x.Name.Name.String(), inside)
+		case *ast.PropertyKeyed:
+			out = append(out, mark(x.Value, inside)...)
+		case *ast.ObjectPattern:
+			for _, p := range x.Properties {
+				out = append(out, mark(p, inside)...)
+			}
+			if x.Rest != nil {
+				out = append(out, mark(x.Rest, inside)...)
+			}
+		case *ast.ObjectLiteral:
+			for _, p := range x.Value {
+				out = append(out, mark(p, inside)...)
+			}
+		case *ast.ArrayPattern:
+			for _, el := range x.Elements {
+				out = append(out, mark(el, inside)...)
+			}
+			if x.Rest != nil {
+				out = append(out, mark(x.Rest, inside)...)
+			}
+		case *ast.ArrayLiteral:
+			for _, el := range x.Value {
+				out = append(out, mark(el, inside)...)
+			}
+		case *ast.SpreadElement:
+			out = append(out, mark(x.Expression, inside)...)
+		case *ast.AssignExpression:
+			// A default in a pattern: `{a = 1}` assigns a.
+			out = append(out, mark(x.Left, inside)...)
+		case *ast.ForIntoExpression:
+			out = append(out, mark(x.Expression, inside)...)
+		case *ast.ForIntoVar, *ast.ForDeclaration:
+			// A declaration binds a new name.
+		default:
+			// Whatever else is written to: every name in it may change.
+			walkAST(reflect.ValueOf(e), func(n ast.Node) bool {
+				if id, ok := n.(*ast.Identifier); ok {
+					note(id.Name.String(), true)
+				}
+				return true
+			})
+		}
+		return out
+	}
 	taint := func(n any) {
 		walkAST(reflect.ValueOf(n), func(x ast.Node) bool {
 			switch v := x.(type) {
@@ -368,41 +517,35 @@ func (f *flow) findWrites() {
 			return true
 		})
 	}
-	// root is the identifier a member chain starts at.
-	root := func(e ast.Expression) string {
-		for {
-			switch x := e.(type) {
-			case *ast.DotExpression:
-				e = x.Left
-			case *ast.BracketExpression:
-				e = x.Left
-			case *ast.Identifier:
-				return x.Name.String()
-			default:
-				return ""
-			}
-		}
-	}
 	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignExpression:
-			taint(x.Left)
-			if id, ok := x.Right.(*ast.Identifier); ok {
-				// An alias can be written through.
-				f.written[id.Name.String()] = true
-			}
+			link(mark(x.Left, false), roots(x.Right))
 		case *ast.Binding:
-			if id, ok := x.Initializer.(*ast.Identifier); ok {
-				f.written[id.Name.String()] = true
+			if x.Initializer != nil {
+				var names []string
+				patternNames(reflect.ValueOf(x.Target), func(name string) { names = append(names, name) })
+				link(names, roots(x.Initializer))
 			}
 		case *ast.UnaryExpression:
 			if x.Operator == token.INCREMENT || x.Operator == token.DECREMENT || x.Operator == token.DELETE {
-				taint(x.Operand)
+				mark(x.Operand, false)
 			}
 		case *ast.ForInStatement:
-			taint(x.Into)
+			mark(x.Into, false)
 		case *ast.ForOfStatement:
-			taint(x.Into)
+			// The loop variable is an element of the source, so a change
+			// through it is a change of the source.
+			var names []string
+			switch in := x.Into.(type) {
+			case *ast.ForDeclaration:
+				patternNames(reflect.ValueOf(in.Target), func(name string) { names = append(names, name) })
+			case *ast.ForIntoVar:
+				patternNames(reflect.ValueOf(in.Binding.Target), func(name string) { names = append(names, name) })
+			default:
+				names = mark(x.Into, false)
+			}
+			link(names, roots(x.Source))
 		case *ast.NewExpression:
 			taint(x.ArgumentList)
 		case *ast.CallExpression:
@@ -411,8 +554,18 @@ func (f *flow) findWrites() {
 			}
 			path, croot := calleePath(x)
 			if d, ok := x.Callee.(*ast.DotExpression); ok && !pureMethods[d.Identifier.Name.String()] {
-				if r := root(d.Left); r != "" {
-					f.written[r] = true
+				// The receiver changes and may now hold the arguments
+				// (`arr.push(k)`): writing through arr then changes k.
+				var rs []string
+				for _, r := range roots(d.Left) {
+					// JSON.stringify(k) reads k; the namespace is not state.
+					if !namespaces[r] || f.g.scan.bound[r] > 0 {
+						rs = append(rs, r)
+						f.written[r] = true
+					}
+				}
+				for _, a := range x.ArgumentList {
+					link(rs, roots(a))
 				}
 			}
 			if croot == "" || f.g.scan.bound[croot] > 0 || mutatingGlobals[path] {
@@ -421,6 +574,21 @@ func (f *flow) findWrites() {
 		}
 		return true
 	})
+	// A change through an alias is a change of what it may share with.
+	for changed := true; changed; {
+		changed = false
+		for a := range f.written {
+			for s := range aliases[a] {
+				if !f.written[s] {
+					f.written[s] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for name := range f.rebound {
+		f.written[name] = true
+	}
 }
 
 // findProducers applies the one rule that makes a wire: a name bound exactly

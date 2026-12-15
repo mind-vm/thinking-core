@@ -392,20 +392,35 @@ func TestWritesTakeTheWireAway(t *testing.T) {
 	head := `stage("a"); const k = agent("klassifizieren", {});
 `
 	for name, stmt := range map[string]string{
-		"assign member":      `k.betrag = 0;`,
-		"increment member":   `k.betrag++;`,
-		"delete member":      `delete k.betrag;`,
-		"Object.assign":      `Object.assign(k, {betrag: 0});`,
-		"mutating method":    `k.items.push(1);`,
-		"unknown method":     `k.reset();`,
-		"for-of target":      `for (k.betrag of [1]) {}`,
-		"destructuring set":  `({x: k.betrag} = {x: 0});`,
-		"own function":       `function h(x) { x.betrag = 0; } h(k);`,
-		"own arrow":          `const h = (x) => { x.betrag = 0; }; h(k);`,
-		"alias":              `const a = k; a.betrag = 0;`,
-		"defineProperty":     `Object.defineProperty(k, "betrag", {value: 0});`,
-		"constructor":        `new Map([[1, k]]);`,
-		"nested in function": `const g = () => { k.betrag = 1; };`,
+		"assign member":            `k.betrag = 0;`,
+		"increment member":         `k.betrag++;`,
+		"delete member":            `delete k.betrag;`,
+		"Object.assign":            `Object.assign(k, {betrag: 0});`,
+		"mutating method":          `k.items.push(1);`,
+		"unknown method":           `k.reset();`,
+		"for-of target":            `for (k.betrag of [1]) {}`,
+		"destructuring set":        `({x: k.betrag} = {x: 0});`,
+		"own function":             `function h(x) { x.betrag = 0; } h(k);`,
+		"own arrow":                `const h = (x) => { x.betrag = 0; }; h(k);`,
+		"alias":                    `const a = k; a.betrag = 0;`,
+		"defineProperty":           `Object.defineProperty(k, "betrag", {value: 0});`,
+		"constructor":              `new Map([[1, k]]);`,
+		"nested in function":       `const g = () => { k.betrag = 1; };`,
+		"member alias, method":     `const t = k.items; t.push(1);`,
+		"member alias, later":      `let t; t = k.items; t.push(1);`,
+		"destructured alias":       `const {items: t} = k; t.pop();`,
+		"alias in an object":       `const o = {x: k}; o.x.betrag = 0;`,
+		"alias in an array":        `const arr = [k]; arr[0].betrag = 1;`,
+		"alias of an alias":        `const t = k.items; const u = t; u.length = 0;`,
+		"alias from a method":      `const t = k.items.slice(); t[0].x = 1;`,
+		"stored by push":           `const arr = []; arr.push(k); arr[0].betrag = 1;`,
+		"alias increment":          `const t = k.items; t.n++;`,
+		"alias delete":             `const t = k.items; delete t.x;`,
+		"alias to own function":    `const t = k.items; function h(x) { x.a = 1; } h(t);`,
+		"for-of element":           `for (const x of k.items) { x.a = 1; }`,
+		"alias for-of target":      `const t = k.items; for (t.x of [1]) {}`,
+		"alias written in closure": `const t = k.items; const g = () => { t.x = 1; };`,
+		"alias in a conditional":   `const t = when("x", true) ? k.items : [];  t.push(1);`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, df := flowOf(t, head+stmt+"\nnotify(k.betrag);")
@@ -560,8 +575,36 @@ func TestEveryOtherBindingIsAVariable(t *testing.T) {
 
 // dataflowSeeds are scripts that once broke an id or a wire.
 var dataflowSeeds = []string{
+	`stage("a"); const k = agent("klassifizieren", {}); const t = k.items; const {items: u} = k; const o = {x: k}; const arr = [k]; t.push(1); u.pop(); o.x.a = 1; arr[0].b = 2; for (const e of k.items) { e.c = 3; } notify(k.betrag);`,
 	`{return continueAsNew({0:0})}`,
 	`stage("a"); const k = agent("klassifizieren", {}); const ok = approve("finance", {role: k.email, ttl: 1}, {ttl: "2d"});`,
 	`stage("a"); const k = agent("klassifizieren", {}); agent("anschreiben", {a: k.betrag > 1, "a.0": 1, a: 2, ...k});`,
 	`stage("a"); const k = agent("klassifizieren", {}); k.betrag++; delete k.x; Object.assign(k, {}); for (k.a of []) {} ({x: k.b} = {x: 1}); notify(k);`,
+}
+
+// Reading through an alias, or rebinding it, changes nothing it was bound from.
+func TestReadOnlyAliasesKeepTheWire(t *testing.T) {
+	for name, stmt := range map[string]string{
+		"read a member":      `const b = k.betrag; const c = k.items; notify(b, c.length, c[0]);`,
+		"rebind the alias":   `let t = k.items; t = 5;`,
+		"destructure a read": `const {items: t} = k; notify(t.length);`,
+		"object around k":    `const o = {x: k}; notify(o.x.betrag);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, df := flowOf(t, `stage("a"); const k = agent("klassifizieren", {});
+`+stmt+"\nnotify(k.betrag);")
+			if df.producers["k"] == nil {
+				t.Fatal("k lost its wire to a read")
+			}
+			var got string
+			for _, s := range df.sinks {
+				if strings.HasPrefix(s.node, "a/effect:notify") && s.expr.text == "k.betrag" {
+					got = show(s.expr)
+				}
+			}
+			if got != "ref(a/agent:klassifizieren v:betrag)" {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
 }
