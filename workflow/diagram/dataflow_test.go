@@ -420,6 +420,10 @@ func TestWritesTakeTheWireAway(t *testing.T) {
 		"returned by a function":   `function h() { return k; } h().betrag = 0;`,
 		"returned through two":     `const g = () => { return [k]; }; function h() { return g(); } const t = h(); t[0].a = 1;`,
 		"returned alias":           `const t = k.items; const g = function () { return t; }; g().push(1);`,
+		"function in an object":    `const fs = {f: () => k}; const t = fs.f(); t.betrag = 0;`,
+		"called in place":          `(() => k)().betrag = 0;`,
+		"passed as an argument":    `const run = (fn) => fn(); run(() => k).betrag = 0;`,
+		"returned from a function": `function mk() { return () => k; } mk()().betrag = 0;`,
 		"alias to own function":    `const t = k.items; function h(x) { x.a = 1; } h(t);`,
 		"for-of element":           `for (const x of k.items) { x.a = 1; }`,
 		"alias for-of target":      `const t = k.items; for (t.x of [1]) {}`,
@@ -595,7 +599,7 @@ func TestReadOnlyAliasesKeepTheWire(t *testing.T) {
 		"function reads and returns something else": `const g = () => k.betrag > 1; const t = g(); notify(t);`,
 		"function returns an unrelated value":       `function h() { const n = k.items.length; return n + 1; } h().x = 1;`,
 		"inner function returns k":                  `function h() { const f = () => k; return 5; } const t = h(); t.x = 1;`,
-		"unresolvable callee":                       `const fs = {f: () => k}; const t = fs.f(); t.betrag = 0;`,
+		"thunk that only reads k":                   `all([() => agent("anschreiben", {b: k.betrag})]);`,
 		"object around k":                           `const o = {x: k}; notify(o.x.betrag);`,
 	} {
 		t.Run(name, func(t *testing.T) {

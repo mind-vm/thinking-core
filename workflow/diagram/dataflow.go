@@ -391,21 +391,31 @@ func (f *flow) findWrites() {
 	// returns are the expressions a script-defined function hands back, by the
 	// name it is called by. A call of one is an alias of whatever they are.
 	returns := map[string][]ast.Expression{}
-	collect := func(name string, fn ast.Node, body any) {
+	returnsOf := func(body any) []ast.Expression {
+		var out []ast.Expression
 		walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.ReturnStatement:
 				if x.Argument != nil {
-					returns[name] = append(returns[name], x.Argument)
+					out = append(out, x.Argument)
 				}
 			case *ast.ExpressionBody:
-				returns[name] = append(returns[name], x.Expression)
+				out = append(out, x.Expression)
 			default:
 				// A function inside returns to its own caller.
 				return !isFunc(n)
 			}
 			return true
 		})
+		return out
+	}
+	// named are the functions bound directly to a plain name: their calls are
+	// found by that name. Every other function (in an object, passed on,
+	// returned, called in place) has no name to resolve a call by.
+	named := map[ast.Node]bool{}
+	collect := func(name string, fn ast.Node, body any) {
+		named[fn] = true
+		returns[name] = append(returns[name], returnsOf(body)...)
 	}
 	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -493,6 +503,28 @@ func (f *flow) findWrites() {
 		}
 		return nil
 	}
+	// A function without a name hands what it returns to whoever holds it, and
+	// the call cannot be traced: what it returns may be written through, so
+	// the producer is not a wire.
+	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
+		var body any
+		switch x := n.(type) {
+		case *ast.FunctionLiteral:
+			body = x.Body
+		case *ast.ArrowFunctionLiteral:
+			body = x.Body
+		default:
+			return true
+		}
+		if !named[n] {
+			for _, r := range returnsOf(body) {
+				for _, name := range roots(r) {
+					f.written[name] = true
+				}
+			}
+		}
+		return true
+	})
 	// targets are the names a write to e lands on, and whether it is the
 	// name itself (a rebinding) or something inside it (a change).
 	var mark func(e ast.Node, inside bool) []string
