@@ -15,6 +15,13 @@ const caseUsage = `usage: workflow case list --tenant ID [--status criteria|conf
        workflow case show --tenant ID --case ID
        workflow case confirm --tenant ID --case ID --hash HASH
        workflow case close --tenant ID --case ID
+       workflow case propose-edits --tenant ID --case ID [--code-hash HASH]
+       workflow case withdraw --tenant ID --case ID --scenario NAME...
+
+propose-edits proposes the draft a diagram edit made (workflow diagram edit
+--tenant); --code-hash is the hash of the edit you read and defaults to the
+case's latest edit. withdraw drops carried scenarios by name, before the
+criteria are confirmed. Both refuse as the engine does: see the message.
 
 Authoring cases (ADR-0034). show prints the criteria and their hash; confirm
 freezes exactly the criteria whose hash you name, so what you confirm is what
@@ -60,6 +67,9 @@ func runCase(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 	id := fs.String("case", "", "case id")
 	hash := fs.String("hash", "", "the criteria_hash you read (confirm)")
 	status := fs.String("status", "", "list: only cases in this status")
+	codeHash := fs.String("code-hash", "", "propose-edits: the code hash of the edit you read (default: the latest edit's)")
+	var scenarios stringList
+	fs.Var(&scenarios, "scenario", "withdraw: a carried scenario's name; repeatable")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -69,8 +79,12 @@ func runCase(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 	}
 	switch sub {
 	case "list":
-	case "show", "close":
+	case "show", "close", "propose-edits":
 		if *id == "" {
+			return usage
+		}
+	case "withdraw":
+		if *id == "" || len(scenarios) == 0 {
 			return usage
 		}
 	case "confirm":
@@ -80,13 +94,29 @@ func runCase(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 	default:
 		return usage
 	}
-	eng, closeFn, err := adminEngineWith(ctx, opts)
+	newEngine := adminEngineWith
+	if sub == "propose-edits" {
+		newEngine = adminEngineProposing
+	}
+	eng, closeFn, err := newEngine(ctx, opts)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
 	var out any
 	switch sub {
+	case "propose-edits":
+		h := *codeHash
+		if h == "" {
+			last, e := eng.LatestDiagramEdit(ctx, *tenant, authoringActor(), *id)
+			if e != nil {
+				return e
+			}
+			h = last.CodeHash
+		}
+		out, err = eng.ProposeDiagramDraft(ctx, *tenant, authoringActor(), *id, h, "")
+	case "withdraw":
+		out, err = eng.WithdrawScenarios(ctx, *tenant, authoringActor(), *id, scenarios)
 	case "list":
 		list, e := eng.Cases(ctx, *tenant, authoringActor(), *status)
 		out, err = map[string]any{"cases": list}, e

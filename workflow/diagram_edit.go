@@ -208,6 +208,27 @@ func (e *Engine) EditDiagram(ctx context.Context, tenantID string, actor Actor, 
 
 // diagramEditByKey is the edit a key made, ErrIdempotencyReuse when the key
 // named another request, ErrNotFound when none holds it.
+// LatestDiagramEdit is the newest edit of a diagram case: what a caller who
+// has just read it proposes by name. An author or a publisher may read it, as
+// both read the case; ErrNotFound when the case has no edit (it is not a
+// diagram case, or does not exist).
+func (e *Engine) LatestDiagramEdit(ctx context.Context, tenantID string, actor Actor, caseID string) (DiagramEdit, error) {
+	if err := requireRole(actor, "reading a diagram edit", AuthorRole, PublisherRole); err != nil {
+		return DiagramEdit{}, err
+	}
+	if err := notFoundIfNotUUID(tenantID); err != nil {
+		return DiagramEdit{}, err
+	}
+	if err := notFoundIfNotUUID(caseID); err != nil {
+		return DiagramEdit{}, err
+	}
+	d, err := scanDiagramEdit(e.pool.QueryRow(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE tenant_id = $1 AND case_id = $2 ORDER BY seq DESC LIMIT 1`, tenantID, caseID))
+	if errors.Is(err, ErrNotFound) {
+		return DiagramEdit{}, fmt.Errorf("%w: case %s has no diagram edit; name the code hash, or edit first", ErrNotFound, caseID)
+	}
+	return d, err
+}
+
 func (e *Engine) diagramEditByKey(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, tenantID, key, kind, hash string) (DiagramEdit, error) {
