@@ -18,6 +18,14 @@
         "data": {
           "agent": "klassifizieren",
           "description": "Liest einen Auftragstext und liefert Kunde, Rechnungsbetrag und Mailadresse.",
+          "edits": {
+            "add_approval": {
+              "positions": [
+                "before",
+                "after"
+              ]
+            }
+          },
           "label": "klassifizieren",
           "src": {
             "line": 13,
@@ -62,6 +70,14 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "set_threshold": {
+              "const": "LIMIT",
+              "line": 9,
+              "op": "\u003e",
+              "value": 10000
+            }
+          },
           "kind": "if",
           "label": "über Limit",
           "src": {
@@ -85,6 +101,18 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "add_approval": {
+              "positions": [
+                "before",
+                "after"
+              ]
+            },
+            "set_deadline": {
+              "field": "ttl",
+              "value": "2d"
+            }
+          },
           "label": "Freigabe durch finance",
           "role": "finance",
           "src": {
@@ -178,6 +206,12 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "set_deadline": {
+              "field": "timeout",
+              "value": "10m"
+            }
+          },
           "label": "Parallel (alle)",
           "mode": "all",
           "src": {
@@ -204,6 +238,12 @@
         "data": {
           "agent": "anschreiben",
           "description": "Schreibt das Anschreiben zur Rechnung.",
+          "edits": {
+            "add_approval": {
+              "blocked": "placement",
+              "reason": "Hier lässt sich keine Freigabe einfügen: der Schritt steht in einem parallelen Zweig (all/race). Den Assistenten bitten."
+            }
+          },
           "label": "anschreiben",
           "src": {
             "line": 37,
@@ -271,6 +311,14 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "add_approval": {
+              "positions": [
+                "before",
+                "after"
+              ]
+            }
+          },
           "function": "notify",
           "label": "notify",
           "src": {
@@ -316,6 +364,19 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "add_approval": {
+              "positions": [
+                "before",
+                "after"
+              ]
+            },
+            "set_deadline": {
+              "default_for": "input.mahnfrist",
+              "field": "timeout",
+              "value": "30d"
+            }
+          },
           "label": "wartet auf Signal „zahlungseingang“",
           "signal": "zahlungseingang",
           "src": {
@@ -386,6 +447,14 @@
           "y": 0
         },
         "data": {
+          "edits": {
+            "add_approval": {
+              "positions": [
+                "before",
+                "after"
+              ]
+            }
+          },
           "function": "notify",
           "label": "notify",
           "src": {

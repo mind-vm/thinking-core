@@ -51,6 +51,7 @@ func Generate(code string, o Options) (g *Graph, err error) {
 	}
 	b.codeEnd = body.RightBrace - 1
 	b.prepass(body)
+	b.scanEdits(body)
 	b.stmts(body.List)
 	// Falling off the end is an end like any return, and the only one with
 	// no statement to point at.
@@ -140,6 +141,9 @@ type builder struct {
 	// like a pack or effect function hides it, so the call is the script's
 	// own helper and not the gated function.
 	local map[string]bool
+
+	// scan is what the edits a node offers are read from.
+	scan *editScan
 }
 
 func (b *builder) dead() bool { return len(b.cur) == 0 && len(b.g.Nodes) > 0 }
@@ -593,7 +597,9 @@ func (b *builder) simple(st ast.Statement) *Node {
 	switch {
 	case top != nil && tk != "" && len(nested) == 0:
 		b.flush()
-		return b.step(top, tk, st.Idx0(), st.Idx1())
+		n := b.step(top, tk, st.Idx0(), st.Idx1())
+		b.approvalEdit(n, st)
+		return n
 	case len(nested) > 0:
 		names := nested
 		if top != nil && strong(tk) {
@@ -666,6 +672,7 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 			data["ttl"] = ttl
 		}
 		n = b.newNode(kindApproval, role, approvalLabel(role), c.Idx0(), c.Idx1(), data)
+		b.optionDeadline(n, c, 2, "ttl")
 		b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
 		b.cur = []end{{node: n, handle: "approved"}, {node: n, handle: "rejected"}}
 	case "sleep":
@@ -674,6 +681,9 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 			data["duration"] = b.nodeText(c.ArgumentList[0])
 		}
 		n = b.newNode(kindWait, b.ordinal(kindWait), labelWait, c.Idx0(), c.Idx1(), data)
+		if len(c.ArgumentList) > 0 {
+			b.deadlineEdit(n, "duration", c.ArgumentList[0])
+		}
 	case "signal":
 		name := ""
 		if len(c.ArgumentList) > 0 {
@@ -686,6 +696,7 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		// The prefix keeps the ID apart from a sleep's ordinal: a signal may be
 		// called "1", and "wait:1" is already the first sleep of the stage.
 		n = b.newNode(kindWait, "signal "+name, signalLabel(name), c.Idx0(), c.Idx1(), data)
+		b.optionDeadline(n, c, 1, "timeout")
 	case "all", "race":
 		return b.parallel(c, kind, from, to)
 	case kindEffect:
@@ -742,6 +753,7 @@ func (b *builder) parallel(c *ast.CallExpression, mode string, from, to file.Idx
 		data["timeout"] = t
 	}
 	fork := b.newNode(kindFork, b.ordinal(kindFork), label, c.Idx0(), c.Idx1(), data)
+	b.optionDeadline(fork, c, 1, "timeout")
 	b.anchorAt(c, fork)
 	b.codeSpan(from, to, fork)
 	var outs []end
@@ -763,7 +775,7 @@ func (b *builder) parallel(c *ast.CallExpression, mode string, from, to file.Idx
 				if k == "all" || k == "race" || k == "stage" || k == "continueAsNew" {
 					k = ""
 				}
-				b.step(tc, k, arrow.Idx0(), arrow.Idx1())
+				b.thunkEdit(b.step(tc, k, arrow.Idx0(), arrow.Idx1()))
 			})
 			outs = append(outs, b.cur...)
 		}
@@ -848,6 +860,9 @@ func (b *builder) ifStmt(s *ast.IfStatement) {
 	}
 	n := b.newNode(kindBranch, label, label, b.ifStart(s), s.Test.Idx1(), map[string]any{"kind": "if"})
 	b.codeSpan(s.Test.Idx0(), s.Test.Idx1(), n)
+	if ok {
+		b.thresholdEdit(n, cond)
+	}
 	b.g.Branches[n.ID] = []Arm{{Handle: "when:" + label, Label: label}, {Handle: "else"}}
 	if c := whenCall(s.Test); c != nil {
 		b.whenAt(c, n, "when:"+label, "else")
