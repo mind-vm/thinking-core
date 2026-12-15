@@ -1234,8 +1234,9 @@ Zwischenschicht versteht. Was Flowit dafür schon kann:
    - Die Hülle ist nötig, weil das Schema von Flowit an der Wurzel keine
      fremden Felder erlaubt.
    - Die Engine nutzt eigene kleine Typen mit denselben Feldnamen statt das
-     Go-Modul von Flowit; das Repository ist privat und soll keine
-     Abhängigkeit der Engine werden. Ein Test prüft die Ausgabe gegen eine
+     Go-Modul von Flowit; Flowit soll keine Go-Abhängigkeit der Engine
+     werden. (Das Repository war damals privat; seit Phase 3 ist es
+     öffentlich unter MIT, siehe ADR-0039.) Ein Test prüft die Ausgabe gegen eine
      Kopie von `schema/flowit.schema.json`.
 2. **Keine Positionen.** Die Engine lässt `position` leer bzw. auf `{0,0}` und
    gibt höchstens Layout-Hinweise (`rank`, `order`); Flowit setzt die Knoten.
