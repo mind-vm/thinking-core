@@ -594,3 +594,141 @@ func TestProofRefusesAWrongSplice(t *testing.T) {
 		})
 	}
 }
+
+// "After" a folded approval is after its if. That is the approval only when a
+// refusal leaves the workflow and nothing hangs on the question: otherwise the
+// steps the approval is meant to guard run first.
+func TestAfterAFoldedApprovalOnlyWhenTheRefusalEndsTheWorkflow(t *testing.T) {
+	head := kAgent + "stage(\"a\");\nconst ok = approve(\"finance\", { b: k.b }, { ttl: ms(\"2d\") });\n"
+	cases := []struct{ name, tail string }{
+		{"approved arm with an else", "if (when(\"freigegeben\", ok)) { createInvoice(k); notify(k); } else { return 0; }\nreturn 1;\n"},
+		{"unbraced approved arm with an else", "if (when(\"ja\", ok)) createInvoice(k); else return 0;\n"},
+		{"refusal with an else", "if (when(\"abgelehnt\", !ok)) { return 0; } else { createInvoice(k); }\n"},
+		{"refusal that falls through", "if (when(\"nein\", !ok)) { notify(\"abgelehnt\"); }\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code := head + c.tail
+			g := gen(t, code)
+			wantEdits(t, g, "a/approval:finance", `{"add_approval":{"positions":["before"]},"set_deadline":{"field":"ttl","value":"2d"}}`)
+			e := Edit{Op: OpAddApproval, Node: "a/approval:finance", Position: "after", Role: "controlling", TTL: "1d", OnReject: raw("0")}
+			_, err := Apply(code, opts, []Edit{e}, limits)
+			var ee *EditError
+			if !errors.As(err, &ee) || ee.Code != "placement" || !strings.HasPrefix(ee.Message, "A new approval cannot go after this one: the question ") ||
+				!strings.HasSuffix(ee.Message, "Use position \"before\", or ask the assistant to change the workflow code.") {
+				t.Fatalf("got %v", err)
+			}
+			e.Position = "before"
+			a := apply(t, code, limits, e)
+			wantCode(t, a.Code, strings.Replace(code, "const ok = approve(", `const freigabe_controlling = approve("controlling", null, { ttl: ms("1d") });`+"\n"+
+				`if (when("nicht freigegeben durch controlling", !freigabe_controlling)) return 0;`+"\n"+"const ok = approve(", 1))
+		})
+	}
+	// The one message, literally, for the first case.
+	code := head + cases[0].tail
+	_, err := Apply(code, opts, []Edit{{Op: OpAddApproval, Node: "a/approval:finance", Position: "after", Role: "controlling", TTL: "1d", OnReject: raw("0")}}, limits)
+	wantRefusal(t, err, 0, "a/approval:finance", "placement",
+		`A new approval cannot go after this one: the question "freigegeben" that follows it is not a plain refusal that ends the workflow, so an approval after it would run behind the steps it is meant to guard. Use position "before", or ask the assistant to change the workflow code.`)
+}
+
+// A throw ends the workflow like a return, and an if whose arms both leave is
+// as good as a return.
+func TestAfterAFoldedApprovalThatThrows(t *testing.T) {
+	code := kAgent + "stage(\"a\");\nconst ok = approve(\"finance\", { b: k.b }, { ttl: ms(\"2d\") });\nif (when(\"nein\", !ok)) { notify(1); throw new Error(\"x\"); }\nnotify(2);\n"
+	g := gen(t, code)
+	wantEdits(t, g, "a/approval:finance", `{`+bothPositions+`,"set_deadline":{"field":"ttl","value":"2d"}}`)
+}
+
+// The proof reads the wiring: an approval drawn on the right nodes but put
+// after the steps it should guard is not a correct edit.
+func TestProofChecksTheWiring(t *testing.T) {
+	code := kAgent + "stage(\"a\");\nconst ok = approve(\"finance\", { b: k.b }, { ttl: ms(\"2d\") });\nif (when(\"freigegeben\", ok)) { createInvoice(k); notify(k); } else { return 0; }\nreturn 1;\n"
+	g := gen(t, code)
+	id := "a/approval:finance"
+	n := nodeByID(g, id)
+	// What the editor did before the offer was narrowed: after the whole if.
+	p, err := buildApproval(code, g, n, g.sites[id].ins, Edit{Op: OpAddApproval, Node: id, Position: "after", Role: "controlling", TTL: "1d", OnReject: raw("0")}, 0, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = commit(code, g, opts, p)
+	if !errors.Is(err, ErrInternal) || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A plain label with a digit that is not a recognised spelling of the old value
+// names some number the diagram cannot tell from the threshold: it is not kept
+// by silence.
+func TestThresholdLabelWithAnUnreadableNumberNeedsALabel(t *testing.T) {
+	for _, label := range []string{"über 10 Tausend", "über 10k", "über 10.000,00 €", "ab 10 TEUR", "über 9 999"} {
+		code := "const LIMIT = 10000;\n" + kAgent + "if (when(" + jstr(label) + ", k.x > LIMIT)) return 1;\n"
+		id := "/branch:" + label
+		g := gen(t, code)
+		wantEdits(t, g, id, `{"set_threshold":{"const":"LIMIT","label_required":true,"line":1,"op":">","value":10000}}`)
+		_, err := Apply(code, opts, []Edit{{Op: OpSetThreshold, Node: id, Value: raw("15000")}}, limits)
+		wantRefusal(t, err, 0, id, CodeAmbiguousLabel,
+			"the branch label \""+label+"\" holds a number and it is not certain which one is the threshold. Pass \"label\" with the label the branch should have after the change.")
+		a := apply(t, code, limits, Edit{Op: OpSetThreshold, Node: id, Value: raw("15000"), Label: "über 15 000"})
+		wantCode(t, a.Code, "const LIMIT = 15000;\n"+kAgent+"if (when(\"über 15 000\", k.x > LIMIT)) return 1;\n")
+	}
+	// A label that is rewritten is not marked.
+	g := gen(t, "const LIMIT = 10000;\n"+kAgent+"if (when(\"über 10 000\", k.x > LIMIT)) return 1;\n")
+	wantEdits(t, g, "/branch:über 10 000", `{"set_threshold":{"const":"LIMIT","line":1,"op":">","value":10000}}`)
+}
+
+// What FuzzApply found: a label that is all digits and a letter.
+func TestLabelRequiredIsWhatApplyAsksFor(t *testing.T) {
+	code := "if (when(\"000000000A0\", A0000000() > 10)) {}\n"
+	g := gen(t, code)
+	wantEdits(t, g, "/branch:000000000A0", `{"set_threshold":{"label_required":true,"line":1,"op":">","value":10}}`)
+	_, err := Apply(code, opts, []Edit{{Op: OpSetThreshold, Node: "/branch:000000000A0", Value: raw("11")}}, limits)
+	var ee *EditError
+	if !errors.As(err, &ee) || ee.Code != CodeAmbiguousLabel {
+		t.Fatalf("got %v", err)
+	}
+	a := apply(t, code, limits, Edit{Op: OpSetThreshold, Node: "/branch:000000000A0", Value: raw("11"), Label: "Grenze"})
+	wantCode(t, a.Code, "if (when(\"Grenze\", A0000000() > 11)) {}\n")
+}
+
+func TestOnRejectKeysAreReadAfterDecoding(t *testing.T) {
+	code := lead(t)
+	edit := func(js string) Edit {
+		return Edit{Op: OpAddApproval, Node: "prüfung/approval:finance", Position: "after", Role: "controlling", TTL: "2d", OnReject: raw(js)}
+	}
+	for _, js := range []string{`{"__proto__":1}`, `{"__proto__":1}`, `{"a":[{"b":{"__proto__":null}}]}`} {
+		_, err := Apply(code, opts, []Edit{edit(js)}, limits)
+		wantRefusal(t, err, 0, "prüfung/approval:finance", CodeBadOnReject, "on_reject holds the key __proto__, which a script reads differently from JSON; rename the key")
+	}
+	// As a value it is only text, and the keys keep the caller's order.
+	a := apply(t, code, limits, edit(`{ "z": "__proto__", "a": [1, 2.50, true, null, "ä\"\\"] }`))
+	if !strings.Contains(a.Code, `return {"z":"__proto__","a":[1,2.50,true,null,"ä\"\\"]};`) {
+		t.Errorf("on_reject written as:\n%s", a.Code)
+	}
+}
+
+func TestNegativeZeroIsABadValue(t *testing.T) {
+	code := lead(t)
+	_, err := Apply(code, opts, []Edit{{Op: OpSetThreshold, Node: "prüfung/branch:über Limit", Value: raw("-0")}}, limits)
+	wantRefusal(t, err, 0, "prüfung/branch:über Limit", CodeBadValue, "the value -0 is not a number from 0 to 1e15; pass a plain non-negative number")
+}
+
+func TestWarningsCountLinesTheWayTheFileEndsThem(t *testing.T) {
+	for _, eol := range []string{"\r", "\r\n", "\n"} {
+		code := strings.ReplaceAll(lead(t), "\n", eol)
+		a := apply(t, code, limits, Edit{Op: OpSetThreshold, Node: "prüfung/branch:über Limit", Value: raw("15000")})
+		if !reflect.DeepEqual(a.Warnings, []string{"lines 1, 16 still name 10 000; the diagram does not change comments or text"}) {
+			t.Errorf("%q: warnings %q", eol, a.Warnings)
+		}
+	}
+}
+
+func TestStepsNameTheNodeAsTheCallerWroteIt(t *testing.T) {
+	code := "const LIMIT = 10000;\n" + kAgent + "if (when(\"über 10 000\", k.x > LIMIT)) return 1;\n"
+	a := apply(t, code, limits,
+		Edit{Op: OpSetThreshold, Node: "/branch:über 10 000", Value: raw("20000")},
+		Edit{Op: OpSetThreshold, Node: "/branch:über 20 000", Value: raw("30000")})
+	if a.Steps[0].Node != "/branch:über 10 000" || a.Steps[1].Node != "/branch:über 20 000" {
+		t.Errorf("steps: %+v", a.Steps)
+	}
+}

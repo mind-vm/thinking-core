@@ -238,12 +238,6 @@ func (b *builder) approvalEdit(n *Node, st ast.Statement) {
 	}
 	site := &insertSite{start: b.offset(st.Idx0()), end: b.stmtEnd(st.Idx1())}
 	site.afterEnd = site.end
-	_, site.exprStmt = st.(*ast.ExpressionStatement)
-	if !site.exprStmt {
-		_, isLex := st.(*ast.LexicalDeclaration)
-		_, isVar := st.(*ast.VariableStatement)
-		site.exprStmt = isLex || isVar
-	}
 	if n.Type == kindApproval {
 		b.dataOf(site, st)
 	}
@@ -460,6 +454,9 @@ func (b *builder) thresholdEdit(n *Node, label, cond ast.Expression) {
 	} else if num.known {
 		if lv, ok := litString(label); ok {
 			b.thresholdSiteOf(n, num, bin.Operator.String(), lv, label)
+			if b.siteOf(n).thr.required {
+				v["label_required"] = true
+			}
 		}
 	}
 	b.addEdit(n, editSetThreshold, v)
@@ -657,4 +654,18 @@ func editValues(n *Node) []editedField {
 		}
 	}
 	return out
+}
+
+// exits is true when a statement always leaves the workflow (return or throw)
+// on every path through it.
+func exits(st ast.Statement) bool {
+	switch s := st.(type) {
+	case *ast.ReturnStatement, *ast.ThrowStatement:
+		return true
+	case *ast.BlockStatement:
+		return len(s.List) > 0 && exits(s.List[len(s.List)-1])
+	case *ast.IfStatement:
+		return s.Alternate != nil && exits(s.Consequent) && exits(s.Alternate)
+	}
+	return false
 }

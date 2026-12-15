@@ -932,6 +932,14 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 		if rejecting != nil {
 			site.ins.rejectText = b.rejectReturn(rejecting)
 		}
+		// A new approval "after" the pair is drawn after the whole if. That is
+		// only after the approval when the refusal leaves the workflow and
+		// nothing else hangs on the question: with an else, or a refusal that
+		// falls through, the steps the approval guards would run first.
+		if !(handle == "rejected" && ifs.Alternate == nil && exits(ifs.Consequent)) {
+			site.ins.afterWhy = enAfterFolded(label)
+			n.Data[editsKey].(map[string]any)[editAddApproval] = map[string]any{"positions": []string{positionBefore}}
+		}
 	}
 	b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
 	// when(label, ok) is true on the approved way out, when(label, !ok) on

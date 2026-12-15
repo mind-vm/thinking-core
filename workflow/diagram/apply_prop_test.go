@@ -37,7 +37,11 @@ func offeredEdits(g *Graph) []Edit {
 					nv = v - 1
 				}
 				raw, _ := json.Marshal(nv)
-				out = append(out, Edit{Op: op, Node: n.ID, Value: raw})
+				e := Edit{Op: op, Node: n.ID, Value: raw}
+				if o["label_required"] == true {
+					e.Label = "angepasste Grenze"
+				}
+				out = append(out, e)
 			case editSetDeadline:
 				v, _ := o["value"].(string)
 				nv := "7h"
@@ -47,7 +51,8 @@ func offeredEdits(g *Graph) []Edit {
 				raw, _ := json.Marshal(nv)
 				out = append(out, Edit{Op: op, Node: n.ID, Value: raw})
 			case editAddApproval:
-				for _, pos := range []string{positionBefore, positionAfter} {
+				positions, _ := o["positions"].([]string)
+				for _, pos := range positions {
 					out = append(out, Edit{Op: op, Node: n.ID, Position: pos, Role: "controlling", TTL: "2d",
 						OnReject: json.RawMessage(`{"status":"abgelehnt"}`)})
 				}
@@ -189,5 +194,6 @@ func extraScripts(t testing.TB) map[string]string {
 		"else branch":     kAgent + "if (when(\"a\", k.x > 5)) {\n  notify(1);\n} else {\n  const ok = approve(\"finance\", { n: k.x }, { ttl: ms(\"1d\") });\n  if (when(\"nein\", !ok)) return null;\n}\n",
 		"approve tail":    kAgent + "const ok = approve(\"finance\", k, { ttl: ms(\"1d\") });\nif (when(\"ja\", ok)) { notify(1); } else { return { n: 1 }; }\nnotify(2);\n",
 		"last no eol":     kAgent + "notify(k)",
+		"digits in label": "if (when(\"000000000A0\", A0000000() > 10)) {}\n",
 	}
 }

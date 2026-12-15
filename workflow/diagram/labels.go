@@ -224,3 +224,7 @@ func deadlineLabel(n *Node, dl *deadlineSite) string {
 }
 
 var simpleName = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
+
+func enAfterFolded(question string) string {
+	return fmt.Sprintf("A new approval cannot go after this one: the question %q that follows it is not a plain refusal that ends the workflow, so an approval after it would run behind the steps it is meant to guard. Use position \"before\", or ask the assistant to change the workflow code.", question)
+}

@@ -3,6 +3,7 @@ package diagram
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
@@ -129,18 +130,26 @@ func onRejectText(i int, e Edit, from *insertSite) (string, error) {
 	if len(e.OnReject) > maxOnRejectBytes {
 		return "", refusal(i, e.Node, CodeBadOnReject, "on_reject is longer than %d bytes; pass a smaller value", maxOnRejectBytes)
 	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, e.OnReject); err != nil {
+	var probe bytes.Buffer
+	if err := json.Compact(&probe, e.OnReject); err != nil {
 		return "", refusal(i, e.Node, CodeBadOnReject, "on_reject is not valid JSON (%v); pass the value to return, for example {\"status\":\"abgelehnt\"}", err)
 	}
-	// In a script `{"__proto__": x}` sets the prototype; in JSON it is a key.
-	if bytes.Contains(buf.Bytes(), []byte("__proto__")) {
-		return "", refusal(i, e.Node, CodeBadOnReject, "on_reject holds the key __proto__, which a script reads differently from JSON; rename the key")
-	}
-	if !utf8.Valid(buf.Bytes()) {
+	if !utf8.Valid(e.OnReject) {
 		return "", refusal(i, e.Node, CodeBadOnReject, "on_reject is not valid UTF-8 text")
 	}
-	text := strings.NewReplacer("\u2028", `\u2028`, "\u2029", `\u2029`).Replace(buf.String())
+	// Written out again from the decoded value, not copied: a key spelled
+	// with an escape is still the key it decodes to, and in a script
+	// `{"__proto__": x}` sets the prototype where JSON has a plain key.
+	dec := json.NewDecoder(bytes.NewReader(e.OnReject))
+	dec.UseNumber()
+	var sb strings.Builder
+	if err := emitJSON(dec, &sb); err != nil {
+		if errors.Is(err, errProto) {
+			return "", refusal(i, e.Node, CodeBadOnReject, "on_reject holds the key __proto__, which a script reads differently from JSON; rename the key")
+		}
+		return "", refusal(i, e.Node, CodeBadOnReject, "on_reject could not be read (%v); pass the value to return, for example {\"status\":\"abgelehnt\"}", err)
+	}
+	text := sb.String()
 	return text, nil
 }
 
@@ -182,6 +191,74 @@ func buildApproval(code string, g *Graph, n *Node, ins *insertSite, e Edit, i in
 		step:    Step{Op: OpAddApproval, Node: e.Node, Label: approvalStepLabel(e.Position, e.Role, anchorName(n))},
 		warn:    func(string) []string { return warns },
 		added:   map[string]int{kindApproval: 1, kindEnd: 1},
-		role:    e.Role, ttl: e.TTL,
+		role:    e.Role, ttl: e.TTL, anchor: n.ID, position: e.Position,
 	}, nil
+}
+
+var errProto = errors.New("__proto__")
+
+// emitJSON copies one JSON value from the decoder as source text, in the
+// caller's key order. json's string encoder writes U+2028 and U+2029 as
+// escapes, which a script needs to keep a string on one line.
+func emitJSON(dec *json.Decoder, sb *strings.Builder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		if t == '{' {
+			sb.WriteByte('{')
+			for first := true; dec.More(); first = false {
+				kt, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := kt.(string)
+				if key == "__proto__" {
+					return errProto
+				}
+				if !first {
+					sb.WriteByte(',')
+				}
+				writeJSONString(sb, key)
+				sb.WriteByte(':')
+				if err := emitJSON(dec, sb); err != nil {
+					return err
+				}
+			}
+			_, err := dec.Token()
+			sb.WriteByte('}')
+			return err
+		}
+		sb.WriteByte('[')
+		for first := true; dec.More(); first = false {
+			if !first {
+				sb.WriteByte(',')
+			}
+			if err := emitJSON(dec, sb); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		sb.WriteByte(']')
+		return err
+	case string:
+		writeJSONString(sb, t)
+	case json.Number:
+		sb.WriteString(t.String())
+	case bool:
+		fmt.Fprint(sb, t)
+	case nil:
+		sb.WriteString("null")
+	}
+	return nil
+}
+
+func writeJSONString(sb *strings.Builder, s string) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	sb.WriteString(strings.TrimSuffix(buf.String(), "\n"))
 }

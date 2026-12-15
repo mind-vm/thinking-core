@@ -35,6 +35,8 @@ type thresholdSite struct {
 	label      byteSpan
 	labelValue string
 	plain      bool
+	// required: Apply refuses without an explicit label (decideLabel).
+	required bool
 }
 
 type deadlineSite struct {
@@ -45,10 +47,12 @@ type deadlineSite struct {
 }
 
 type insertSite struct {
-	start    int  // first byte of the statement
-	end      int  // end of the statement including its ";"
-	afterEnd int  // where "after" goes: the end of the if for a folded approval
-	exprStmt bool // a statement that needs its ";" before another follows on the line
+	start    int // first byte of the statement
+	end      int // end of the statement including its ";"
+	afterEnd int // where "after" goes: the end of the if for a folded approval
+	// afterWhy is why "after" is not offered ("" when it is): a folded
+	// approval whose question does not simply end the workflow on a refusal.
+	afterWhy string
 
 	// What another approval may borrow from this one (data_from).
 	hasData  bool
@@ -167,4 +171,5 @@ func (b *builder) thresholdSiteOf(n *Node, num number, op, labelValue string, la
 		label: byteSpan{b.offset(lit.Idx0()), b.offset(lit.Idx1())}, labelValue: labelValue,
 		plain: raw == labelValue,
 	}
+	_, _, _, b.g.sites[n.ID].thr.required = decideLabel(labelValue, raw == labelValue, num.value, num.value)
 }

@@ -124,6 +124,10 @@ func refusal(i int, node, code, format string, args ...any) *EditError {
 // every node still there, nothing else added, the edited value reading back as
 // asked. A splice that cannot be proven is not returned, whatever the reason.
 //
+// Each edit addresses the diagram as the edits before it left it, so a node id
+// in edit n is an id of that graph, and Step.Node is the id the caller wrote
+// for that edit. Renamed maps ids of the base diagram to ids of the final one.
+//
 // A refusal is an *EditError; ErrInternal means the rewrite itself failed its
 // own proof, which is this package's fault and never the caller's.
 func Apply(code string, o Options, edits []Edit, lim EditLimits) (res Applied, err error) {
@@ -241,6 +245,9 @@ type planned struct {
 	added     map[string]int
 	role      string
 	ttl       string
+	// anchor and position say where an added approval went, for the edge
+	// proof.
+	anchor, position string
 }
 
 func noWarn(string) []string { return nil }
@@ -381,6 +388,11 @@ func prove(old, nw *Graph, p *planned) (map[string]string, string) {
 	if p.added == nil && len(old.Edges) != len(nw.Edges) {
 		return nil, "the edit changed the number of edges"
 	}
+	if p.added != nil {
+		if why := proveWiring(old, nw, moved, matched, p); why != "" {
+			return nil, why
+		}
+	}
 	return moved, ""
 }
 
@@ -448,7 +460,7 @@ func numberValue(i int, node string, raw json.RawMessage) (float64, error) {
 		return 0, refusal(i, node, CodeBadValue, "the value must be a JSON number, for example 15000, not %s", strings.TrimSpace(string(raw)))
 	}
 	v, err := strconv.ParseFloat(string(num), 64)
-	if err != nil || math.IsInf(v, 0) || math.IsNaN(v) || v < 0 || v > maxThreshold {
+	if err != nil || math.IsInf(v, 0) || math.IsNaN(v) || v < 0 || math.Signbit(v) || v > maxThreshold {
 		return 0, refusal(i, node, CodeBadValue, "the value %s is not a number from 0 to 1e15; pass a plain non-negative number", num)
 	}
 	return v, nil
@@ -518,8 +530,8 @@ func planThreshold(code string, n *Node, site *editSite, e Edit, i int) (*planne
 			newLabel = e.Label
 		}
 	default:
-		tok, repl, found, ambiguous := rewriteLabel(th.labelValue, th.value, v)
-		if ambiguous || (found && !th.plain) || (!th.plain && hasNumber(th.labelValue)) {
+		tok, repl, found, ambiguous := decideLabel(th.labelValue, th.plain, th.value, v)
+		if ambiguous {
 			return nil, refusal(i, e.Node, CodeAmbiguousLabel,
 				"the branch label %q holds a number and it is not certain which one is the threshold. Pass \"label\" with the label the branch should have after the change.", th.labelValue)
 		}
@@ -662,28 +674,35 @@ func (s style) write(v float64) string {
 	return out + dec + frac
 }
 
-func hasNumber(s string) bool { return numberToken.MatchString(s) }
-
 type replacement struct{ old, new string }
 
-// rewriteLabel finds the old threshold in a branch label and writes the new one
-// in the same spelling. found reports a single number that is the old value;
-// ambiguous, more than one number, so that picking one would be a guess.
-func rewriteLabel(label string, old, new float64) (at int, r replacement, found, ambiguous bool) {
-	locs := numberToken.FindAllStringIndex(label, -1)
-	switch {
-	case len(locs) == 0:
+// decideLabel is the one place that says what a threshold change does to the
+// branch label, for the offer (label_required) and for Apply alike, so the
+// diagram never offers an edit that then asks for a label it did not say it
+// needs. Without a digit the label is kept. With one, the label is rewritten
+// only if it holds exactly one number, that number is a spelling of the old
+// value, and the label can be rewritten in place (plain). Anything else would
+// be a guess about which number the customer calls the threshold.
+func decideLabel(label string, plain bool, old, new float64) (at int, r replacement, found, ambiguous bool) {
+	if !strings.ContainsFunc(label, unicode.IsDigit) {
 		return 0, replacement{}, false, false
-	case len(locs) > 1:
+	}
+	locs := numberToken.FindAllStringIndex(label, -1)
+	if len(locs) != 1 || !plain {
 		return 0, replacement{}, false, true
 	}
 	text := label[locs[0][0]:locs[0][1]]
+	rest := label[:locs[0][0]] + label[locs[0][1]:]
 	st, ok := spellings(old)[text]
-	if !ok {
-		return 0, replacement{}, false, false
+	if !ok || strings.ContainsFunc(rest, unicode.IsDigit) {
+		return 0, replacement{}, false, true
 	}
 	return locs[0][0], replacement{text, st.write(new)}, true, false
 }
+
+// lineBreak is every way the parser ends a line, so that a line number here
+// is the one the diagram and the runtime give.
+var lineBreak = regexp.MustCompile(`\r\n|[\r\n\x{2028}\x{2029}]`)
 
 // stillNaming lists, as a warning, the lines of the new code that still hold
 // the old value: the diagram changes code, never a comment.
@@ -691,7 +710,7 @@ func stillNaming(code string, old float64) []string {
 	sp := spellings(old)
 	var lines []int
 	first := ""
-	for ln, line := range strings.Split(code, "\n") {
+	for ln, line := range lineBreak.Split(code, -1) {
 		for _, loc := range numberToken.FindAllStringIndex(line, -1) {
 			text := line[loc[0]:loc[1]]
 			if _, ok := sp[text]; !ok || touchesWord(line, loc[0], loc[1]) {
@@ -772,6 +791,9 @@ func planApproval(code string, g *Graph, n *Node, site *editSite, e Edit, i int,
 	if e.Position != positionBefore && e.Position != positionAfter {
 		return nil, refusal(i, e.Node, CodeBadPosition, "position %q is not one of \"before\" or \"after\"", e.Position)
 	}
+	if e.Position == positionAfter && ins.afterWhy != "" {
+		return nil, refusal(i, e.Node, BlockedPlacement, "%s", ins.afterWhy)
+	}
 	if e.Role == "" || len(e.Role) > maxRoleBytes || !utf8.ValidString(e.Role) || strings.ContainsFunc(e.Role, unicode.IsControl) {
 		return nil, refusal(i, e.Node, CodeUnknownRole, "add_approval needs a role; %s", rolesHint(lim.Roles))
 	}
@@ -805,4 +827,90 @@ func rolesHint(roles []string) string {
 	l := append([]string(nil), roles...)
 	sort.Strings(l)
 	return "the roles are " + strings.Join(l, ", ") + "; pick one of them"
+}
+
+// proveWiring holds an inserted approval to the flow it was meant to join: it
+// takes over the edges that led to the anchor (before) or away from it
+// (after), passes on to what they led to, and no other edge moves. Without it
+// an approval drawn on the right nodes but wired after the steps it guards
+// would pass for correct.
+func proveWiring(old, nw *Graph, moved map[string]string, matched map[*Node]bool, p *planned) string {
+	back := make(map[string]string, len(moved))
+	for o, n := range moved {
+		back[n] = o
+	}
+	var added, ends string
+	for _, n := range nw.Nodes {
+		if !matched[n] {
+			if n.Type == kindApproval {
+				added = n.ID
+			} else {
+				ends = n.ID
+			}
+		}
+	}
+	type edge struct{ src, handle, tgt string }
+	oldSet := map[edge]bool{}
+	for _, e := range old.Edges {
+		oldSet[edge{e.Source, e.SourceHandle, e.Target}] = true
+	}
+	anchor := nodeByID(old, p.anchor)
+	if anchor == nil {
+		return "the anchor is not in the old diagram"
+	}
+	folded := anchor.Data["when"] != nil
+	rerouted := map[edge]bool{}
+	for e := range oldSet {
+		switch {
+		case p.position == positionBefore && e.tgt == p.anchor:
+			rerouted[e] = true
+		case p.position == positionAfter && e.src == p.anchor && e.handle != "error" && (!folded || e.handle == "approved"):
+			rerouted[e] = true
+		}
+	}
+	rest := map[edge]bool{}
+	around := map[edge]bool{} // edges of the new diagram that touch the added nodes
+	for _, e := range nw.Edges {
+		if e.Source == added || e.Target == added || e.Source == ends || e.Target == ends {
+			around[edge{e.Source, e.SourceHandle, e.Target}] = true
+			continue
+		}
+		rest[edge{back[e.Source], e.SourceHandle, back[e.Target]}] = true
+	}
+	for e := range oldSet {
+		if !rerouted[e] && !rest[e] {
+			return fmt.Sprintf("the edge %s#%s->%s is gone", e.src, e.handle, e.tgt)
+		}
+	}
+	for e := range rest {
+		if !oldSet[e] || rerouted[e] {
+			return fmt.Sprintf("the edge %s#%s->%s was not there before", e.src, e.handle, e.tgt)
+		}
+	}
+	want := map[edge]bool{}
+	for e := range rerouted {
+		want[edge{moved[e.src], e.handle, added}] = true
+		want[edge{added, "approved", moved[e.tgt]}] = true
+	}
+	if p.position == positionBefore {
+		// Also when nothing led to the anchor: the first step still follows.
+		want[edge{added, "approved", moved[p.anchor]}] = true
+	}
+	for e := range want {
+		if !around[e] {
+			return fmt.Sprintf("the new approval is not wired with %s#%s->%s", e.src, e.handle, e.tgt)
+		}
+		delete(around, e)
+	}
+	// What is left may only be the ways out on a refusal or a failure, and
+	// what leads to the new end (a finally that every exit passes through).
+	for e := range around {
+		if e.tgt == ends {
+			continue
+		}
+		if e.src != added || (e.handle != "rejected" && e.handle != "error") {
+			return fmt.Sprintf("the new approval has an unexpected edge %s#%s->%s", e.src, e.handle, e.tgt)
+		}
+	}
+	return ""
 }
