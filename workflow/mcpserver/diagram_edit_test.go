@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func namesOf(t *testing.T, r *rig, token string, tiers ...string) []string {
 func TestDiagramEditTools_TierMembership(t *testing.T) {
 	r := newRig(t)
 	token := r.principal("alice", workflow.AuthorRole, simulatorRole)
-	wantAuthor := []string{"add_criteria", "case_info", "case_withdraw_scenarios", "cases_list", "catalog", "check_workflow", "coverage",
+	wantAuthor := []string{"add_criteria", "case_diagram", "case_info", "case_withdraw_scenarios", "cases_list", "catalog", "check_workflow", "coverage",
 		"diagram_edit", "diagram_edit_propose", "open_case", "proposal_get", "propose_workflow", "revise_criteria", "simulate", "start_simulation"}
 	if got := namesOf(t, r, token, TierAuthor); !slices.Equal(got, wantAuthor) {
 		t.Errorf("author tier = %v, want %v", got, wantAuthor)
@@ -102,8 +103,14 @@ func TestDiagramEditThroughMCP(t *testing.T) {
 	bob := r.connect(r.principal("bob", workflow.AuthorRole), TierScenarios)
 	text, isErr = call(t, bob, "submit_scenarios", map[string]any{"case_id": caseID, "scenarios": []any{scn("gross", 30, "gross"), scn("klein", 5, "klein")}})
 	ok(t, text, isErr)
+	// The draft is readable before it is proposed, and its hash is the edit's.
+	text, isErr = call(t, alice, "case_diagram", map[string]any{"case_id": caseID})
+	cd := ok(t, text, isErr)["diagram"].(map[string]any)
+	if cd["meta"].(map[string]any)["code_hash"] != editHash || !strings.Contains(text, `"edits"`) {
+		t.Errorf("case_diagram = %.400s, want meta.code_hash %s and data.edits", text, editHash)
+	}
 	text, isErr = call(t, alice, "diagram_edit_propose", map[string]any{"case_id": caseID, "code_hash": "deadbeef"})
-	if !isErr || !strings.Contains(text, "deadbeef") {
+	if !isErr || !strings.Contains(text, "holds a newer draft than the one you read; read it with case_diagram") || regexp.MustCompile(`[0-9a-f]{64}`).MatchString(text) {
 		t.Errorf("a proposal of a hash that was not read: %q error=%v", text, isErr)
 	}
 	text, isErr = call(t, alice, "diagram_edit_propose", map[string]any{"case_id": caseID, "code_hash": editHash})

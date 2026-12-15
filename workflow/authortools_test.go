@@ -97,7 +97,7 @@ func TestAuthorTools_MethodSetIsPinned(t *testing.T) {
 	for i := 0; i < tt.NumMethod(); i++ {
 		got = append(got, tt.Method(i).Name)
 	}
-	want := []string{"AddCriteria", "Brief", "CaseInfo", "Cases", "Catalog", "CheckWorkflow", "Coverage", "EditDiagram", "OpenCase", "Propose", "ProposeDiagramDraft", "ReviseCriteria", "Simulate", "SubmitScenarios", "WithdrawScenarios"}
+	want := []string{"AddCriteria", "Brief", "CaseDiagram", "CaseInfo", "Cases", "Catalog", "CheckWorkflow", "Coverage", "EditDiagram", "OpenCase", "Propose", "ProposeDiagramDraft", "ReviseCriteria", "Simulate", "SubmitScenarios", "WithdrawScenarios"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AuthorTools methods = %v, want %v", got, want)
 	}

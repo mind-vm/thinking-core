@@ -44,6 +44,8 @@ func authorTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.coverage) }),
 		reg("propose_workflow", "Store the draft as the next revision of the case's proposal and queue the engine's check. A person publishes; this does not. The one who wrote the case's scenarios cannot propose. Pass idempotency_key to make a retry the same proposal.", false,
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.proposeWorkflow) }),
+		reg("case_diagram", "The diagram of the draft a diagram case holds now (its latest edit's), as FlowJSON: meta.code_hash is the hash to name in the next diagram_edit or diagram_edit_propose, and data.edits on a node lists the edits it offers. Read it before proposing.", true,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.caseDiagram) }),
 		reg("diagram_edit", "Change a workflow by editing its diagram: typed edits (set_threshold, add_approval, ...) applied to the code of a published version, named by its definition, base_version and code_hash (meta.code_hash of the diagram tool's answer). Pass case_id instead to edit the draft a case already holds; then code_hash is that draft's. The result is a draft in a case of its own, never a published version: another person confirms its criteria, the engine checks it, and a publisher publishes it. Refusals carry code, node and index. Pass idempotency_key to make a retry the same edit.", false,
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.diagramEdit) }),
 		reg("diagram_edit_propose", "Propose the draft a case's latest diagram edit produced, naming that edit's code_hash. The case must be confirmed, and the proposer must not have written its scenarios. This stores a proposal for the engine's check; a person publishes it. Pass idempotency_key to make a retry the same proposal.", false,
@@ -247,6 +249,15 @@ func (s *server) proposeWorkflow(ctx context.Context, c caller, in proposeArgs) 
 		return nil, err
 	}
 	return t.Propose(ctx, in.CaseID, in.Draft, in.Key)
+}
+
+func (s *server) caseDiagram(ctx context.Context, c caller, in caseArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	out, err := t.CaseDiagram(ctx, in.CaseID)
+	return out, clipped(err)
 }
 
 type diagramEditArgs struct {

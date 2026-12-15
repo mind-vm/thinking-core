@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestProposeDiagramDraft(t *testing.T) {
 	if _, err := f.eng.ProposeDiagramDraft(ctx, tid, bobActor, f.res.Case.ID, f.res.Edit.CodeHash, ""); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), `bob wrote scenario "gross"`) {
 		t.Errorf("the scenario writer proposes: %v", err)
 	}
-	if _, err := f.eng.ProposeDiagramDraft(ctx, tid, proposer, f.res.Case.ID, "deadbeef", ""); !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "not the deadbeef you read") {
+	if _, err := f.eng.ProposeDiagramDraft(ctx, tid, proposer, f.res.Case.ID, "deadbeef", ""); !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "holds a newer draft than the one you read") || regexp.MustCompile(`[0-9a-f]{64}`).MatchString(err.Error()) {
 		t.Errorf("wrong hash: %v", err)
 	}
 	if _, err := f.eng.ProposeDiagramDraft(ctx, tid, proposer, f.res.Case.ID, "", ""); !errors.Is(err, ErrInvalid) {

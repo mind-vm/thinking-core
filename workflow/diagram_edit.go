@@ -332,7 +332,7 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 	work = base
 	if isNew {
 		if spec.CodeHash != base.CodeHash {
-			return DiagramEditResult{}, fmt.Errorf("%w: the code of version %d of %s is not the code you edited (its hash is %s, not %s); reload the diagram and edit again", ErrState, baseVer, defID, base.CodeHash, spec.CodeHash)
+			return DiagramEditResult{}, fmt.Errorf("%w: the code of version %d of %s is not the code you edited; reload the diagram of the latest version and try again", ErrState, baseVer, defID)
 		}
 	} else {
 		last, err := scanDiagramEdit(tx.QueryRow(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE case_id = $1 ORDER BY seq DESC LIMIT 1`, c.ID))
@@ -340,7 +340,7 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 			return DiagramEditResult{}, fmt.Errorf("workflow: case %s has no edit to follow up: %w", c.ID, err)
 		}
 		if spec.CodeHash != last.CodeHash {
-			return DiagramEditResult{}, fmt.Errorf("%w: case %s holds code with hash %s, not the %s you edited; reload the case's diagram and edit again", ErrState, c.ID, last.CodeHash, spec.CodeHash)
+			return DiagramEditResult{}, fmt.Errorf("%w: case %s holds a newer draft than the one you read; read it with case_diagram (or GET /v1/authoring/cases/%s/diagram) and try again", ErrState, c.ID, c.ID)
 		}
 		prev, err := ParseDraft(last.Definition)
 		if err != nil {

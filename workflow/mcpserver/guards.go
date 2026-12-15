@@ -89,6 +89,7 @@ var toolGuards = map[string]guard{
 	"simulate":                authorSimGuard,
 	"coverage":                authorSimGuard,
 	"propose_workflow":        authorGuard,
+	"case_diagram":            authorGuard,
 	"diagram_edit":            authorGuard,
 	"diagram_edit_propose":    authorGuard,
 	"case_withdraw_scenarios": authorGuard,

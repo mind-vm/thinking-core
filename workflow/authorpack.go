@@ -14,6 +14,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -161,6 +162,7 @@ type authoringAPI interface {
 	Case(ctx context.Context, tenantID string, actor Actor, id string) (Case, error)
 	// The three below are a person's alone (AuthorTools): the agent's pack
 	// binds none of them, and EditDiagram refuses an agent's actor itself.
+	CaseDiagram(ctx context.Context, tenantID string, actor Actor, caseID string) (diagram.Envelope, error)
 	EditDiagram(ctx context.Context, tenantID string, actor Actor, spec DiagramEditSpec) (DiagramEditResult, error)
 	ProposeDiagramDraft(ctx context.Context, tenantID string, actor Actor, caseID, codeHash, idemKey string) (Proposal, error)
 	WithdrawScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, names []string) (Case, error)

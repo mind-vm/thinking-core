@@ -204,6 +204,20 @@ func (t *AuthorTools) SubmitScenarios(ctx context.Context, caseID string, scs []
 	return t.f.SubmitScenarios(ctx, caseID, scs, key)
 }
 
+// CaseDiagram is the diagram of the draft the case's latest edit produced,
+// with data.edits and meta.code_hash: what an author reads before the next edit
+// or before proposing it.
+func (t *AuthorTools) CaseDiagram(ctx context.Context, caseID string) (any, error) {
+	if err := needCase(caseID); err != nil {
+		return nil, err
+	}
+	env, err := t.f.api.CaseDiagram(ctx, t.f.tenant, t.f.actor, caseID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"format": "flowjson", "diagram": env}, nil
+}
+
 // EditDiagram applies typed edits to a published version (a new case) or to
 // the draft a case already holds (caseID set). The door is always MCP and the
 // actor is the principal, so the review reads the edit as that person's, made

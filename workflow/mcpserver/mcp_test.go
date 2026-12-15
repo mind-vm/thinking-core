@@ -107,6 +107,7 @@ func sampleArgs(f fixture) map[string]any {
 		"propose_workflow":        map[string]any{"case_id": noCase, "draft": map[string]any{"code": "return 1;"}},
 		"proposal_get":            map[string]any{"id": noCase},
 		"diagram_edit":            map[string]any{"case_id": noCase, "code_hash": "h", "edits": []any{map[string]any{"op": "set_threshold", "node": "n", "value": 1}}},
+		"case_diagram":            map[string]any{"case_id": noCase},
 		"diagram_edit_propose":    map[string]any{"case_id": noCase, "code_hash": "h"},
 		"case_withdraw_scenarios": map[string]any{"case_id": noCase, "scenarios": []string{"s"}},
 		"start_simulation":        map[string]any{"scenario": map[string]any{"name": "s", "workflow": "wf", "expect": map[string]any{"status": "completed"}}},

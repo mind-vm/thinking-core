@@ -44,6 +44,28 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "The diagram of the draft a diagram case holds now (its latest edit's), as FlowJSON: meta.code_hash is the hash to name in the next diagram_edit or diagram_edit_propose, and data.edits on a node lists the edits it offers. Read it before proposing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "type": "object"
+      },
+      "name": "case_diagram"
+    },
+    {
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "A case as the author sees it: criteria, interface, scenarios by name, the base code to change and what the engine's check said.",
       "inputSchema": {
         "additionalProperties": false,
