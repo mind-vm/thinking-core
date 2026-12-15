@@ -338,6 +338,22 @@ the worker delivers it as an effect. `workflow diagram --file def.json
 --definition X [--version N]` it reads the stored version. Both need a binary
 built with the host's effects, as `serve` does.
 
+**Diagram edits.** A node of the diagram lists under `data.edits` what a
+customer may change there: a threshold (`set_threshold`), a deadline
+(`set_deadline`) or an added approval (`add_approval`), or why not
+(`blocked`). `workflow diagram edit --file def.json --edits edits.json
+[--definitions DIR] [--roles a,b] [--out new.json]` applies them offline (the
+diff on stdout, exit 1 on a refusal with its code); with `--tenant ID
+--definition X --version N --code-hash H` it opens a case of its own
+(`origin: diagram`) on the stored version, as the administrator `cli`, and
+`workflow case propose-edits` and `workflow case withdraw` take the next steps.
+Over HTTP the routes are in the table below, over MCP the tier `author` has
+`diagram_edit`, `case_diagram`, `diagram_edit_propose` and
+`case_withdraw_scenarios`. An edit is never published by the one who made it,
+and the person who edited does not confirm the case either; the usual proposal
+check judges it. Examples: `examples/rechnungsfreigabe/edits/`; design:
+[ADR-0037](../docs/adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md).
+
 **Instance state and coverage on the diagram.** `flowit-state` and `flowit`
 put a running instance on its diagram, and `GET /v1/simulations/{id}/coverage`
 puts a simulation's runs on it; all three speak Flowit's status format. Where a

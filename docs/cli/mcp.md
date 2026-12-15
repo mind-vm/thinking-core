@@ -62,7 +62,7 @@ its roles takes effect on the next call, without a restart.
 | tier | role the principal needs | tools |
 |---|---|---|
 | `read` | one of `author`, `simulator`, `mcp.contents`, `mcp.ops` | `definitions_list`, `definition_get`, `diagram`, `instances_list`, `instance_get`, `instance_counts`, `flow_state`, `triggers`; with `simulator`: `simulations_list`, `simulation_get`, `simulation_coverage`. Instances are shown without output, failure text or business key. |
-| `author` | `author` (`simulator` for simulate, coverage, start_simulation) | the authoring assistant: `catalog`, `cases_list`, `open_case`, `revise_criteria`, `add_criteria`, `case_info`, `check_workflow`, `simulate`, `coverage`, `propose_workflow`, `proposal_get`, `start_simulation` |
+| `author` | `author` (`simulator` for simulate, coverage, start_simulation) | the authoring assistant: `catalog`, `cases_list`, `open_case`, `revise_criteria`, `add_criteria`, `case_info`, `check_workflow`, `simulate`, `coverage`, `propose_workflow`, `proposal_get`, `start_simulation`; diagram edits: `diagram_edit`, `case_diagram`, `diagram_edit_propose`, `case_withdraw_scenarios` |
 | `scenarios` | `author` | the scenario writer: `catalog`, `case_brief`, `check_scenario`, `submit_scenarios`. Never combined with `read` or `author`: those show the code. |
 | `contents` | `mcp.contents` | `instance_detail`, `instance_steps`, `instance_events`, `instance_signals`, `approvals_list`: what the HTTP API shows a principal, including text customers and models wrote |
 | `ops` | `mcp.ops` | `start_instance`, `signal`, `pause`, `resume`, `kill` |

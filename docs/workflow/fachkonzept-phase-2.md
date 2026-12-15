@@ -556,7 +556,7 @@ das automatische Löschen von Simulationen.
 
 ## Abweichungen und Entscheidungen (Stand Phase 2.9)
 
-Entschieden am 15.12.2026, vor dem Bau ([ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md)).
+Entschieden am 15.12.2026, vor dem Bau, gebaut und live geprüft bis zum selben Tag ([Bericht](bericht-phase-2-9.md); [ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md)).
 Phase 2.9 macht aus Abschnitt 20.6 ein Bauvorhaben: Kunden ändern Schwelle,
 Frist und Freigabe im Diagramm. Sie ändert keinen Prompt, braucht keine neue
 Skript-Funktion und keinen Core-Release.
@@ -643,6 +643,53 @@ selbsttätiges Vorschlagen nach der Bestätigung, jede Core-Änderung, jede neue
 Skript-Funktion, synchrone Simulation, Selbstveröffentlichung.
 
 - **Kein Core-Release.** Migration 0030, Release `workflow/v0.12.0`.
+
+**Abweichungen und Entscheidungen beim Bau**
+
+- **Der Plan irrte bei der Selbstveröffentlichung.** Er sagte, die bestehende
+  Regel verweigere es, wenn derselbe Name veröffentlicht. Sie vergleicht aber
+  nur mit dem Vorschlagenden. Ein Admin (oder der CLI-Zugang „cli“) hat keine
+  Rolle `author` und kann veröffentlichen, was er selbst geändert hat, sobald
+  ein anderer Autor vorgeschlagen hat; der Prüfer hat es nachgestellt. Jetzt
+  verweigert `PublishProposal` bei jedem Vorschlag eines Diagramm-Falls, wer
+  den Fall eröffnet hat oder in den Änderungen steht, auch den Admin.
+- **Wer ändert oder zurückzieht, bestätigt nicht.** Die Bestätigung der
+  Kriterien soll ein unabhängiges Lesen sein. Wer im Diagramm geändert oder
+  ein Szenario zurückgezogen hat, bestätigt den Fall nicht.
+- **Eine neuere Änderung überholt ältere Entwürfe.** Ein früherer Vorschlag
+  desselben Falls wird veraltet („a newer diagram edit on this case replaced
+  this draft“), damit niemand eine Fassung veröffentlicht, die eine spätere
+  Änderung stillschweigend verliert.
+- **Ein abgelehnter Entwurf behält die Änderung.** Landet eine Änderung in
+  einem schon bestätigten Fall mit Szenarien, wird sofort vorgeschlagen, in
+  einem Sicherungspunkt. Lehnt die Prüfung den Entwurf ab, bleibt die Änderung
+  gespeichert, und `next` nennt die Ablehnung.
+- **Die Vorlage zeigt die Änderungen bei jedem Vorschlag eines Diagramm-Falls.**
+  Ein von Hand geschriebener Entwurf trägt das Zeichen `edits_not_in_draft`.
+- **MCP bekommt ein Lesewerkzeug.** `case_diagram` liefert den Entwurf des
+  Falls mit `meta.code_hash`. Fehler wegen eines veralteten Hash nennen den
+  aktuellen Hash nicht mehr, damit ein Entwurf nie ungesehen vorgeschlagen
+  wird. Der Plan hatte kein Lesewerkzeug vorgesehen.
+- **Angenommen, im ADR vermerkt.** Jeder Autor darf den Diagramm-Fall eines
+  anderen weiterbearbeiten (auch einen bestätigten) und übernommene Szenarien
+  vor der Bestätigung zurückziehen; die Prüfsumme ändert sich dabei, und die
+  Vorlage zeigt es. Idempotenzschlüssel gelten je Mandant, nicht je Person.
+  Eine Person mit zwei Zugängen umgeht die Regeln weiter.
+- **`shadowed_ms` entfällt.** Ein Skript, das `ms` selbst deklariert, lehnt
+  schon die Skriptprüfung ab, bevor das Diagramm entsteht.
+- **Mehr Fehlercodes als geplant.** `options_unreadable`, `no_edits`,
+  `too_many_edits`, `unknown_op`, `unknown_node`, `not_editable`, `bad_label`,
+  `bad_position`, `bad_data_from`, `bad_on_reject`. „Nach“ einer gefalteten
+  Freigabe wird nur angeboten, wenn die Ablehnung den Ablauf beendet und es
+  kein `else` gibt. Altes Oktal (`010000`), ein Template-String in `ms(...)` und
+  maskierte Strings sind `literal_form`; eine Beschriftung mit einer Zahl, die nicht die alte ist,
+  ist `ambiguous_label`.
+- **Die Beschriftungs-Schreibweisen** enthalten zusätzlich das geschützte
+  Leerzeichen (U+00A0).
+- **Die Hinweise am Knoten sind deutsch** (Worte, die ein Kunde liest); die
+  Fehlermeldungen der Engine bleiben englisch.
+- **Das Konto der CLI.** `workflow diagram edit --tenant` und `case propose-edits`
+  bekommen das Authoring-Pack für den Vorschlag; die übrigen Fall-Befehle nicht.
 
 ## Teil A: Simulation
 
@@ -1291,7 +1338,8 @@ Knoten, ob und warum eine Änderung gesperrt ist.
 
 Der Weg danach ist der übliche und nicht verkürzt: Die Änderung wird ein
 eigener Fall mit den Kriterien und Szenarien der Basis, die Vorschlagsprüfung
-läuft, und eine zweite Person mit der Rolle `publisher` veröffentlicht. Die
+läuft, und eine zweite Person mit der Rolle `publisher` veröffentlicht. Wer
+im Diagramm geändert hat, bestätigt und veröffentlicht den Fall nicht. Die
 Vorlage zeigt die Änderungen in Kundenworten („Mahnfrist (Standard) 30 d →
 45 d“), von wem und auf welchem Weg, und welche übernommenen Szenarien jetzt
 scheitern. Beim Leitbeispiel scheitern bei einer Schwelle von 15 000 die
@@ -1326,7 +1374,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 | **2.7 Herkunft und MCP-Server** (**erledigt**, PR #150 bis #156; `workflow/v0.10.0`; [Bericht](bericht-phase-2-7.md); [ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)) | Herkunft jeder Instanz (`origin`, `origin_ref`, `started_by`, Ereignis `started`); `workflow mcp` über stdio mit Stufen `read`, `author`, `scenarios`, `contents`, `ops`; Marke `case` an exportierten Fällen | 2.6 |
 | **2.8 Modell-Probe und offene Punkte** (**erledigt**, PR #157 bis #164; `workflow/v0.11.0`; [Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
-| **2.9 Bearbeiten im Diagramm** (**in Arbeit**; [ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md); Plan in den „Abweichungen“ zu 2.9) | Drei Änderungen am Diagramm (Schwelle, Frist, Freigabe hinzufügen) als Änderung am Code; eigener Fall `origin = diagram` mit übernommenen Szenarien; keine Selbstveröffentlichung; Engine, HTTP, CLI und MCP-Stufe `author`; Migration 0030, `workflow/v0.12.0` | 2.3a, 2.6, 2.7 |
+| **2.9 Bearbeiten im Diagramm** (**erledigt**, PR #165 bis #173; `workflow/v0.12.0`; [Bericht](bericht-phase-2-9.md); [ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md); Abweichungen beim Bau in den „Abweichungen“ zu 2.9) | Drei Änderungen am Diagramm (Schwelle, Frist, Freigabe hinzufügen) als Änderung am Code; eigener Fall `origin = diagram` mit übernommenen Szenarien; keine Selbstveröffentlichung; Engine, HTTP, CLI und MCP-Stufe `author`; Migration 0030, `workflow/v0.12.0` | 2.3a, 2.6, 2.7 |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
