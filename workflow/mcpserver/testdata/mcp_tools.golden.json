@@ -210,7 +210,7 @@
             "type": "string"
           },
           "edits": {
-            "description": "1 to 10 edits, each addressed by a node id of the diagram; applied in order, all or nothing",
+            "description": "1 to 10 edits (maxItems 10), each addressed by a node id of the diagram; applied in order, all or nothing",
             "items": {
               "additionalProperties": false,
               "properties": {

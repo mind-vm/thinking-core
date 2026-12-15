@@ -159,6 +159,11 @@ type authoringAPI interface {
 	SubmitScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, scenarios []*scenario.Scenario, idemKey string) (Case, error)
 	Propose(ctx context.Context, tenantID string, actor Actor, caseID string, draft json.RawMessage, idemKey string) (Proposal, error)
 	Case(ctx context.Context, tenantID string, actor Actor, id string) (Case, error)
+	// The three below are a person's alone (AuthorTools): the agent's pack
+	// binds none of them, and EditDiagram refuses an agent's actor itself.
+	EditDiagram(ctx context.Context, tenantID string, actor Actor, spec DiagramEditSpec) (DiagramEditResult, error)
+	ProposeDiagramDraft(ctx context.Context, tenantID string, actor Actor, caseID, codeHash, idemKey string) (Proposal, error)
+	WithdrawScenarios(ctx context.Context, tenantID string, actor Actor, caseID string, names []string) (Case, error)
 }
 
 func (e *Engine) facade(bc agentloop.BuildContext) *authorFacade {
@@ -454,12 +459,28 @@ func caseView(c Case) map[string]any {
 		if crit == nil {
 			crit = []string{}
 		}
-		scs = append(scs, map[string]any{"name": clipText(s.Scenario.Name, maxNameBytes), "criteria": crit})
+		v := map[string]any{"name": clipText(s.Scenario.Name, maxNameBytes), "criteria": crit}
+		if s.Carried {
+			v["carried"] = true
+		}
+		scs = append(scs, v)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"id": c.ID, "definition": c.DefinitionID, "status": c.Status, "intent": c.Intent,
 		"hash": c.CriteriaHash, "criteria": criteriaView(c.Criteria), "interface": plain(c.Interface), "scenarios": scs,
 	}
+	if c.Origin == OriginDiagram {
+		// Only a diagram case has these, and a code case's view stays as the
+		// prompts and their goldens know it. Without them an author could not
+		// tell which scenarios are carried (and so withdrawable) or which
+		// already went.
+		wd := make([]any, 0, len(c.Withdrawn))
+		for _, w := range c.Withdrawn {
+			wd = append(wd, map[string]any{"name": clipText(w.Name, maxNameBytes), "by": w.By})
+		}
+		out["origin"], out["withdrawn"] = c.Origin, wd
+	}
+	return out
 }
 
 // writeView is the short answer of a write: where the case stands, by ids

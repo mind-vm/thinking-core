@@ -55,7 +55,7 @@ func TestDiagramEditThroughMCP(t *testing.T) {
 	// A refusal carries the literal code, the node and the index.
 	text, isErr = call(t, alice, "diagram_edit", map[string]any{"definition": "wf", "base_version": 1, "code_hash": hash,
 		"edits": []any{edit, map[string]any{"op": "set_threshold", "node": "nowhere", "value": 3}}})
-	if !isErr || !strings.Contains(text, `code=unknown_node node="nowhere" index=1`) {
+	if !isErr || !strings.Contains(text, `code=unknown_node index=1`) {
 		t.Errorf("a refused edit: %q error=%v", text, isErr)
 	}
 	var n int
@@ -121,5 +121,32 @@ func TestWithdrawScenariosThroughMCP(t *testing.T) {
 	text, isErr := call(t, alice, "case_withdraw_scenarios", map[string]any{"case_id": noCase, "scenarios": []string{"x"}})
 	if !isErr || text != "not found" {
 		t.Errorf("withdraw from nothing: %q error=%v", text, isErr)
+	}
+}
+
+func TestDiagramEditTools_BoundsAndClipping(t *testing.T) {
+	r := newAuthorRig(t)
+	alice := r.connect(r.principal("alice", workflow.AuthorRole), TierAuthor)
+	edits := make([]any, 11)
+	for i := range edits {
+		edits[i] = map[string]any{"op": "set_threshold", "node": "n", "value": 1}
+	}
+	text, isErr := call(t, alice, "diagram_edit", map[string]any{"definition": "wf", "base_version": 1, "code_hash": "h", "edits": edits})
+	if !isErr || !strings.Contains(text, "11 edits, over the 10 one call may make") {
+		t.Errorf("11 edits: %q error=%v", text, isErr)
+	}
+	names := make([]string, 101)
+	for i := range names {
+		names[i] = "s"
+	}
+	text, isErr = call(t, alice, "case_withdraw_scenarios", map[string]any{"case_id": noCase, "scenarios": names})
+	if !isErr || !strings.Contains(text, "101 scenario names, over the 100") {
+		t.Errorf("101 names: %q error=%v", text, isErr)
+	}
+	// A long node is not echoed twice and the refusal stays short.
+	long := strings.Repeat("x", 5000)
+	text, isErr = call(t, alice, "diagram_edit", map[string]any{"definition": "wf", "base_version": 1, "code_hash": "h", "edits": []any{map[string]any{"op": "set_threshold", "node": long, "value": 1}}})
+	if !isErr || len(text) > 1000 || strings.Count(text, "xxxxxxxxxx") > 1 {
+		t.Errorf("a long node: %d bytes error=%v", len(text), isErr)
 	}
 }

@@ -255,7 +255,7 @@ type diagramEditArgs struct {
 	BaseVersion int            `json:"base_version,omitempty" jsonschema:"the version of the diagram you loaded; required unless case_id is given"`
 	CaseID      string         `json:"case_id,omitempty" jsonschema:"a follow-up edit to the case an earlier edit opened"`
 	CodeHash    string         `json:"code_hash" jsonschema:"meta.code_hash of the diagram you edited (for a follow-up, the code_hash of the case's latest edit)"`
-	Edits       []diagram.Edit `json:"edits" jsonschema:"1 to 10 edits, each addressed by a node id of the diagram; applied in order, all or nothing"`
+	Edits       []diagram.Edit `json:"edits" jsonschema:"1 to 10 edits (maxItems 10), each addressed by a node id of the diagram; applied in order, all or nothing"`
 }
 
 func (s *server) diagramEdit(ctx context.Context, c caller, in diagramEditArgs) (any, error) {
@@ -263,14 +263,39 @@ func (s *server) diagramEdit(ctx context.Context, c caller, in diagramEditArgs) 
 	if err != nil {
 		return nil, err
 	}
+	if len(in.Edits) > maxEditsPerCall {
+		return nil, clientError(fmt.Sprintf("%d edits, over the %d one call may make; send the rest as a follow-up with case_id", len(in.Edits), maxEditsPerCall))
+	}
 	out, err := t.EditDiagram(ctx, in.Definition, in.BaseVersion, in.CaseID, in.CodeHash, in.Edits, in.Key)
 	var ee *diagram.EditError
 	if errors.As(err, &ee) {
 		// The refusal names the edit, the node and what to do; the model reads
 		// the code to branch on and the index to know which of its edits.
-		return nil, clientError(fmt.Sprintf("edit refused: code=%s node=%q index=%d: %s", ee.Code, ee.Node, ee.Index, ee.Message))
+		// Message already names the node; the node is not repeated, and what the
+		// caller sent is clipped before it is echoed.
+		return nil, clientError(fmt.Sprintf("edit refused: code=%s index=%d: %s", clip(ee.Code, 60), ee.Index, clip(ee.Message, 600)))
 	}
-	return out, err
+	return out, clipped(err)
+}
+
+// maxEditsPerCall and maxWithdrawNames bound what a call may send; the schema
+// text says so, and these are what refuse it.
+const (
+	maxEditsPerCall  = 10
+	maxWithdrawNames = 100
+)
+
+// clipped keeps a refusal that echoes what the caller sent (a name, a hash, a
+// node) from echoing it without bound. Other errors pass through for fail to
+// classify.
+func clipped(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, workflow.ErrInvalid), errors.Is(err, workflow.ErrState), errors.Is(err, workflow.ErrForbidden):
+		return clientError(clip(err.Error(), 800))
+	}
+	return err
 }
 
 type diagramProposeArgs struct {
@@ -284,7 +309,8 @@ func (s *server) diagramEditPropose(ctx context.Context, c caller, in diagramPro
 	if err != nil {
 		return nil, err
 	}
-	return t.ProposeDiagramDraft(ctx, in.CaseID, in.CodeHash, in.Key)
+	out, err := t.ProposeDiagramDraft(ctx, in.CaseID, in.CodeHash, in.Key)
+	return out, clipped(err)
 }
 
 type withdrawArgs struct {
@@ -297,7 +323,11 @@ func (s *server) caseWithdrawScenarios(ctx context.Context, c caller, in withdra
 	if err != nil {
 		return nil, err
 	}
-	return t.WithdrawScenarios(ctx, in.CaseID, in.Scenarios)
+	if len(in.Scenarios) > maxWithdrawNames {
+		return nil, clientError(fmt.Sprintf("%d scenario names, over the %d one call may withdraw", len(in.Scenarios), maxWithdrawNames))
+	}
+	out, err := t.WithdrawScenarios(ctx, in.CaseID, in.Scenarios)
+	return out, clipped(err)
 }
 
 type proposalArgs struct {

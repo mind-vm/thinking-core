@@ -213,7 +213,7 @@ func (t *AuthorTools) EditDiagram(ctx context.Context, definition string, baseVe
 	if err := t.key(key); err != nil {
 		return nil, err
 	}
-	res, err := t.f.e.EditDiagram(ctx, t.f.tenant, t.f.actor, DiagramEditSpec{
+	res, err := t.f.api.EditDiagram(ctx, t.f.tenant, t.f.actor, DiagramEditSpec{
 		DefinitionID: definition, BaseVersion: baseVersion, CodeHash: codeHash, CaseID: caseID,
 		Edits: edits, Via: ViaMCP, IdempotencyKey: key,
 	})
@@ -232,11 +232,15 @@ func (t *AuthorTools) ProposeDiagramDraft(ctx context.Context, caseID, codeHash,
 	if err := needCase(caseID); err != nil {
 		return nil, err
 	}
-	p, err := t.f.e.ProposeDiagramDraft(ctx, t.f.tenant, t.f.actor, caseID, codeHash, key)
+	p, err := t.f.api.ProposeDiagramDraft(ctx, t.f.tenant, t.f.actor, caseID, codeHash, key)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": p.ID, "status": p.Status, "case_id": p.CaseID, "code_hash": p.CodeHash}, nil
+	out := map[string]any{"id": p.ID, "status": p.Status, "case_id": p.CaseID, "code_hash": p.CodeHash}
+	if p.Failure != "" {
+		out["failure"] = clipText(p.Failure, 600)
+	}
+	return out, nil
 }
 
 // WithdrawScenarios takes carried scenarios out of a diagram case that is
@@ -245,11 +249,16 @@ func (t *AuthorTools) WithdrawScenarios(ctx context.Context, caseID string, name
 	if err := needCase(caseID); err != nil {
 		return nil, err
 	}
-	c, err := t.f.e.WithdrawScenarios(ctx, t.f.tenant, t.f.actor, caseID, names)
+	c, err := t.f.api.WithdrawScenarios(ctx, t.f.tenant, t.f.actor, caseID, names)
 	if err != nil {
 		return nil, err
 	}
-	return writeView(c), nil
+	// The answer is what is left: the author names the next scenario to
+	// withdraw from it, and sees which ones are carried and so withdrawable.
+	out := caseView(c)
+	delete(out, "intent")
+	delete(out, "interface")
+	return out, nil
 }
 
 // editView is an edit's answer without the whole draft: the author asked for a
