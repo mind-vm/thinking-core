@@ -243,22 +243,11 @@ func analyzeDataflow(code string, g *Graph) (df *dataFlow, err error) {
 	return f.df, nil
 }
 
-// The end of a node that ends in a non-ASCII name can lie past the source:
-// the parser measures a name in its own encoding, not in bytes. A span is
-// clamped to the source instead of failing the whole analysis for one odd
-// name; the text of such a node is then as long as the source allows.
-func (f *flow) clamp(i file.Idx) file.Idx {
-	if limit := file.Idx(len(f.b.src) + f.b.base); i > limit {
-		return limit
-	}
-	return i
-}
-
-func (f *flow) rawText(n ast.Node) string { return f.b.text(n.Idx0(), f.clamp(n.Idx1())) }
+func (f *flow) rawText(n ast.Node) string { return f.b.text(n.Idx0(), f.b.end(n)) }
 
 func (f *flow) nodeText(n ast.Node) string { return clip(f.rawText(n)) }
 
-func (f *flow) srcOf(from, to file.Idx) Src { return f.b.srcOf(from, f.clamp(to)) }
+func (f *flow) srcOf(from, to file.Idx) Src { return f.b.srcOf(from, to) }
 
 func (f *flow) line(n ast.Node) int { return f.b.pos(n.Idx0()).Line }
 
@@ -272,16 +261,16 @@ func (f *flow) collectDecls() {
 		case *ast.BlockStatement:
 			f.scopes = append(f.scopes, [2]int{int(x.LeftBrace), int(x.RightBrace) + 1})
 		case *ast.SwitchStatement, *ast.ForStatement, *ast.ForInStatement, *ast.ForOfStatement:
-			f.scopes = append(f.scopes, [2]int{int(n.Idx0()), int(n.Idx1())})
+			f.scopes = append(f.scopes, [2]int{int(n.Idx0()), int(f.b.end(n))})
 		}
 		return true
 	})
 	add := func(kind string, list []*ast.Binding) {
 		for _, bd := range list {
 			line := f.line(bd)
-			from := int(bd.Idx1())
+			from := int(f.b.end(bd))
 			if bd.Initializer != nil {
-				from = int(bd.Initializer.Idx1())
+				from = int(f.b.end(bd.Initializer))
 			}
 			_, to := f.scopeAt(int(bd.Idx0()))
 			patternNames(reflect.ValueOf(bd.Target), func(name string) {
@@ -788,10 +777,10 @@ func (f *flow) findConsts() {
 		if f.written[name] {
 			continue
 		}
-		c := &constant{name: name, line: f.line(d.init), from: int(d.init.Idx1()), to: int(f.body.RightBrace)}
+		c := &constant{name: name, line: f.line(d.init), from: int(f.b.end(d.init)), to: int(f.body.RightBrace)}
 		switch {
 		case scalarLiteral(d.init):
-			c.value, c.src = f.rawText(d.init), f.srcOf(d.init.Idx0(), d.init.Idx1())
+			c.value, c.src = f.rawText(d.init), f.srcOf(d.init.Idx0(), f.b.end(d.init))
 		default:
 			// A deadline kept in a name (`const FRIST = ms("2d")`): a deadline
 			// edit offers it by its const, so it has to be a node to hold the
@@ -804,7 +793,7 @@ func (f *flow) findConsts() {
 			if !plain || !msGrammar.MatchString(val) {
 				continue
 			}
-			c.value, c.duration, c.src = val, true, f.srcOf(arg.Idx0(), arg.Idx1())
+			c.value, c.duration, c.src = val, true, f.srcOf(arg.Idx0(), f.b.end(arg))
 		}
 		f.df.consts[name] = c
 	}
@@ -829,7 +818,7 @@ func (f *flow) constDefault(id *ast.Identifier, at string, depth int) *expr {
 	if !ok {
 		return nil
 	}
-	if _, plain := plainString(arg); !plain || int(id.Idx0()) < int(d.init.Idx1()) {
+	if _, plain := plainString(arg); !plain || int(id.Idx0()) < int(f.b.end(d.init)) {
 		return nil
 	}
 	return f.expr(d.init, at, depth)
@@ -1009,7 +998,7 @@ func (f *flow) endSink(st ast.Statement, arg ast.Expression) {
 	if c, ok := arg.(*ast.CallExpression); ok && calleeName(c) == "continueAsNew" {
 		return
 	}
-	want := span{f.b.pos(st.Idx0()), f.b.pos(st.Idx1())}
+	want := span{f.b.pos(st.Idx0()), f.b.pos(f.b.end(st))}
 	for _, c := range f.g.codes {
 		if c.span == want && f.nodes[c.id] != nil && f.nodes[c.id].Type == kindEnd {
 			f.objectSinks(c.id, arg, "a:")
@@ -1143,7 +1132,7 @@ func (f *flow) objectSinks(node string, e ast.Expression, prefix string) {
 				text = "..." + text
 			}
 			f.df.sinks = append(f.df.sinks, &sink{node: node, pin: pin, line: f.line(n),
-				expr: &expr{id: sinkID(node, pin), kind: exprExpr, text: text, src: f.srcOf(n.Idx0(), n.Idx1())}})
+				expr: &expr{id: sinkID(node, pin), kind: exprExpr, text: text, src: f.srcOf(n.Idx0(), f.b.end(n))}})
 			continue
 		}
 		f.addSink(node, pin, x.val)
@@ -1191,7 +1180,7 @@ var comparisons = map[token.Token]bool{
 // expr builds the tree under a pin from the closed list: comparison, not,
 // and/or, default, duration, a literal. Everything else is one "Ausdruck".
 func (f *flow) expr(e ast.Expression, id string, depth int) *expr {
-	out := &expr{id: id, text: f.nodeText(e), src: f.srcOf(e.Idx0(), e.Idx1())}
+	out := &expr{id: id, text: f.nodeText(e), src: f.srcOf(e.Idx0(), f.b.end(e))}
 	node := func(kind, op string, ops ...ast.Expression) *expr {
 		// Only an operator costs depth: a value at the limit is still a value.
 		if depth >= maxExprDepth {
@@ -1277,7 +1266,7 @@ func (f *flow) opaque(out *expr, e ast.Expression) *expr {
 		out.inputs = append(out.inputs, r)
 	}
 	try := func(x ast.Expression) bool {
-		r := f.reference(x, &expr{text: f.nodeText(x), src: f.srcOf(x.Idx0(), x.Idx1())})
+		r := f.reference(x, &expr{text: f.nodeText(x), src: f.srcOf(x.Idx0(), f.b.end(x))})
 		if r != nil {
 			add(r)
 		}

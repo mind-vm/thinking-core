@@ -233,6 +233,9 @@ func TestBlueprintCorpusInvariants(t *testing.T) {
 // scripts: a script the check accepts has a Blueprint, whose exec half is the
 // diagram and whose wires are ones Flowit takes.
 func FuzzBlueprint(f *testing.F) {
+	for _, code := range nonASCIISeeds {
+		f.Add(code)
+	}
 	for _, code := range seedScripts(f) {
 		f.Add(code)
 	}
