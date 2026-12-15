@@ -31,7 +31,7 @@ shifts it, and the same node gets different numbers in different runs.
   diagram_version, warnings?}, diagram: {version: 1, nodes, edges}}`. The
   envelope exists because Flowit's schema forbids extra root fields. The
   engine has its own small types with the same field names and a test against
-  a copy of the schema; it does not import Flowit, whose repository is private.
+  a copy of the schema; it does not import Flowit (public, MIT; see Revisions).
   Mermaid is a second rendering of the same graph.
 - **Node IDs come from structure:** `<stage>/<kind>:<name or ordinal>`. The
   stage name is written as in the code (Unicode); only `/`, `:`, `%` and `#` (and
@@ -132,3 +132,10 @@ contract with the UI, and `diagram_version` is the only lever.
   diagram offers, or why one is blocked) and `Changes` gains `edited`, because
   a threshold behind a label without a number changes the script and not the
   ids. Node ids are unchanged and `DiagramVersion` stays 1.
+- 2026-12-15 — Phase 3 ([ADR-0038](0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md),
+  [ADR-0039](0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md)).
+  Correction: Flowit is public (MIT), so "whose repository is private" no
+  longer holds; the engine still has no Go dependency on it, now for the
+  release cadence and not for privacy. The FlowJSON envelope and its ids are
+  unchanged; the Blueprint view (data wires, pins) is a second projection next
+  to it, and the browser editor is served by the engine.
