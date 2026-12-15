@@ -75,6 +75,9 @@ type DiagramEditResult struct {
 	Case    Case            `json:"case"`
 	Edit    DiagramEdit     `json:"edit"`
 	Changes diagram.Changes `json:"changes"`
+	// Diagram is the draft's own diagram, with the edits it offers next. It is
+	// built in the request's transaction, so it is the draft that was stored.
+	Diagram diagram.Envelope `json:"diagram"`
 	// Proposal is set when the edit landed in a case that was ready to be
 	// proposed (confirmed, with scenarios another author wrote), so the draft
 	// is already being checked.
@@ -237,13 +240,17 @@ func (e *Engine) diagramEditResult(ctx context.Context, q pgstore.Querier, tenan
 	if err != nil {
 		return DiagramEditResult{}, err
 	}
+	env, err := e.draftDiagram(ctx, q, tenantID, d.Definition, c.BaseVersion)
+	if err != nil {
+		return DiagramEditResult{}, err
+	}
 	var prop *Proposal
 	if p, err := scanProposal(q.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE diagram_edit = $1 ORDER BY revision DESC LIMIT 1`, d.ID)); err == nil {
 		prop = &p.Proposal
 	} else if !errors.Is(err, ErrNotFound) {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: d, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, d.By, prop, "")}, nil
+	return DiagramEditResult{Case: c, Edit: d, Changes: ch, Diagram: env, Proposal: prop, Next: nextAfterEdit(c, d.By, prop, "")}, nil
 }
 
 func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, spec DiagramEditSpec, kind, hash string) (DiagramEditResult, error) {
@@ -438,7 +445,11 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 	if err != nil {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: rec, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, actor.Name, prop, refusal)}, nil
+	env, err := e.draftDiagram(ctx, tx, tenantID, rec.Definition, c.BaseVersion)
+	if err != nil {
+		return DiagramEditResult{}, err
+	}
+	return DiagramEditResult{Case: c, Edit: rec, Changes: ch, Diagram: env, Proposal: prop, Next: nextAfterEdit(c, actor.Name, prop, refusal)}, nil
 }
 
 const supersededMsg = "a newer diagram edit on this case replaced this draft"
