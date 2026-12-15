@@ -356,7 +356,7 @@ func (e *Engine) ProposeDiagramDraft(ctx context.Context, tenantID string, actor
 			return "", fmt.Errorf("workflow: case %s has no edit to propose: %w", c.ID, err)
 		}
 		if last.CodeHash != codeHash {
-			return "", fmt.Errorf("%w: case %s holds code with hash %s, not the %s you read; read its latest edit and propose again", ErrState, c.ID, last.CodeHash, codeHash)
+			return "", fmt.Errorf("%w: case %s holds a newer draft than the one you read; read it with case_diagram (or GET /v1/authoring/cases/%s/diagram) and try again", ErrState, c.ID, c.ID)
 		}
 		if latest, err := latestVersion(ctx, tx, tenantID, c.DefinitionID); err != nil {
 			return "", err

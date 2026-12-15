@@ -224,7 +224,7 @@ func TestDiagramEditCLI_Online(t *testing.T) {
 
 	// The hash defaults to the latest edit's; a wrong one is refused with both.
 	code, _, errs = cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID, "--code-hash", "deadbeef")
-	if code != 1 || !strings.Contains(errs, "holds code with hash "+editHash+", not the deadbeef you read") {
+	if code != 1 || !strings.Contains(errs, "holds a newer draft than the one you read") {
 		t.Errorf("propose with a wrong hash: exit %d %q", code, errs)
 	}
 	code, out, errs = cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID)

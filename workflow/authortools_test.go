@@ -97,7 +97,7 @@ func TestAuthorTools_MethodSetIsPinned(t *testing.T) {
 	for i := 0; i < tt.NumMethod(); i++ {
 		got = append(got, tt.Method(i).Name)
 	}
-	want := []string{"AddCriteria", "Brief", "CaseInfo", "Cases", "Catalog", "CheckWorkflow", "Coverage", "OpenCase", "Propose", "ReviseCriteria", "Simulate", "SubmitScenarios"}
+	want := []string{"AddCriteria", "Brief", "CaseDiagram", "CaseInfo", "Cases", "Catalog", "CheckWorkflow", "Coverage", "EditDiagram", "OpenCase", "Propose", "ProposeDiagramDraft", "ReviseCriteria", "Simulate", "SubmitScenarios", "WithdrawScenarios"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("AuthorTools methods = %v, want %v", got, want)
 	}
@@ -281,5 +281,44 @@ func TestDefinitions_ListsIdsAndVersionsWithoutCode(t *testing.T) {
 	other := newRig(t, nil)
 	if none, err := other.eng.Definitions(context.Background(), other.tenant.ID); err != nil || len(none) != 0 || none == nil {
 		t.Errorf("another tenant: %v %v", none, err)
+	}
+}
+
+// A person withdrawing a carried scenario reads back which scenarios remain,
+// that they are carried, and what went; an agent's view of a code case gains
+// no new keys.
+func TestAuthorTools_WithdrawAnswersWithCarriedAndWithdrawn(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx := context.Background()
+	tools, err := f.eng.AuthorTools(f.tenant.ID, editor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tools.WithdrawScenarios(ctx, f.res.Case.ID, []string{"gross"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := out.(map[string]any)
+	if m["origin"] != OriginDiagram {
+		t.Errorf("origin = %v", m["origin"])
+	}
+	var names []string
+	for _, s := range m["scenarios"].([]any) {
+		sv := s.(map[string]any)
+		if sv["carried"] != true {
+			t.Errorf("scenario %v is not marked carried", sv["name"])
+		}
+		names = append(names, sv["name"].(string))
+	}
+	if !reflect.DeepEqual(names, []string{"grenze", "klein"}) {
+		t.Errorf("remaining = %v", names)
+	}
+	wd := m["withdrawn"].([]any)
+	if len(wd) != 1 || wd[0].(map[string]any)["name"] != "gross" || wd[0].(map[string]any)["by"] != "erin" {
+		t.Errorf("withdrawn = %v", wd)
+	}
+	code := caseView(Case{Origin: OriginCode, Scenarios: []CaseScenario{{Scenario: checkScenario(t, "x", 1, "klein")}}})
+	if _, has := code["origin"]; has {
+		t.Error("a code case's view gained origin")
 	}
 }

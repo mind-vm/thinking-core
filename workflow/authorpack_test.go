@@ -352,7 +352,7 @@ func TestAuthorFacade_CannotPublishConfirmOrRunShadow(t *testing.T) {
 		api = append(api, at.Method(i).Name)
 	}
 	check("the engine API the facade holds", api)
-	wantAPI := []string{"AddCriteria", "Case", "OpenCase", "Propose", "ReviseCriteria", "SubmitScenarios"}
+	wantAPI := []string{"AddCriteria", "Case", "CaseDiagram", "EditDiagram", "OpenCase", "Propose", "ProposeDiagramDraft", "ReviseCriteria", "SubmitScenarios", "WithdrawScenarios"}
 	if !reflect.DeepEqual(api, wantAPI) {
 		t.Errorf("api methods = %v, want %v", api, wantAPI)
 	}

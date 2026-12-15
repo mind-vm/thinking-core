@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -93,7 +94,7 @@ func TestEditDiagram_Refusals(t *testing.T) {
 	s = er.spec()
 	s.CodeHash = CodeHash(baseCode)
 	_, err = er.eng.EditDiagram(ctx, tid, editor, s)
-	if !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "is not the code you edited") {
+	if !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "is not the code you edited") || regexp.MustCompile(`[0-9a-f]{64}`).MatchString(err.Error()) {
 		t.Errorf("wrong code hash: %v", err)
 	}
 
@@ -324,7 +325,7 @@ func TestEditDiagram_FollowUp(t *testing.T) {
 
 	// Naming the base's hash, not the draft's, is an edit to code the caller
 	// never saw.
-	if _, err := follow(er.v2.CodeHash, er.edit); !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "not the "+er.v2.CodeHash+" you edited") {
+	if _, err := follow(er.v2.CodeHash, er.edit); !errors.Is(err, ErrState) || !strings.Contains(err.Error(), "holds a newer draft than the one you read") || regexp.MustCompile(`[0-9a-f]{64}`).MatchString(err.Error()) {
 		t.Errorf("follow-up on the base's hash: %v", err)
 	}
 	// Before confirmation a new role joins the interface and the hash moves.
