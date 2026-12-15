@@ -1376,6 +1376,8 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.8 Modell-Probe und offene Punkte** (**erledigt**, PR #157 bis #164; `workflow/v0.11.0`; [Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
 | **2.9 Bearbeiten im Diagramm** (**erledigt**, PR #165 bis #173; `workflow/v0.12.0`; [Bericht](bericht-phase-2-9.md); [ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md); Abweichungen beim Bau in den „Abweichungen“ zu 2.9) | Drei Änderungen am Diagramm (Schwelle, Frist, Freigabe hinzufügen) als Änderung am Code; eigener Fall `origin = diagram` mit übernommenen Szenarien; keine Selbstveröffentlichung; Engine, HTTP, CLI und MCP-Stufe `author`; Migration 0030, `workflow/v0.12.0` | 2.3a, 2.6, 2.7 |
 
+Die Fortsetzung (Phase 3: der Workflow als Blueprint, Roadmap 3.0 bis 3.7) steht im [Fachkonzept Phase 3](fachkonzept-phase-3.md).
+
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.
 
