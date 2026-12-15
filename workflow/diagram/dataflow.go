@@ -388,6 +388,46 @@ func (f *flow) findWrites() {
 			}
 		}
 	}
+	// returns are the expressions a script-defined function hands back, by the
+	// name it is called by. A call of one is an alias of whatever they are.
+	returns := map[string][]ast.Expression{}
+	collect := func(name string, fn ast.Node, body any) {
+		walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.ReturnStatement:
+				if x.Argument != nil {
+					returns[name] = append(returns[name], x.Argument)
+				}
+			case *ast.ExpressionBody:
+				returns[name] = append(returns[name], x.Expression)
+			default:
+				// A function inside returns to its own caller.
+				return !isFunc(n)
+			}
+			return true
+		})
+	}
+	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FunctionDeclaration:
+			if x.Function.Name != nil {
+				collect(x.Function.Name.Name.String(), x.Function, x.Function.Body)
+			}
+		case *ast.Binding:
+			id, ok := x.Target.(*ast.Identifier)
+			if !ok {
+				break
+			}
+			switch fn := x.Initializer.(type) {
+			case *ast.FunctionLiteral:
+				collect(id.Name.String(), fn, fn.Body)
+			case *ast.ArrowFunctionLiteral:
+				collect(id.Name.String(), fn, fn.Body)
+			}
+		}
+		return true
+	})
+	resolving := map[string]bool{}
 	// roots are the names a value may share structure with.
 	var roots func(e ast.Expression) []string
 	roots = func(e ast.Expression) []string {
@@ -403,6 +443,19 @@ func (f *flow) findWrites() {
 			// elements; a plain call is a function the walk below judges.
 			if d, ok := x.Callee.(*ast.DotExpression); ok {
 				return roots(d.Left)
+			}
+			// A function the script defines, called by its name. One that is
+			// stored or passed around is not found by name, and what it
+			// returns is not a producer either, so no wire runs through it.
+			if id, ok := x.Callee.(*ast.Identifier); ok && !resolving[id.Name.String()] {
+				name := id.Name.String()
+				resolving[name] = true
+				var out []string
+				for _, r := range returns[name] {
+					out = append(out, roots(r)...)
+				}
+				delete(resolving, name)
+				return out
 			}
 		case *ast.ObjectLiteral:
 			var out []string

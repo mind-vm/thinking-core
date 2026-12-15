@@ -416,6 +416,10 @@ func TestWritesTakeTheWireAway(t *testing.T) {
 		"stored by push":           `const arr = []; arr.push(k); arr[0].betrag = 1;`,
 		"alias increment":          `const t = k.items; t.n++;`,
 		"alias delete":             `const t = k.items; delete t.x;`,
+		"returned by an arrow":     `const g = () => k.items; const t = g(); t.push(1);`,
+		"returned by a function":   `function h() { return k; } h().betrag = 0;`,
+		"returned through two":     `const g = () => { return [k]; }; function h() { return g(); } const t = h(); t[0].a = 1;`,
+		"returned alias":           `const t = k.items; const g = function () { return t; }; g().push(1);`,
 		"alias to own function":    `const t = k.items; function h(x) { x.a = 1; } h(t);`,
 		"for-of element":           `for (const x of k.items) { x.a = 1; }`,
 		"alias for-of target":      `const t = k.items; for (t.x of [1]) {}`,
@@ -585,10 +589,14 @@ var dataflowSeeds = []string{
 // Reading through an alias, or rebinding it, changes nothing it was bound from.
 func TestReadOnlyAliasesKeepTheWire(t *testing.T) {
 	for name, stmt := range map[string]string{
-		"read a member":      `const b = k.betrag; const c = k.items; notify(b, c.length, c[0]);`,
-		"rebind the alias":   `let t = k.items; t = 5;`,
-		"destructure a read": `const {items: t} = k; notify(t.length);`,
-		"object around k":    `const o = {x: k}; notify(o.x.betrag);`,
+		"read a member":                             `const b = k.betrag; const c = k.items; notify(b, c.length, c[0]);`,
+		"rebind the alias":                          `let t = k.items; t = 5;`,
+		"destructure a read":                        `const {items: t} = k; notify(t.length);`,
+		"function reads and returns something else": `const g = () => k.betrag > 1; const t = g(); notify(t);`,
+		"function returns an unrelated value":       `function h() { const n = k.items.length; return n + 1; } h().x = 1;`,
+		"inner function returns k":                  `function h() { const f = () => k; return 5; } const t = h(); t.x = 1;`,
+		"unresolvable callee":                       `const fs = {f: () => k}; const t = fs.f(); t.betrag = 0;`,
+		"object around k":                           `const o = {x: k}; notify(o.x.betrag);`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, df := flowOf(t, `stage("a"); const k = agent("klassifizieren", {});
