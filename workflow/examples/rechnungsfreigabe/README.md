@@ -73,9 +73,9 @@ flowchart TD
     %% prüfung/stage:prüfung
     n2[["prüfung"]]
     %% prüfung/branch:über Limit
-    n3{"über Limit"}
+    n3{"über Limit<br/>#gt; 10 000"}
     %% prüfung/approval:finance
-    n4{{"Freigabe durch finance"}}
+    n4{{"Freigabe durch finance<br/>Frist 2d"}}
     %% prüfung/end:1
     n5(("Ende"))
     %% rechnung/stage:rechnung
@@ -83,7 +83,7 @@ flowchart TD
     %% rechnung/code:createInvoice
     n7["createInvoice"]
     %% rechnung/fork:1
-    n8(("Parallel (alle)"))
+    n8(("Parallel (alle)<br/>Frist 10m"))
     %% rechnung/agent:anschreiben
     n9["anschreiben"]
     %% rechnung/join:1
@@ -95,7 +95,7 @@ flowchart TD
     %% zahlung/stage:zahlung
     n13[["zahlung"]]
     %% zahlung/wait:signal zahlungseingang
-    n14(["wartet auf Signal „zahlungseingang“"])
+    n14(["wartet auf Signal „zahlungseingang“<br/>Frist 30d (Standard)"])
     %% zahlung/branch:bezahlt
     n15{"bezahlt"}
     %% zahlung/end:1

@@ -441,6 +441,11 @@ func (b *builder) thresholdEdit(n *Node, label, cond ast.Expression) {
 		b.refuse(n, editSetThreshold, BlockedNotAComparison, reasonNotAComparison, enNotAComparison)
 		return
 	}
+	if !rok {
+		// data.edits keeps the operator as written; the Mermaid line needs to
+		// know the number was on the left to read it the other way round.
+		b.siteOf(n).numberLeft = true
+	}
 	v := map[string]any{"op": bin.Operator.String(), "line": num.line}
 	if num.known {
 		v["value"] = num.value
