@@ -117,6 +117,7 @@ func scanDiagramEdit(row pgx.Row) (DiagramEdit, error) {
 	if err != nil {
 		return DiagramEdit{}, fmt.Errorf("workflow: read diagram edit: %w", err)
 	}
+	d.CreatedAt = d.CreatedAt.UTC() // same zone as every other time in a case view
 	var a appliedDoc
 	if err := json.Unmarshal([]byte(applied), &a); err != nil {
 		return DiagramEdit{}, fmt.Errorf("workflow: diagram edit %s is unreadable: %w", d.ID, err)
@@ -495,6 +496,10 @@ func nextAfterEdit(c Case, editor string, prop *Proposal, refusal string) string
 		return fmt.Sprintf("the edit is stored, but its draft was refused as a proposal: %s; fix that and propose the edit again", refusal)
 	case prop != nil:
 		return fmt.Sprintf("proposal %s is being checked; when it is ready, a publisher who did not edit or propose it reads the review and publishes it", prop.ID)
+	case c.Status == CaseCriteria && len(c.Criteria) == 0:
+		// The base version was published without a case, so nothing was carried:
+		// a publisher has nothing to confirm until someone states the criteria.
+		return fmt.Sprintf("case %s carries no criteria, because the base version was published without a case; an author writes them first (revise_criteria, or PUT /v1/authoring/cases/%s/criteria) and the scenarios for them, then a publisher other than %s confirms the criteria", c.ID, c.ID, c.OpenedBy)
 	case c.Status == CaseCriteria:
 		return fmt.Sprintf("a publisher other than %s confirms the criteria of case %s (hash %s); carried scenarios this edit makes false are withdrawn before that, and an author who wrote none of the scenarios proposes the edit afterwards", c.OpenedBy, c.ID, c.CriteriaHash)
 	case len(c.Scenarios) == 0:

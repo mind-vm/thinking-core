@@ -904,3 +904,14 @@ func TestPropose_KeyBoundToBody(t *testing.T) {
 		t.Errorf("decline by an author: %v", err)
 	}
 }
+
+func TestStoryOf_ApprovalWithoutAnswerOrRole(t *testing.T) {
+	r := scenario.Result{Status: "waiting", Approvals: []scenario.ApprovalEntry{
+		{Call: "notify", Roles: []string{"approver"}},
+		{Call: "pay", Roles: []string{}, Answer: "approve"},
+	}}
+	want := "approval by approver: no answer, the run waits; approval by (role not readable from the script): approve; ended waiting"
+	if got := storyOf(r); got != want {
+		t.Errorf("story = %q, want %q", got, want)
+	}
+}

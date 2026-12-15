@@ -786,7 +786,16 @@ func storyOf(r scenario.Result) string {
 		parts = append(parts, strings.Join(r.Stages, " → "))
 	}
 	for _, a := range r.Approvals {
-		parts = append(parts, fmt.Sprintf("approval by %s: %s", strings.Join(a.Roles, "/"), a.Answer))
+		// An approval the scenario gave no answer to is exactly the run that
+		// waits; a bare colon read as a lost value, not as "nobody answered".
+		who, answer := strings.Join(a.Roles, "/"), a.Answer
+		if who == "" {
+			who = "(role not readable from the script)"
+		}
+		if answer == "" {
+			answer = "no answer, the run waits"
+		}
+		parts = append(parts, fmt.Sprintf("approval by %s: %s", who, answer))
 	}
 	var effects []string
 	for _, ef := range r.Effects {

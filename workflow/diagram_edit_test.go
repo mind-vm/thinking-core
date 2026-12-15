@@ -560,3 +560,20 @@ func TestLatestDiagramEdit(t *testing.T) {
 		t.Errorf("no edits: %v, want %s", err, want)
 	}
 }
+
+func TestNextAfterEdit_CriteriaBranches(t *testing.T) {
+	carried := Case{ID: "c1", Status: CaseCriteria, OpenedBy: "root", CriteriaHash: "h1", Criteria: []CaseCriterion{{ID: "K1", Text: "x"}}}
+	if got, want := nextAfterEdit(carried, "root", nil, ""), "a publisher other than root confirms the criteria of case c1 (hash h1)"; !strings.Contains(got, want) {
+		t.Errorf("with criteria: %q lacks %q", got, want)
+	}
+	none := Case{ID: "c2", Status: CaseCriteria, OpenedBy: "root"}
+	got := nextAfterEdit(none, "root", nil, "")
+	for _, want := range []string{"case c2 carries no criteria", "an author writes them first (revise_criteria, or PUT /v1/authoring/cases/c2/criteria)", "then a publisher other than root confirms the criteria"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("without criteria: %q lacks %q", got, want)
+		}
+	}
+	if strings.Contains(got, "(hash") {
+		t.Errorf("without criteria there is nothing to hash: %q", got)
+	}
+}
