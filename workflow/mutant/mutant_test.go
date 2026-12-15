@@ -147,3 +147,32 @@ func TestGenerate_NoParseNoMutants(t *testing.T) {
 		t.Errorf("mutants of broken code: %v", ms)
 	}
 }
+
+// A condition that ends on, or whose left side ends on, a name goja
+// mis-measures (non-ASCII, optional chain) is cut at its real end: the
+// mutant is the original with exactly the condition negated or the operator
+// flipped.
+func TestGenerate_ConditionsEndingOnNonASCIINames(t *testing.T) {
+	for _, c := range []struct{ cond, negated, flipped string }{
+		{"1 < k.größe", "!(1 < k.größe)", "1 <= k.größe"},
+		{"1 < k?.größe", "!(1 < k?.größe)", "1 <= k?.größe"},
+		{"k.größe > 1", "!(k.größe > 1)", "k.größe >= 1"},
+		{"k?.größe > 1", "!(k?.größe > 1)", "k?.größe >= 1"},
+		{"k.好好好 > 1", "!(k.好好好 > 1)", "k.好好好 >= 1"},
+	} {
+		code := "stage(\"s\");\nconst k = agent(\"a\", {});\nif (when(\"w\", " + c.cond + ")) return 1;\nreturn 2;\n"
+		want := map[string]string{
+			WhenNegate: strings.Replace(code, c.cond, c.negated, 1),
+			Boundary:   strings.Replace(code, c.cond, c.flipped, 1),
+		}
+		got := map[string]string{}
+		for _, m := range Generate(code, nil) {
+			got[m.Kind] = m.Code
+		}
+		for kind, w := range want {
+			if got[kind] != w {
+				t.Errorf("%s of %q:\n got %q\nwant %q", kind, c.cond, got[kind], w)
+			}
+		}
+	}
+}

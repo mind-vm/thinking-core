@@ -126,6 +126,10 @@ func escape(s string) (rune, int, bool) {
 	return v, 5, true
 }
 
+func (e *ender) priv(x *ast.PrivateIdentifier) file.Idx {
+	return e.ident(x.Idx+1, x.Name, x.Idx1())
+}
+
 func (e *ender) id(x *ast.Identifier) file.Idx { return e.ident(x.Idx, x.Name, x.Idx1()) }
 
 // end follows goja's Idx1 definitions (ast/node.go) wherever one hands off to
@@ -147,7 +151,15 @@ func (e *ender) end(n ast.Node) file.Idx {
 	case *ast.DotExpression:
 		return e.id(&x.Identifier)
 	case *ast.PrivateDotExpression:
-		return e.id(&x.Identifier.Identifier)
+		return e.priv(&x.Identifier)
+	case *ast.PrivateIdentifier:
+		return e.priv(x)
+	case *ast.OptionalChain:
+		return e.end(x.Expression)
+	case *ast.Optional:
+		return e.end(x.Expression)
+	case *ast.SpreadElement:
+		return e.end(x.Expression)
 	case *ast.FunctionLiteral:
 		return e.end(x.Body)
 	case *ast.ArrowFunctionLiteral:
@@ -155,8 +167,8 @@ func (e *ender) end(n ast.Node) file.Idx {
 	case *ast.ExpressionBody:
 		return e.end(x.Expression)
 	case *ast.NewExpression:
-		if x.ArgumentList != nil {
-			return x.Idx1()
+		if x.RightParenthesis > 0 {
+			return x.RightParenthesis + 1
 		}
 		return e.end(x.Callee)
 	case *ast.SequenceExpression:

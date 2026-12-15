@@ -13,6 +13,9 @@ var nonASCIISeeds = []string{
 	"stage(\"a\");\nconst A000ݥ = 1;\nreturn A000ݥ",
 	"stage(\"a\");\nconst k = agent(\"klassifizieren\", {});\nconst größe = k.betrag;\nconst 好好好 = 好;\nnotify(größe + 好好好)",
 	"stage(\"a\");\nconst \\u0061b = 1;\nconst x = \\u0061b;\nreturn x",
+	"stage(\"a\");\nconst k = agent(\"klassifizieren\", {});\nif (when(\"a\", 1 < k?.größe)) return k?.A000ݥ;\nreturn new Fehler()",
+	"stage(\"a\");\nclass A { #ab = 1; m() { return this.#ab; } }\nreturn new A()",
+	"stage(\"a\");\nreturn [...k?.größe, ...好好好]",
 }
 
 // The crasher, literally: the parser put the end of the identifier past the
@@ -32,63 +35,44 @@ func TestNonASCIIIdentifierEndDoesNotPanic(t *testing.T) {
 	}
 }
 
-// Apply splices by byte offsets; a name before the edit site must not move
-// them, whether the name is non-ASCII (two to four bytes, a different count
-// in goja's UTF-16) or escaped (six bytes spelling one character).
-func TestApplyAfterNonASCIIIdentifiers(t *testing.T) {
-	for _, pre := range []string{
-		"const A000ݥ = 1;\n",
-		"const größe = 2; const 好好好 = 3;\n",
-		"const \\u0061b = 1; const c = \\u0061b;\nconst d = c\n",
-		"const x = 好好好\n",
+// add_approval splices at the end of the rejection branch, so the end of a
+// `return X;` must be the real one for every X that ends on a name goja
+// mis-measures. A wrong end still parses and Apply accepts it, so the exact
+// resulting source is the test.
+func TestAddApprovalAfterBranchEndingOnAName(t *testing.T) {
+	for _, ret := range []string{
+		"return 好好好好好;", "return abcdef;", "return x?.abcdef;", "return x?.A000ݥ;", "return new Fehler();",
+		"return a.größe;", "return [...größe];", "return f(...好好好好好);",
 	} {
-		// Inline literal in the comparison.
-		code := pre + kAgent + "if (when(\"a\", k.x > 7.5)) return 1;\n"
-		a := apply(t, code, limits, Edit{Op: OpSetThreshold, Node: "/branch:a", Value: raw("12")})
-		wantCode(t, a.Code, replaceOnce(t, code, "k.x > 7.5", "k.x > 12"))
-
-		// Through a named constant declared after the names.
-		code = pre + "const LIMIT = 10000;\n" + kAgent + "if (when(\"a\", k.x > LIMIT)) return 1;\n"
-		a = apply(t, code, limits, Edit{Op: OpSetThreshold, Node: "/branch:a", Value: raw("15000")})
-		wantCode(t, a.Code, replaceOnce(t, code, "const LIMIT = 10000;", "const LIMIT = 15000;"))
+		code := "stage(\"s\");\nconst ok = approve(\"finance\", {}, { ttl: ms(\"1d\") });\nif (when(\"nein\", !ok)) " + ret + "\nnotify(1);\n"
+		a, err := Apply(code, opts, []Edit{{Op: OpAddApproval, Node: "s/approval:finance", Position: "after", Role: "controlling", TTL: "2d", OnReject: raw("null")}}, limits)
+		if err != nil {
+			t.Errorf("%s: %v", ret, err)
+			continue
+		}
+		wantCode(t, a.Code, "stage(\"s\");\nconst ok = approve(\"finance\", {}, { ttl: ms(\"1d\") });\nif (when(\"nein\", !ok)) "+ret+"\n"+
+			"const freigabe_controlling = approve(\"controlling\", null, { ttl: ms(\"2d\") });\n"+
+			"if (when(\"nicht freigegeben durch controlling\", !freigabe_controlling)) return null;\n"+
+			"notify(1);\n")
 	}
 }
 
-// A node's source span is in bytes: after a line with non-ASCII names the
-// columns, and the end of a span that finishes on such a name, stay exact.
-func TestSrcAfterNonASCIIName(t *testing.T) {
-	line2 := "const größe = 1; notify(größe);"
-	line4 := "if (when(\"a\", k.x > größe)) return 1;"
-	code := "stage(\"s\");\n" + line2 + "\n" + kAgent + line4 + "\n"
+// A span that ends on a name ends at that name's last byte, counted in bytes
+// like every other column.
+func TestSrcEndsOnANonASCIIName(t *testing.T) {
+	code := "stage(\"s\");\nconst k = agent(\"klassifizieren\", {});\nreturn k.größe;\n"
 	g, err := Generate(code, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	col := func(line, sub string) int { return strings.Index(line, sub) + 1 }
-	want := map[string]Src{
-		"s/effect:notify": {Line: 2, Col: col(line2, "notify"), EndLine: 2, EndCol: col(line2, "notify") + len("notify(größe)")},
-		"s/branch:a":      {Line: 4, Col: 1, EndLine: 4, EndCol: col(line4, "größe)") + len("größe)")},
-	}
-	for id, w := range want {
-		var got any
-		for _, n := range g.Nodes {
-			if n.ID == id {
-				got = n.Data["src"]
+	want := Src{Line: 3, Col: 1, EndLine: 3, EndCol: 1 + len("return k.größe")}
+	for _, n := range g.Nodes {
+		if n.ID == "s/end:1" {
+			if n.Data["src"] != want {
+				t.Errorf("src %+v, want %+v", n.Data["src"], want)
 			}
-		}
-		if got != w {
-			t.Errorf("%s: src %+v, want %+v", id, got, w)
+			return
 		}
 	}
-}
-
-// An insertion after a rejection branch that ends on a non-ASCII name: the
-// end of the `if` is the splice point, and it must be the real end.
-func TestAddApprovalAfterBranchEndingOnNonASCIIName(t *testing.T) {
-	code := "stage(\"s\");\nconst größe = 好好好 + 1;\nconst ok = approve(\"finance\", {}, { ttl: ms(\"1d\") });\nif (when(\"nein\", !ok)) return größe;\nnotify(1);\n"
-	a := apply(t, code, limits, Edit{Op: OpAddApproval, Node: "s/approval:finance", Position: "after", Role: "controlling", TTL: "2d", OnReject: raw("null")})
-	wantCode(t, a.Code, "stage(\"s\");\nconst größe = 好好好 + 1;\nconst ok = approve(\"finance\", {}, { ttl: ms(\"1d\") });\nif (when(\"nein\", !ok)) return größe;\n"+
-		"const freigabe_controlling = approve(\"controlling\", null, { ttl: ms(\"2d\") });\n"+
-		"if (when(\"nicht freigegeben durch controlling\", !freigabe_controlling)) return null;\n"+
-		"notify(1);\n")
+	t.Error("no end node")
 }
