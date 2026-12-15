@@ -567,13 +567,14 @@ func TestNextAfterEdit_CriteriaBranches(t *testing.T) {
 		t.Errorf("with criteria: %q lacks %q", got, want)
 	}
 	none := Case{ID: "c2", Status: CaseCriteria, OpenedBy: "root"}
-	got := nextAfterEdit(none, "root", nil, "")
-	for _, want := range []string{"case c2 carries no criteria", "an author writes them first (revise_criteria, or PUT /v1/authoring/cases/c2/criteria)", "then a publisher other than root confirms the criteria"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("without criteria: %q lacks %q", got, want)
-		}
+	const tail = "; an author writes them first (revise_criteria, or PUT /v1/authoring/cases/c2/criteria), a publisher other than root confirms them, then an author other than erin writes the scenarios and an author who wrote none of them proposes the edit"
+	if got, want := nextAfterEdit(none, "erin", nil, ""), "case c2 carries no criteria, because the base version was published without a case"+tail; got != want {
+		t.Errorf("no case before:\n got %q\nwant %q", got, want)
 	}
-	if strings.Contains(got, "(hash") {
-		t.Errorf("without criteria there is nothing to hash: %q", got)
+	// Criteria revised to empty on a case that did have a predecessor: the
+	// publication story is not known to be the reason.
+	none.CarriedFrom = "c0"
+	if got, want := nextAfterEdit(none, "erin", nil, ""), "case c2 carries no criteria"+tail; got != want {
+		t.Errorf("carried:\n got %q\nwant %q", got, want)
 	}
 }

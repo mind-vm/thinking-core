@@ -528,6 +528,11 @@ func TestCaseAndReviewTimesAreUTC(t *testing.T) {
 	zone("case.updated_at", c.UpdatedAt)
 	zone("case.confirmed_at", *c.ConfirmedAt)
 	zone("withdrawn.at", c.Withdrawn[0].At)
+	zone("proposal.created_at", rv.Proposal.CreatedAt)
+	if rv.Proposal.CheckedAt == nil {
+		t.Fatal("the checked proposal has no checked_at")
+	}
+	zone("proposal.checked_at", *rv.Proposal.CheckedAt)
 	zone("edit.created_at", f.res.Edit.CreatedAt)
 	for _, ev := range rv.Timeline {
 		zone("timeline "+ev.Kind, ev.At)

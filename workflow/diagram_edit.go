@@ -497,9 +497,14 @@ func nextAfterEdit(c Case, editor string, prop *Proposal, refusal string) string
 	case prop != nil:
 		return fmt.Sprintf("proposal %s is being checked; when it is ready, a publisher who did not edit or propose it reads the review and publishes it", prop.ID)
 	case c.Status == CaseCriteria && len(c.Criteria) == 0:
-		// The base version was published without a case, so nothing was carried:
-		// a publisher has nothing to confirm until someone states the criteria.
-		return fmt.Sprintf("case %s carries no criteria, because the base version was published without a case; an author writes them first (revise_criteria, or PUT /v1/authoring/cases/%s/criteria) and the scenarios for them, then a publisher other than %s confirms the criteria", c.ID, c.ID, c.OpenedBy)
+		// Scenarios are refused until the criteria are confirmed, so the order
+		// is criteria, confirmation, scenarios, proposal; the next text must
+		// not offer a step the engine would turn away.
+		why := ""
+		if c.CarriedFrom == "" {
+			why = ", because the base version was published without a case"
+		}
+		return fmt.Sprintf("case %s carries no criteria%s; an author writes them first (revise_criteria, or PUT /v1/authoring/cases/%s/criteria), a publisher other than %s confirms them, then an author other than %s writes the scenarios and an author who wrote none of them proposes the edit", c.ID, why, c.ID, c.OpenedBy, editor)
 	case c.Status == CaseCriteria:
 		return fmt.Sprintf("a publisher other than %s confirms the criteria of case %s (hash %s); carried scenarios this edit makes false are withdrawn before that, and an author who wrote none of the scenarios proposes the edit afterwards", c.OpenedBy, c.ID, c.CriteriaHash)
 	case len(c.Scenarios) == 0:

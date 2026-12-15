@@ -428,7 +428,7 @@ func timeline(ctx context.Context, e *Engine, tenantID string, c Case, p proposa
 		props = []Proposal{p.Proposal}
 	}
 	for _, q := range props {
-		ev = append(ev, TimelineEvent{At: q.CreatedAt.UTC(), Kind: "proposal", By: q.ProposedBy, Text: fmt.Sprintf("revision %d proposed (%s)", q.Revision, q.Status)})
+		ev = append(ev, TimelineEvent{At: q.CreatedAt, Kind: "proposal", By: q.ProposedBy, Text: fmt.Sprintf("revision %d proposed (%s)", q.Revision, q.Status)})
 	}
 	sort.SliceStable(ev, func(i, j int) bool { return ev[i].At.Before(ev[j].At) })
 	return ev

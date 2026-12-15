@@ -269,6 +269,9 @@ func TestProbeServer_ReviewListsTheLatestProbePerPinnedAgent(t *testing.T) {
 	if got.Simulation != newest || got.Passed != 7 || got.Required != 9 || got.Runs != 10 || got.Verdict != scenario.ProbeMissed || got.FinishedAt == nil {
 		t.Errorf("probe = %+v, want the newest finished non-draft probe of klassifizieren@1", got)
 	}
+	if got.FinishedAt.Location() != time.UTC {
+		t.Errorf("finished_at is in zone %s, want UTC", got.FinishedAt.Location())
+	}
 	// A probe of a draft or another version never shows; the probe is not a
 	// gate either: the proposal's status did not move.
 	if rv.Proposal.Status != ProposalReady {

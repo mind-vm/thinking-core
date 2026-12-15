@@ -132,6 +132,14 @@ func scanProposal(row pgx.Row) (proposalRow, error) {
 	if err != nil {
 		return proposalRow{}, fmt.Errorf("workflow: read proposal: %w", err)
 	}
+	// Same zone as the case views: pgx would hand these back in the host's.
+	p.CreatedAt = p.CreatedAt.UTC()
+	for _, t := range []**time.Time{&p.CheckedAt, &p.DecidedAt} {
+		if *t != nil {
+			u := (*t).UTC()
+			*t = &u
+		}
+	}
 	if pub != nil {
 		p.PublishedVersion = *pub
 	}
@@ -790,7 +798,7 @@ func storyOf(r scenario.Result) string {
 		// waits; a bare colon read as a lost value, not as "nobody answered".
 		who, answer := strings.Join(a.Roles, "/"), a.Answer
 		if who == "" {
-			who = "(role not readable from the script)"
+			who = "(no approver role named)"
 		}
 		if answer == "" {
 			answer = "no answer, the run waits"

@@ -910,7 +910,7 @@ func TestStoryOf_ApprovalWithoutAnswerOrRole(t *testing.T) {
 		{Call: "notify", Roles: []string{"approver"}},
 		{Call: "pay", Roles: []string{}, Answer: "approve"},
 	}}
-	want := "approval by approver: no answer, the run waits; approval by (role not readable from the script): approve; ended waiting"
+	want := "approval by approver: no answer, the run waits; approval by (no approver role named): approve; ended waiting"
 	if got := storyOf(r); got != want {
 		t.Errorf("story = %q, want %q", got, want)
 	}
