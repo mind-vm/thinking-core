@@ -137,7 +137,11 @@ auf Version 1:
 - alice schlägt vor (`edits/propose`): `ready`, Vorlage `origin: diagram`,
   `edits[0]`: „Mahnfrist (Standard) 30d → 45d“, alice, `api`; `regressions []`,
   `blockers []`.
-- alice veröffentlicht: 403; bob: 200, `published_version 2`.
+- alice veröffentlicht: 403; bob: 200, `published_version 2`. Die 403 kommt
+  hier schon vom Rollenschutz der Route (alice ist nur `author`). Die neue
+  Engine-Regel gegen Editoren und Eröffner greift erst bei Admin oder
+  Mandanten-Token; sie ist in den Tests von #170 belegt (Admin ändert, carol
+  schlägt vor, Admin wird abgelehnt, bob veröffentlicht).
 - **Auslöser übernommen.** Das Beispiel hat keine Cron-Auslöser. Darum ein
   Zusatzdurchlauf: Version 3 mit `monatsende "0 6 1 * *"` über `definition
   put`, dieselbe Mahnfrist-Änderung (der Fall ist hier leer, weil Version 3
@@ -232,8 +236,8 @@ Danach: Server per PID beendet, Datenbank gelöscht.
 
 ## Was die Reviews gefunden haben
 
-Jeder Bau-PR wurde von einem unabhängigen Agent geprüft. Gefunden und vor dem
-Merge behoben:
+Jeder Bau-PR außer #169 wurde von einem unabhängigen Opus-Agent geprüft; #169
+hat der Teamlead selbst gelesen. Gefunden und vor dem Merge behoben:
 
 - **#166 (Diagramm):**
   - Kurzschreibweisen von Eigenschaften (`{ LIMIT }`, `const { LIMIT } = x`)
@@ -257,6 +261,8 @@ Merge behoben:
   - `on_reject` wird aus dem gelesenen JSON geschrieben (ein maskierter
     `__proto__`-Schlüssel wird abgelehnt); `-0` ist `bad_value`;
     Zeilenwarnungen trennen auch an CR, CRLF und U+2028/9.
+  - Der eigene Fuzz-Test des PR scheiterte nach Sekunden (angeboten, dann
+    `ambiguous_label`); daraus wurde `label_required`.
 - **#168 (Engine):** Die Rolle, die ein Folge-Eingriff hinzufügt, ging am
   Prüfer der Schnittstelle vorbei (Grenze bei 101 Rollen); übernommene
   Kriterien setzten `added_after_freeze` nicht zurück; eine neue Änderung ohne
@@ -266,9 +272,9 @@ Merge behoben:
   falsch beschrieben hatte: ein Admin, der geändert hat, hätte
   veröffentlichen können, sobald ein anderer Autor vorgeschlagen hat. Das
   wurde in #170 behoben.
-- **#169 (CLI offline):** keine Befunde im PR vermerkt. Der Autor meldete,
-  dass der volle Testlauf in seiner Umgebung nicht fertig wurde (der Rechner
-  war geteilt); verlassen hat sich der Merge auf die CI.
+- **#169 (CLI offline):** kein eigenes Review; der Teamlead hat den Diff und
+  die drei Beispiel-Diffs gelesen. Der volle Testlauf des Autors wurde auf dem
+  geteilten Rechner nicht fertig; gemergt wurde auf die grüne CI.
 - **#170 (Vorschlag, Selbstveröffentlichung):**
   - Eine frühere Fassung desselben Falls ließ sich nach einer späteren
     Änderung noch veröffentlichen und hätte sie stillschweigend verloren.
@@ -282,9 +288,17 @@ Merge behoben:
   - Kleinigkeiten: ein offener Vorschlag derselben Änderung wird zurückgegeben,
     zurückgezogene Namen sind nicht mehr verwendbar, Eröffner und Editor haben
     verschiedene Ablehnungstexte.
-  - Jede Behebung wurde mutiert (Schutz abgeschaltet), und ein Test
-    scheiterte.
-- **#171 (HTTP):** keine Befunde im PR vermerkt.
+  - Die vier Hauptbehebungen wurden mutiert (Schutz abgeschaltet), und ein
+    Test scheiterte; für die Kleinigkeiten gibt es Tests, aber keine Mutation.
+- **#171 (HTTP):** keine blockierenden Befunde; der Prüfer hat rund 50
+  Anfragen gegen Engine und Datenbank geschickt (fremder Mandant, Rollen,
+  `via`/`by` im Body, Grenzen, Idempotenz). Behoben wurden: Das Diagramm der
+  Antwort entsteht jetzt in der Engine-Transaktion, und der ungeprüfte
+  exportierte Leser ist weg; `GET …/diagram` bietet auf geschlossenen Fällen
+  und Publishern keine Änderungen mehr an; „nicht gefunden“ nennt bei
+  unbekannter Version wieder den Grund; fehlende Tests (fremder Mandant auf
+  allen fünf Routen, Hash der Folgeänderung, `via`/`by` abgelehnt, erfolgreicher
+  Rückzug) ergänzt.
 - **#172 (CLI mit Datenbank):** `--authoring-packs` für `diagram edit --tenant`
   und `case propose-edits` (die Pack-Prüfung sagte sonst „the host allows:
   none“); `LatestDiagramEdit` unterschied „fremder Mandant“ und „kein
@@ -340,7 +354,7 @@ und PR6b nebeneinander, PR7, PR8.
   Zeile „die bestehende Regel deckt das ab“ im Plan braucht einen Test, der sie
   aus Sicht des Rollen-Randfalls (Admin, CLI) ausführt.
 - **Zweiter Anlauf bei fast jedem Bau-PR.** Die Reviews haben bei #166, #167,
-  #168, #170, #172 und #173 echte Fehler gefunden. Alle wurden mit einem Test
+  #168, #170, #171, #172 und #173 echte Fehler oder Lücken gefunden. Alle wurden mit einem Test
   behoben, der gegen den vorherigen Code scheiterte, und mit einer Mutation
   (Schutz abgeschaltet, ein Test scheitert) belegt. Die Tabelle der Mutationen
   steht in den PR-Beschreibungen.
@@ -351,6 +365,13 @@ und PR6b nebeneinander, PR7, PR8.
 - **Geteilter Rechner.** Beim CLI-PR (#169) kam der volle Testlauf in der
   Umgebung des Autors nicht zu Ende; die übrigen PRs liefen vollständig mit
   der lokalen Datenbank durch (eigene Datenbank je Test).
+- **Ein Review ohne Werkzeuge.** Der erste Prüfer (#166) lief als Agent-Typ
+  ohne Shell und konnte nichts ausführen; seine Befunde stammen aus dem Lesen.
+  Sie stimmten, aber erst die Tests des Autors und eine Mutation des Teamleads
+  haben sie belegt. Alle späteren Reviews liefen mit Shell und eigenen Proben.
+- **Last auf der geteilten Test-Datenbank.** Mehrere Agents testeten
+  gleichzeitig gegen dieselbe Postgres-Instanz; zwei Replay-Tests liefen dabei
+  in ihr 30-s-Limit und bestanden einzeln und in der CI.
 - **Der Live-Lauf fand nichts Neues**, was den Plan bricht. Die
   Auffälligkeiten stehen unten.
 
