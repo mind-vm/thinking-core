@@ -105,7 +105,7 @@ func TestLeadConsumersOfBetrag(t *testing.T) {
 	for _, s := range df.consumers("/agent:klassifizieren", "v:betrag") {
 		got = append(got, s.node+" "+s.pin)
 	}
-	want := []string{"prüfung/branch:über Limit a:cond", "prüfung/approval:finance a:betrag"}
+	want := []string{"prüfung/branch:über Limit a:cond", "prüfung/approval:finance a:data.betrag"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("consumers of k.betrag:\n%v\nwant:\n%v", got, want)
 	}
@@ -116,7 +116,7 @@ func TestLeadExpressions(t *testing.T) {
 	for _, c := range []struct{ node, pin, want string }{
 		{"prüfung/branch:über Limit", "a:cond", "compare>(ref(/agent:klassifizieren v:betrag), const(LIMIT=10000))"},
 		{"prüfung/approval:finance", "a:role", "lit(finance)"},
-		{"prüfung/approval:finance", "a:kunde", "ref(/agent:klassifizieren v:kunde)"},
+		{"prüfung/approval:finance", "a:data.kunde", "ref(/agent:klassifizieren v:kunde)"},
 		{"prüfung/approval:finance", "a:ttl", "ms(2d)"},
 		{"/agent:klassifizieren", "a:auftrag", "ref(#input v:auftrag)"},
 		{"rechnung/code:createInvoice", "a:0", "ref(/agent:klassifizieren v:)"},
@@ -221,8 +221,8 @@ func TestNoWireWhereTheCodeDoesNotProveOne(t *testing.T) {
 			"expr(rest)"},
 		"bracket access": {`stage("a"); const k = agent("klassifizieren", {}); notify(k["email"]);`,
 			`expr(k["email"] <- ref(a/agent:klassifizieren v:))`},
-		"helper function": {`stage("a"); function f(x) { return x; } const k = agent("klassifizieren", {}); notify(f(k));`,
-			"expr(f(k) <- ref(a/agent:klassifizieren v:))"},
+		"helper function gets k": {`stage("a"); function f(x) { return x; } const k = agent("klassifizieren", {}); notify(f(k));`,
+			"expr(f(k))"},
 		"arithmetic": {`stage("a"); const k = agent("klassifizieren", {}); notify(k.betrag * 2);`,
 			"expr(k.betrag * 2 <- ref(a/agent:klassifizieren v:betrag))"},
 	} {
@@ -266,7 +266,7 @@ func TestSpreadGivesNoWire(t *testing.T) {
 	if got := df.consumers("a/agent:klassifizieren", "v:"); len(got) != 0 {
 		t.Errorf("a spread into an agent's input wired %d sinks", len(got))
 	}
-	if s := df.sinkAt("a/agent:anschreiben", "a:"); s == nil || s.expr.kind != exprExpr || len(s.expr.inputs) != 0 {
+	if s := df.sinkAt("a/agent:anschreiben", "a:#0"); s == nil || s.expr.kind != exprExpr || len(s.expr.inputs) != 0 {
 		t.Errorf("the spread should be one text with no inputs: %+v", s)
 	}
 }
@@ -305,6 +305,12 @@ if (when("x", !!!!!k.ok)) return 1;`)
 	if want := "not!(not!(not!(not!(expr(!k.ok <- ref(a/agent:klassifizieren v:ok))))))"; got != want {
 		t.Errorf("cond = %s\nwant %s", got, want)
 	}
+	// A value at the limit is still a value, not text.
+	_, df = flowOf(t, `stage("a"); const k = agent("klassifizieren", {});
+if (when("x", !!!!k.ok)) return 1;`)
+	if got, want := sinkShow(t, df, "a/branch:x", "a:cond"), "not!(not!(not!(not!(ref(a/agent:klassifizieren v:ok)))))"; got != want {
+		t.Errorf("cond = %s\nwant %s", got, want)
+	}
 }
 
 // Everything the code check accepts and the diagram draws must also be
@@ -316,6 +322,9 @@ func TestCorpusDataflowIsConsistent(t *testing.T) {
 		})
 	}
 	for _, code := range signalScripts {
+		checkDataflow(t, code)
+	}
+	for _, code := range dataflowSeeds {
 		checkDataflow(t, code)
 	}
 }
@@ -364,6 +373,9 @@ func FuzzDataflow(f *testing.F) {
 	for _, code := range signalScripts {
 		f.Add(code)
 	}
+	for _, code := range dataflowSeeds {
+		f.Add(code)
+	}
 	agents := map[string]bool{"klassifizieren": true, "anschreiben": true}
 	f.Fuzz(func(t *testing.T, code string) {
 		if scriptcheck.CheckWorkflow(code, agents) != nil {
@@ -371,4 +383,185 @@ func FuzzDataflow(f *testing.F) {
 		}
 		checkDataflow(t, code)
 	})
+}
+
+// Anything that may change a producer after its call takes its wire away: the
+// diagram would otherwise say "this input is that output" about a value the
+// script rewrote.
+func TestWritesTakeTheWireAway(t *testing.T) {
+	head := `stage("a"); const k = agent("klassifizieren", {});
+`
+	for name, stmt := range map[string]string{
+		"assign member":      `k.betrag = 0;`,
+		"increment member":   `k.betrag++;`,
+		"delete member":      `delete k.betrag;`,
+		"Object.assign":      `Object.assign(k, {betrag: 0});`,
+		"mutating method":    `k.items.push(1);`,
+		"unknown method":     `k.reset();`,
+		"for-of target":      `for (k.betrag of [1]) {}`,
+		"destructuring set":  `({x: k.betrag} = {x: 0});`,
+		"own function":       `function h(x) { x.betrag = 0; } h(k);`,
+		"own arrow":          `const h = (x) => { x.betrag = 0; }; h(k);`,
+		"alias":              `const a = k; a.betrag = 0;`,
+		"defineProperty":     `Object.defineProperty(k, "betrag", {value: 0});`,
+		"constructor":        `new Map([[1, k]]);`,
+		"nested in function": `const g = () => { k.betrag = 1; };`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, df := flowOf(t, head+stmt+"\nnotify(k.betrag);")
+			if p := df.producers["k"]; p != nil {
+				t.Fatalf("k is still a producer: %+v", p)
+			}
+			if got := sinkShow(t, df, "a/effect:notify", "a:0"); got != "expr(k.betrag)" {
+				t.Errorf("got %s", got)
+			}
+		})
+	}
+	// Reading is not writing.
+	_, df := flowOf(t, head+`notify(k.betrag, k.email.toLowerCase(), JSON.stringify(k));`)
+	for pin, want := range map[string]string{
+		"a:0": "ref(a/agent:klassifizieren v:betrag)",
+		"a:1": "expr(k.email.toLowerCase() <- ref(a/agent:klassifizieren v:email))",
+	} {
+		if got := sinkShow(t, df, "a/effect:notify", pin); got != want {
+			t.Errorf("%s = %s, want %s", pin, got, want)
+		}
+	}
+}
+
+func TestWritesToInputTakeItsWireAway(t *testing.T) {
+	for name, stmt := range map[string]string{
+		"member": `input.frist = "1h";`,
+		"global": `input = {frist: "1h"};`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, df := flowOf(t, `stage("a");
+`+stmt+`
+notify(input.frist);`)
+			if df.producers["input"] != nil {
+				t.Fatal("input is still a producer")
+			}
+			if got := sinkShow(t, df, "a/effect:notify", "a:0"); got != "expr(input.frist)" {
+				t.Errorf("got %s", got)
+			}
+		})
+	}
+}
+
+func TestContinueAsNewIsFedOnce(t *testing.T) {
+	for code, want := range map[string]string{
+		`stage("a"); const k = agent("klassifizieren", {}); return continueAsNew({a: k.email});`: "a:a",
+		`{return continueAsNew({0:0})}`: "a:#0",
+	} {
+		_, df := flowOf(t, code)
+		var pins []string
+		for _, s := range df.sinks {
+			pins = append(pins, s.pin)
+		}
+		if got := strings.Join(pins, " "); got != want {
+			t.Errorf("%s\npins = %q, want %q", code, got, want)
+		}
+		checkDataflow(t, code)
+	}
+}
+
+func TestApprovalPayloadKeysAreNotOptionPins(t *testing.T) {
+	_, df := flowOf(t, `stage("a"); const k = agent("klassifizieren", {});
+const ok = approve("finance", {role: k.email, ttl: 1}, {ttl: "2d"});`)
+	for pin, want := range map[string]string{
+		"a:role":      "lit(finance)",
+		"a:ttl":       "lit(2d)",
+		"a:data.role": "ref(a/agent:klassifizieren v:email)",
+		"a:data.ttl":  "lit(1)",
+	} {
+		if got := sinkShow(t, df, "a/approval:finance", pin); got != want {
+			t.Errorf("%s = %s, want %s", pin, got, want)
+		}
+	}
+	checkDataflow(t, `stage("a"); const k = agent("klassifizieren", {});
+const ok = approve("finance", {role: k.email, ttl: 1}, {ttl: "2d"});`)
+}
+
+func TestObjectKeysAreWhatTheObjectHolds(t *testing.T) {
+	pins := func(df *dataFlow) string {
+		var out []string
+		for _, s := range df.sinks {
+			if s.node == "a/agent:anschreiben" {
+				out = append(out, s.pin+"="+show(s.expr))
+			}
+		}
+		return strings.Join(out, " | ")
+	}
+	for name, c := range map[string]struct{ obj, want string }{
+		"repeated key, last wins": {`{a: k.email, a: 1}`, "a:a=lit(1)"},
+		"spread may overwrite":    {`{a: k.email, ...k}`, "a:a=expr(k.email) | a:#0=expr(...k)"},
+		"unnamed are numbered":    {`{...k, ...k, 0: 1}`, "a:#0=expr(...k) | a:#1=expr(...k) | a:#2=expr(0: 1)"},
+		"dots and hashes in keys": {`{a: k.betrag > 1, "a.0": 1, "#0": 2}`, "a:a=compare>(ref(a/agent:klassifizieren v:betrag), lit(1)) | a:a%2E0=lit(1) | a:%230=lit(2)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code := `stage("a"); const k = agent("klassifizieren", {}); agent("anschreiben", ` + c.obj + `);`
+			_, df := flowOf(t, code)
+			if got := pins(df); got != c.want {
+				t.Errorf("got  %s\nwant %s", got, c.want)
+			}
+			checkDataflow(t, code)
+		})
+	}
+}
+
+func TestReferencesAreScoped(t *testing.T) {
+	for name, c := range map[string]struct{ code, want string }{
+		"outside its block": {`stage("a");
+if (when("x", true)) { const j = agent("anschreiben", {}); }
+notify(j.text);`, "expr(j.text)"},
+		"inside its block": {`stage("a");
+if (when("x", true)) { const j = agent("anschreiben", {}); notify(j.text); }`, "ref(a/agent:anschreiben v:text)"},
+		"use before in the same block": {`stage("a");
+notify(k.betrag);
+const k = agent("klassifizieren", {});`, "expr(k.betrag)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, df := flowOf(t, c.code)
+			var got string
+			for _, s := range df.sinks {
+				if strings.Contains(s.node, "notify") && s.pin == "a:0" {
+					got = show(s.expr)
+				}
+			}
+			if got != c.want {
+				t.Errorf("got %s want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestEveryOtherBindingIsAVariable(t *testing.T) {
+	for name, c := range map[string]struct{ code, want string }{
+		"for header":               {"stage(\"a\");\nfor (let i = 0; i < 2; i++) {\n notify(i);\n}", "var(i [2])"},
+		"catch":                    {"stage(\"a\");\ntry { sleep(1); } catch (e) {\n notify(e);\n}", "var(e [2])"},
+		"parameter":                {"stage(\"a\");\nconst f = (p) => p;\nnotify(p);", "var(p [2])"},
+		"for of":                   {"stage(\"a\");\nfor (const x of [1]) {\n notify(x);\n}", "var(x [2])"},
+		"destructuring assignment": {"stage(\"a\");\nlet a = 1;\n[a] = [2];\nnotify(a);", "var(a [2 3])"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, df := flowOf(t, c.code)
+			var got string
+			for _, s := range df.sinks {
+				if strings.Contains(s.node, "notify") && s.pin == "a:0" {
+					got = show(s.expr)
+				}
+			}
+			if got != c.want {
+				t.Errorf("got %s want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// dataflowSeeds are scripts that once broke an id or a wire.
+var dataflowSeeds = []string{
+	`{return continueAsNew({0:0})}`,
+	`stage("a"); const k = agent("klassifizieren", {}); const ok = approve("finance", {role: k.email, ttl: 1}, {ttl: "2d"});`,
+	`stage("a"); const k = agent("klassifizieren", {}); agent("anschreiben", {a: k.betrag > 1, "a.0": 1, a: 2, ...k});`,
+	`stage("a"); const k = agent("klassifizieren", {}); k.betrag++; delete k.x; Object.assign(k, {}); for (k.a of []) {} ({x: k.b} = {x: 1}); notify(k);`,
 }

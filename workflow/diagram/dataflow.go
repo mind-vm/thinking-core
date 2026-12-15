@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dop251/goja/ast"
+	"github.com/dop251/goja/file"
 	"github.com/dop251/goja/token"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
@@ -59,6 +60,9 @@ type producer struct {
 	field string
 	whole bool // false for a destructured name
 	line  int
+	// from and to are the offsets (file.Idx) in which the name means this
+	// producer: after its declaration, inside the block that declares it.
+	from, to int
 	// folded is set for an approval whose when() the diagram drew as its own
 	// two ways out: the question is the node, so its value has no wire of
 	// its own there.
@@ -67,9 +71,10 @@ type producer struct {
 
 // constant is a top-level `const NAME = <literal>`.
 type constant struct {
-	name  string
-	value string
-	line  int
+	name     string
+	value    string
+	line     int
+	from, to int
 }
 
 // variable is a name the diagram cannot give one origin: declared with let or
@@ -171,13 +176,21 @@ type flow struct {
 	anchorAt map[Pos]string
 	nodes    map[string]*Node
 	decls    map[string][]decl
+	scopes   [][2]int
+	// written holds the names the script may change through a path the
+	// analysis does not follow; none of them is a wire.
+	written map[string]bool
 }
 
 type decl struct {
-	kind string // const, let, var
+	kind string // const, let, var, or param, catch, loop for the other places a name is bound
 	line int
 	init ast.Expression
 	pat  ast.BindingTarget
+	// from and to are where the declaration is in force: after it, inside its
+	// block. A use before it (the temporal dead zone) or outside the block is
+	// another name, or none.
+	from, to int
 }
 
 // analyzeDataflow reads the data flow of the script g was generated from.
@@ -204,6 +217,7 @@ func analyzeDataflow(code string, g *Graph) (df *dataFlow, err error) {
 		anchorAt: map[Pos]string{},
 		nodes:    map[string]*Node{},
 		decls:    map[string][]decl{},
+		written:  map[string]bool{},
 	}
 	for _, a := range g.anchors {
 		f.anchorAt[a.at] = a.id
@@ -212,6 +226,7 @@ func analyzeDataflow(code string, g *Graph) (df *dataFlow, err error) {
 		f.nodes[n.ID] = n
 	}
 	f.collectDecls()
+	f.findWrites()
 	f.findProducers()
 	f.findConsts()
 	f.findVariables()
@@ -220,18 +235,57 @@ func analyzeDataflow(code string, g *Graph) (df *dataFlow, err error) {
 	return f.df, nil
 }
 
+// The end of a node that ends in a non-ASCII name can lie past the source:
+// the parser measures a name in its own encoding, not in bytes. A span is
+// clamped to the source instead of failing the whole analysis for one odd
+// name; the text of such a node is then as long as the source allows.
+func (f *flow) clamp(i file.Idx) file.Idx {
+	if limit := file.Idx(len(f.b.src) + f.b.base); i > limit {
+		return limit
+	}
+	return i
+}
+
+func (f *flow) rawText(n ast.Node) string { return f.b.text(n.Idx0(), f.clamp(n.Idx1())) }
+
+func (f *flow) nodeText(n ast.Node) string { return clip(f.rawText(n)) }
+
+func (f *flow) srcOf(from, to file.Idx) Src { return f.b.srcOf(from, f.clamp(to)) }
+
 func (f *flow) line(n ast.Node) int { return f.b.pos(n.Idx0()).Line }
 
 // ---- names ----
 
 func (f *flow) collectDecls() {
+	// Block-level names live in the innermost block, loop or switch around
+	// them; the body is the outermost.
+	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.BlockStatement:
+			f.scopes = append(f.scopes, [2]int{int(x.LeftBrace), int(x.RightBrace) + 1})
+		case *ast.SwitchStatement, *ast.ForStatement, *ast.ForInStatement, *ast.ForOfStatement:
+			f.scopes = append(f.scopes, [2]int{int(n.Idx0()), int(n.Idx1())})
+		}
+		return true
+	})
 	add := func(kind string, list []*ast.Binding) {
 		for _, bd := range list {
 			line := f.line(bd)
+			from := int(bd.Idx1())
+			if bd.Initializer != nil {
+				from = int(bd.Initializer.Idx1())
+			}
+			_, to := f.scopeAt(int(bd.Idx0()))
 			patternNames(reflect.ValueOf(bd.Target), func(name string) {
-				f.decls[name] = append(f.decls[name], decl{kind: kind, line: line, init: bd.Initializer, pat: bd.Target})
+				f.decls[name] = append(f.decls[name], decl{kind: kind, line: line, init: bd.Initializer, pat: bd.Target, from: from, to: to})
 			})
 		}
+	}
+	other := func(kind string, at ast.Node, target any) {
+		line := f.line(at)
+		patternNames(reflect.ValueOf(target), func(name string) {
+			f.decls[name] = append(f.decls[name], decl{kind: kind, line: line})
+		})
 	}
 	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -239,6 +293,131 @@ func (f *flow) collectDecls() {
 			add(strings.ToLower(x.Token.String()), x.List)
 		case *ast.VariableStatement:
 			add("var", x.List)
+		case *ast.ForLoopInitializerLexicalDecl:
+			// The header of a for is not reached as a statement of its own.
+			add(strings.ToLower(x.LexicalDeclaration.Token.String()), x.LexicalDeclaration.List)
+		case *ast.ForLoopInitializerVarDeclList:
+			add("var", x.List)
+		case *ast.ForDeclaration:
+			other("loop", x, x.Target)
+		case *ast.ForIntoVar:
+			other("loop", x, x.Binding.Target)
+		case *ast.CatchStatement:
+			other("catch", x, x.Parameter)
+		case *ast.FunctionLiteral:
+			if x.ParameterList != nil {
+				other("param", x, x.ParameterList.List)
+				other("param", x, x.ParameterList.Rest)
+			}
+		case *ast.ArrowFunctionLiteral:
+			if x.ParameterList != nil {
+				other("param", x, x.ParameterList.List)
+				other("param", x, x.ParameterList.Rest)
+			}
+		}
+		return true
+	})
+}
+
+// scopeAt is the block, loop or switch that holds offset p, innermost first.
+func (f *flow) scopeAt(p int) (from, to int) {
+	from, to = 0, 1<<30
+	for _, s := range f.scopes {
+		if s[0] <= p && p < s[1] && s[0] >= from {
+			from, to = s[0], s[1]
+		}
+	}
+	return from, to
+}
+
+// pureMethods are the methods of the values a script reads that leave the
+// receiver alone. Every other method call on a chain rooted at a name may
+// change what it holds (push, sort, set, an author's own), and a name that may
+// change is no wire.
+var pureMethods = map[string]bool{
+	"toString": true, "toLowerCase": true, "toUpperCase": true, "trim": true, "trimStart": true, "trimEnd": true,
+	"slice": true, "substring": true, "substr": true, "charAt": true, "at": true, "indexOf": true, "lastIndexOf": true,
+	"includes": true, "startsWith": true, "endsWith": true, "split": true, "concat": true, "join": true,
+	"replace": true, "replaceAll": true, "padStart": true, "padEnd": true, "repeat": true, "localeCompare": true,
+	"toFixed": true, "toISOString": true, "map": true, "filter": true, "find": true, "findIndex": true,
+	"some": true, "every": true, "reduce": true, "flat": true, "flatMap": true, "keys": true, "values": true,
+	"entries": true, "get": true, "has": true,
+}
+
+// mutatingGlobals change the object they are given.
+var mutatingGlobals = map[string]bool{
+	"Object.assign": true, "Object.defineProperty": true, "Object.defineProperties": true,
+	"Object.setPrototypeOf": true, "Reflect.set": true, "Reflect.defineProperty": true,
+	"Reflect.deleteProperty": true, "Reflect.setPrototypeOf": true,
+}
+
+// findWrites collects the names a script may change after the call that made
+// them. A wire says "this input is that output", and a name whose parts the
+// script assigns, deletes, passes to its own function or to Object.assign no
+// longer says that. Anything a host function receives is not here: the pack
+// gets a copy of the data, and the diagram already trusts its calls.
+func (f *flow) findWrites() {
+	taint := func(n any) {
+		walkAST(reflect.ValueOf(n), func(x ast.Node) bool {
+			switch v := x.(type) {
+			case *ast.Identifier:
+				f.written[v.Name.String()] = true
+			case *ast.PropertyShort:
+				f.written[v.Name.Name.String()] = true
+			}
+			return true
+		})
+	}
+	// root is the identifier a member chain starts at.
+	root := func(e ast.Expression) string {
+		for {
+			switch x := e.(type) {
+			case *ast.DotExpression:
+				e = x.Left
+			case *ast.BracketExpression:
+				e = x.Left
+			case *ast.Identifier:
+				return x.Name.String()
+			default:
+				return ""
+			}
+		}
+	}
+	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignExpression:
+			taint(x.Left)
+			if id, ok := x.Right.(*ast.Identifier); ok {
+				// An alias can be written through.
+				f.written[id.Name.String()] = true
+			}
+		case *ast.Binding:
+			if id, ok := x.Initializer.(*ast.Identifier); ok {
+				f.written[id.Name.String()] = true
+			}
+		case *ast.UnaryExpression:
+			if x.Operator == token.INCREMENT || x.Operator == token.DECREMENT || x.Operator == token.DELETE {
+				taint(x.Operand)
+			}
+		case *ast.ForInStatement:
+			taint(x.Into)
+		case *ast.ForOfStatement:
+			taint(x.Into)
+		case *ast.NewExpression:
+			taint(x.ArgumentList)
+		case *ast.CallExpression:
+			if _, drawn := f.anchorAt[f.b.pos(x.LeftParenthesis)]; drawn {
+				return true
+			}
+			path, croot := calleePath(x)
+			if d, ok := x.Callee.(*ast.DotExpression); ok && !pureMethods[d.Identifier.Name.String()] {
+				if r := root(d.Left); r != "" {
+					f.written[r] = true
+				}
+			}
+			if croot == "" || f.g.scan.bound[croot] > 0 || mutatingGlobals[path] {
+				taint(x.ArgumentList)
+			}
 		}
 		return true
 	})
@@ -251,14 +430,14 @@ func (f *flow) collectDecls() {
 // same name elsewhere makes the name mean two things.
 func (f *flow) findProducers() {
 	if f.g.scan.bound["input"] == 0 {
-		f.df.producers["input"] = &producer{name: "input", node: inputNode, whole: true}
+		f.df.producers["input"] = &producer{name: "input", node: inputNode, whole: true, to: 1 << 30}
 	}
 	folded := map[string]bool{}
 	for _, w := range f.g.whens {
 		folded[w.Node] = true
 	}
 	for name, ds := range f.decls {
-		if len(ds) != 1 || f.g.scan.bound[name] != 1 || ds[0].kind != "const" {
+		if len(ds) != 1 || f.g.scan.bound[name] != 1 || ds[0].kind != "const" || f.written[name] {
 			continue
 		}
 		call, ok := ds[0].init.(*ast.CallExpression)
@@ -278,7 +457,7 @@ func (f *flow) findProducers() {
 				}
 				id = j
 			}
-			f.df.producers[name] = &producer{name: name, node: id, whole: true, line: ds[0].line, folded: n.Type == kindApproval && folded[id]}
+			f.df.producers[name] = &producer{name: name, node: id, whole: true, line: ds[0].line, from: ds[0].from, to: ds[0].to, folded: n.Type == kindApproval && folded[id]}
 		case *ast.ObjectPattern:
 			// Destructuring binds several names with one declaration: each is
 			// its own producer, on the field it names. Only an object value
@@ -287,9 +466,12 @@ func (f *flow) findProducers() {
 				continue
 			}
 			if field, ok := patternField(pat, name); ok {
-				f.df.producers[name] = &producer{name: name, node: id, field: field, line: ds[0].line}
+				f.df.producers[name] = &producer{name: name, node: id, field: field, line: ds[0].line, from: ds[0].from, to: ds[0].to}
 			}
 		}
+	}
+	if f.written["input"] {
+		delete(f.df.producers, "input")
 	}
 }
 
@@ -328,10 +510,9 @@ func patternField(p *ast.ObjectPattern, name string) (string, bool) {
 			if !isID || id.Name.String() != name || x.Computed {
 				continue
 			}
-			switch k := x.Key.(type) {
-			case *ast.Identifier:
-				return k.Name.String(), true
-			case *ast.StringLiteral:
+			// The parser gives a pattern's key as a string literal, even
+			// when it is written as a name.
+			if k, ok := x.Key.(*ast.StringLiteral); ok {
 				return k.Value.String(), true
 			}
 		}
@@ -347,7 +528,11 @@ func (f *flow) findConsts() {
 		if d.kind != "const" || d.count != 1 || f.g.scan.bound[name] != 1 || d.init == nil || !scalarLiteral(d.init) {
 			continue
 		}
-		f.df.consts[name] = &constant{name: name, value: f.b.text(d.init.Idx0(), d.init.Idx1()), line: f.line(d.init)}
+		if f.written[name] {
+			continue
+		}
+		f.df.consts[name] = &constant{name: name, value: f.rawText(d.init), line: f.line(d.init),
+			from: int(d.init.Idx1()), to: int(f.body.RightBrace)}
 	}
 }
 
@@ -383,10 +568,18 @@ func (f *flow) findVariables() {
 		}
 	}
 	set := func(e ast.Expression, at ast.Node) {
-		if id, ok := e.(*ast.Identifier); ok {
-			if _, tracked := lines[id.Name.String()]; tracked {
-				lines[id.Name.String()] = append(lines[id.Name.String()], f.line(at))
-			}
+		// A destructuring assignment sets every name in its pattern.
+		if _, plain := e.(*ast.Identifier); !plain {
+			patternNames(reflect.ValueOf(e), func(name string) {
+				if _, tracked := lines[name]; tracked {
+					lines[name] = append(lines[name], f.line(at))
+				}
+			})
+			return
+		}
+		name := e.(*ast.Identifier).Name.String()
+		if _, tracked := lines[name]; tracked {
+			lines[name] = append(lines[name], f.line(at))
 		}
 	}
 	walkAST(reflect.ValueOf(f.body), func(n ast.Node) bool {
@@ -511,10 +704,16 @@ func (f *flow) endSink(st ast.Statement, arg ast.Expression) {
 	if arg == nil {
 		return
 	}
+	// continueAsNew's argument is the end node's input through the call
+	// itself, which callSinks feeds; feeding it here too would put one pin
+	// on the node twice.
+	if c, ok := arg.(*ast.CallExpression); ok && calleeName(c) == "continueAsNew" {
+		return
+	}
 	want := span{f.b.pos(st.Idx0()), f.b.pos(st.Idx1())}
 	for _, c := range f.g.codes {
 		if c.span == want && f.nodes[c.id] != nil && f.nodes[c.id].Type == kindEnd {
-			f.objectSinks(c.id, arg)
+			f.objectSinks(c.id, arg, "a:")
 			return
 		}
 	}
@@ -547,14 +746,16 @@ func (f *flow) callSinks(c *ast.CallExpression) {
 	switch n.Type {
 	case kindAgent:
 		if a := arg(1); a != nil {
-			f.objectSinks(id, a)
+			f.objectSinks(id, a, "a:")
 		}
 	case kindApproval:
 		if a := arg(0); a != nil {
 			f.addSink(id, "a:role", a)
 		}
 		if a := arg(1); a != nil {
-			f.objectSinks(id, a)
+			// Under "data." because a payload key named role or ttl would
+			// otherwise land on the pin of the option that is not it.
+			f.objectSinks(id, a, "a:data.")
 		}
 		opt(2, "ttl", "a:ttl")
 	case kindFork:
@@ -577,29 +778,83 @@ func (f *flow) callSinks(c *ast.CallExpression) {
 	case kindEnd:
 		// continueAsNew: the next run's input is what the node takes.
 		if a := arg(0); a != nil {
-			f.objectSinks(id, a)
+			f.objectSinks(id, a, "a:")
 		}
 	}
 }
 
-// objectSinks gives each key of an object written out its own pin; a value
-// that is not one object literal is one pin for the whole.
-func (f *flow) objectSinks(node string, e ast.Expression) {
+// objectSinks gives each key of an object written out its own pin under
+// prefix; a value that is not one object literal is one pin for the whole.
+//
+// The pins say what the object has, not what was written: a key written twice
+// is its last value (the earlier one is gone, so no wire to it), a spread or
+// computed key may overwrite any key before it (so those keys keep their
+// text but lose their wires), and what has no name the script gave is
+// numbered "#0", "#1" so two of them never share a pin.
+func (f *flow) objectSinks(node string, e ast.Expression, prefix string) {
 	o, ok := e.(*ast.ObjectLiteral)
 	if !ok {
-		f.addSink(node, "a:", e)
+		f.addSink(node, strings.TrimSuffix(prefix, "."), e)
 		return
 	}
+	type entry struct {
+		key string
+		val ast.Expression
+		p   ast.Property
+	}
+	var es []entry
 	for _, p := range o.Value {
-		if k, v := f.keyed(p); v != nil {
-			f.addSink(node, "a:"+k, v)
+		k, v := f.keyed(p)
+		if k == "" {
+			v = nil
+		}
+		es = append(es, entry{k, v, p})
+	}
+	last := map[string]int{}
+	for i, x := range es {
+		if x.val != nil {
+			last[x.key] = i
+		}
+	}
+	unnamed, anyAfter := 0, make([]bool, len(es)+1)
+	for i := len(es) - 1; i >= 0; i-- {
+		anyAfter[i] = anyAfter[i+1] || es[i].val == nil
+	}
+	for i, x := range es {
+		pin := ""
+		switch {
+		case x.val == nil:
+			pin = prefix + "#" + strconv.Itoa(unnamed)
+			unnamed++
+		case last[x.key] != i:
+			continue
+		default:
+			pin = prefix + escapeKey(x.key)
+		}
+		if x.val == nil || anyAfter[i+1] {
+			// Text without inputs: the diagram cannot say this value is the
+			// one the pin ends up holding.
+			n := ast.Node(x.p)
+			if x.val != nil {
+				n = x.val
+			}
+			text := f.nodeText(n)
+			if _, spread := x.p.(*ast.SpreadElement); spread {
+				// The parser's span starts after the dots.
+				text = "..." + text
+			}
+			f.df.sinks = append(f.df.sinks, &sink{node: node, pin: pin, line: f.line(n),
+				expr: &expr{id: sinkID(node, pin), kind: exprExpr, text: text, src: f.srcOf(n.Idx0(), n.Idx1())}})
 			continue
 		}
-		// A spread, a computed key or a method: what it adds is not a name the
-		// script gave, so the pin is the whole and nothing is wired to it.
-		f.df.sinks = append(f.df.sinks, &sink{node: node, pin: "a:", line: f.line(p),
-			expr: &expr{id: sinkID(node, "a:"), kind: exprExpr, text: f.b.nodeText(p), src: f.b.srcOf(p.Idx0(), p.Idx1())}})
+		f.addSink(node, pin, x.val)
 	}
+}
+
+// escapeKey makes an object key safe inside a pin and the ids built on it: "."
+// and "#" are what separate the parts of a data node's id.
+func escapeKey(k string) string {
+	return strings.ReplaceAll(escapeID(k), ".", "%2E")
 }
 
 // keyed is the name and value of a plain `key: value` or `key` property.
@@ -637,20 +892,21 @@ var comparisons = map[token.Token]bool{
 // expr builds the tree under a pin from the closed list: comparison, not,
 // and/or, default, duration, a literal. Everything else is one "Ausdruck".
 func (f *flow) expr(e ast.Expression, id string, depth int) *expr {
-	out := &expr{id: id, text: f.b.nodeText(e), src: f.b.srcOf(e.Idx0(), e.Idx1())}
+	out := &expr{id: id, text: f.nodeText(e), src: f.srcOf(e.Idx0(), e.Idx1())}
 	node := func(kind, op string, ops ...ast.Expression) *expr {
+		// Only an operator costs depth: a value at the limit is still a value.
+		if depth >= maxExprDepth {
+			return f.opaque(out, e)
+		}
 		out.kind, out.op = kind, op
 		for i, o := range ops {
 			out.inputs = append(out.inputs, f.expr(o, id+"."+strconv.Itoa(i), depth+1))
 		}
 		return out
 	}
-	if depth >= maxExprDepth {
-		return f.opaque(out, e)
-	}
 	switch x := e.(type) {
 	case *ast.NumberLiteral, *ast.StringLiteral, *ast.BooleanLiteral, *ast.NullLiteral:
-		out.kind, out.value = exprLiteral, f.b.text(e.Idx0(), e.Idx1())
+		out.kind, out.value = exprLiteral, f.rawText(e)
 		if s, ok := x.(*ast.StringLiteral); ok {
 			out.value = s.Value.String()
 		}
@@ -663,7 +919,7 @@ func (f *flow) expr(e ast.Expression, id string, depth int) *expr {
 	case *ast.UnaryExpression:
 		switch {
 		case scalarLiteral(x):
-			out.kind, out.value = exprLiteral, f.b.text(e.Idx0(), e.Idx1())
+			out.kind, out.value = exprLiteral, f.rawText(e)
 			return out
 		case x.Operator == token.NOT && !x.Postfix:
 			return node(exprNot, "!", x.Operand)
@@ -717,24 +973,36 @@ func (f *flow) opaque(out *expr, e ast.Expression) *expr {
 		out.inputs = append(out.inputs, r)
 	}
 	try := func(x ast.Expression) bool {
-		r := f.reference(x, &expr{text: f.b.nodeText(x), src: f.b.srcOf(x.Idx0(), x.Idx1())})
+		r := f.reference(x, &expr{text: f.nodeText(x), src: f.srcOf(x.Idx0(), x.Idx1())})
 		if r != nil {
 			add(r)
 		}
 		return r != nil
 	}
-	walkAST(reflect.ValueOf(e), func(n ast.Node) bool {
+	var visit func(n ast.Node) bool
+	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SpreadElement:
 			// What a spread adds is not a name the script gave.
 			return false
+		case *ast.CallExpression:
+			// `k.email.toLowerCase()` reads email: the method is the
+			// call, not a field of the output.
+			if d, ok := x.Callee.(*ast.DotExpression); ok {
+				if !try(d.Left) {
+					walkAST(reflect.ValueOf(d.Left), visit)
+				}
+				walkAST(reflect.ValueOf(x.ArgumentList), visit)
+				return false
+			}
 		case *ast.Identifier, *ast.DotExpression:
 			return !try(x.(ast.Expression))
 		case *ast.PropertyShort:
 			try(&x.Name)
 		}
 		return !isFunc(n)
-	})
+	}
+	walkAST(reflect.ValueOf(e), visit)
 	return out
 }
 
@@ -757,13 +1025,15 @@ func (f *flow) reference(e ast.Expression, out *expr) *expr {
 		return nil
 	}
 	name := id.Name.String()
+	at := int(id.Idx0())
+	in := func(from, to int) bool { return from <= at && at < to }
 	rest := func(from int) string {
 		if from >= len(names) {
 			return ""
 		}
 		return "." + strings.Join(names[from:], ".")
 	}
-	if p := f.df.producers[name]; p != nil {
+	if p := f.df.producers[name]; p != nil && in(p.from, p.to) {
 		out.kind, out.producer, out.name = exprRef, p, name
 		if p.whole {
 			if len(names) > 0 {
@@ -774,7 +1044,7 @@ func (f *flow) reference(e ast.Expression, out *expr) *expr {
 		}
 		return out
 	}
-	if c := f.df.consts[name]; c != nil && len(names) == 0 {
+	if c := f.df.consts[name]; c != nil && len(names) == 0 && in(c.from, c.to) {
 		out.kind, out.name, out.value = exprConst, name, c.value
 		return out
 	}
