@@ -425,6 +425,11 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/proposals/{id}[?format=mermaid]` | the Vorlage a person reads: criteria with outcome, scenarios as stories, diff, widened rights, diagram, coverage, counter-tests; `format=mermaid` is the draft's diagram as text. Role `author` or `publisher` |
 | `POST /v1/proposals/{id}/publish` | the next version of the definition, in one transaction with the case closing; `200`. Role `publisher`, never together with `author`, and not the proposer; `409` unless `ready`, or when the base version moved (the proposal becomes `stale`) |
 | `POST /v1/proposals/{id}/decline` | `{reason}`; `200`; the case stays open. Role `publisher` |
+| `POST /v1/workflows/{id}/edits` | `{base_version, code_hash, edits: [{op, node, ...}]}` (up to 10; `code_hash` is the `meta.code_hash` of the diagram you edited); `201 {case, edit, diagram, changes, next, proposal?}`: the edit lands in a case of its own, `diagram` is the draft's with `data.edits`. `422 {error, code, node, index}` for an edit the diagram refuses; `409` for a base that is not the latest or a changed hash. Role `author`; recorded `via: api`. `Idempotency-Key` makes a retry the same edit |
+| `POST /v1/authoring/cases/{id}/edits` | `{code_hash, edits}`, a follow-up to the diagram case; `code_hash` is the draft's. Same answers. Role `author` |
+| `POST /v1/authoring/cases/{id}/edits/propose` | `{code_hash}` of the latest edit; `201`, the proposal (`checking`), by the same rules as `/proposals`. Role `author` |
+| `POST /v1/authoring/cases/{id}/scenarios/withdraw` | `{names}`, carried scenarios only and only before the confirmation; `200`, the case. Role `author` |
+| `GET /v1/authoring/cases/{id}/diagram` | the diagram case's current draft with `data.edits` and `meta.code_hash`. Role `author` or `publisher` |
 | `POST /v1/authoring/cases/{id}/close` | `200`; a publisher, the tenant token or the one who opened the case |
 | `GET /healthz` | no token |
 

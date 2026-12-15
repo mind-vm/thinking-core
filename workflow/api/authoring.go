@@ -53,6 +53,7 @@ func (s *Server) authoringRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/proposals/{id}", reader(s.getProposal))
 	mux.HandleFunc("POST /v1/proposals/{id}/publish", publisher(s.publishProposal))
 	mux.HandleFunc("POST /v1/proposals/{id}/decline", publisher(s.declineProposal))
+	s.editRoutes(mux, author, reader)
 }
 
 // roleGuard lets the tenant token and the named roles through. With noAuthor
