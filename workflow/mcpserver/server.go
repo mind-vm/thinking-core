@@ -62,6 +62,7 @@ type engineAPI interface {
 	GetDefinition(ctx context.Context, tenantID, id string, version int) (workflow.Definition, error)
 	Diagram(ctx context.Context, tenantID, id string, version int) (diagram.Envelope, error)
 	DiagramMermaid(ctx context.Context, tenantID, id string, version int) (string, error)
+	Blueprint(ctx context.Context, tenantID, id string, version int) (diagram.BlueprintEnvelope, error)
 	ListAgents(ctx context.Context, tenantID string, f workflow.AgentFilter) ([]workflow.Agent, error)
 	AgentCounts(ctx context.Context, tenantID, definition string) (workflow.AgentCounts, error)
 	Get(ctx context.Context, tenantID, agentID string) (workflow.Agent, error)

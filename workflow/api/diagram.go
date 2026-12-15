@@ -19,8 +19,17 @@ func (s *Server) getDiagram(w http.ResponseWriter, r *http.Request) {
 		version = n
 	}
 	format := r.URL.Query().Get("format")
-	if format != "" && format != "flowjson" && format != "mermaid" {
-		writeError(w, http.StatusBadRequest, `format must be "flowjson" or "mermaid"`)
+	if !validDiagramFormat(format) {
+		writeError(w, http.StatusBadRequest, diagramFormatMsg)
+		return
+	}
+	if format == "blueprint" {
+		env, err := s.eng.Blueprint(r.Context(), tenantOf(r), r.PathValue("id"), version)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, env)
 		return
 	}
 	if format == "mermaid" {
@@ -39,4 +48,10 @@ func (s *Server) getDiagram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, env)
+}
+
+const diagramFormatMsg = `format must be "flowjson", "mermaid" or "blueprint"`
+
+func validDiagramFormat(f string) bool {
+	return f == "" || f == "flowjson" || f == "mermaid" || f == "blueprint"
 }

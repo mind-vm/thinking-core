@@ -3,11 +3,13 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -34,6 +36,15 @@ func putLead(t *testing.T, e *env) {
 			t.Fatal(err)
 		}
 		delete(def, "id")
+		// A map re-marshals its keys sorted; the schema's own order is what
+		// the Blueprint's pins follow, so it goes through as written.
+		var schema struct {
+			Output json.RawMessage `json:"output_schema"`
+		}
+		_ = json.Unmarshal(raw, &schema)
+		if len(schema.Output) > 0 {
+			def["output_schema"] = schema.Output
+		}
 		if f, ok := def["code_file"].(string); ok {
 			code, err := os.ReadFile(filepath.Join(leadDir, f))
 			if err != nil {
@@ -215,5 +226,120 @@ return { b };`
 	}
 	if len(second.Diagram.Nodes) != 3 || second.Diagram.Nodes[0].Data["label"] == "changed" {
 		t.Errorf("the cache was written through: %+v", second.Diagram.Nodes[0])
+	}
+}
+
+// fieldsOf lists every inline field of a Blueprint as "node pin=initial".
+func fieldsOf(bp diagram.Blueprint) []string {
+	var out []string
+	for _, n := range bp.Nodes {
+		for _, f := range n.Data.Fields {
+			out = append(out, fmt.Sprintf("%s %s=%v", n.ID, f.Pin, f.Initial))
+		}
+	}
+	return out
+}
+
+// The Blueprint over HTTP: the envelope carries blueprint_version, the lead
+// example's four editable values are its fields, and the pins of the agent
+// node come from the pinned version's output_schema (the engine, not the
+// generator's caller, is what reads it).
+func TestBlueprintOverHTTP(t *testing.T) {
+	e := leadEnv(t)
+	putLead(t, e)
+
+	var env diagram.BlueprintEnvelope
+	if code := e.call(e.tokenA, "GET", "/v1/workflows/rechnungsfreigabe/diagram?format=blueprint", nil, &env); code != http.StatusOK {
+		t.Fatalf("GET blueprint = %d", code)
+	}
+	if env.Meta.BlueprintVersion != 1 || env.Meta.DiagramVersion != diagram.DiagramVersion ||
+		env.Meta.Workflow != "rechnungsfreigabe" || env.Meta.Version != 1 || env.Meta.CodeHash == "" {
+		t.Errorf("meta = %+v", env.Meta)
+	}
+	wantFields := []string{
+		"#const:LIMIT v=10000",
+		"#zahlung/wait:signal zahlungseingang#timeout a:1=30d",
+		"prüfung/approval:finance a:ttl=2d",
+		"rechnung/fork:1 a:timeout=10m",
+	}
+	got := fieldsOf(env.Blueprint)
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, wantFields) {
+		t.Errorf("fields = %q, want %q", got, wantFields)
+	}
+
+	// The klassifizieren node's output pins are the schema's, in its order.
+	var pins []string
+	for _, n := range env.Blueprint.Nodes {
+		if n.ID == "/agent:klassifizieren" {
+			for _, p := range n.Data.Pins {
+				if p.Kind == "source" && strings.HasPrefix(p.ID, "v:") {
+					pins = append(pins, p.ID)
+				}
+			}
+		}
+	}
+	if strings.Join(pins, ",") != "v:kunde,v:betrag,v:email,v:" {
+		t.Errorf("klassifizieren output pins = %v", pins)
+	}
+
+	// The explicit version is the same Blueprint; an unknown format names all three values.
+	var v1 diagram.BlueprintEnvelope
+	if code := e.call(e.tokenA, "GET", "/v1/workflows/rechnungsfreigabe/diagram?format=blueprint&version=1", nil, &v1); code != http.StatusOK || !reflect.DeepEqual(v1, env) {
+		t.Errorf("?version=1 = %d, equal=%v", code, reflect.DeepEqual(v1, env))
+	}
+	for _, tc := range []struct {
+		token, path string
+		want        int
+		msg         string
+	}{
+		{e.tokenA, "/v1/workflows/rechnungsfreigabe/diagram?format=svg", 400, `"flowjson", "mermaid" or "blueprint"`},
+		{e.tokenA, "/v1/workflows/klassifizieren/diagram?format=blueprint", 400, "klassifizieren is an agent, not a workflow"},
+		{e.tokenA, "/v1/workflows/nobody/diagram?format=blueprint", 404, ""},
+		{e.tokenA, "/v1/workflows/rechnungsfreigabe/diagram?format=blueprint&version=9", 404, ""},
+		{e.tokenB, "/v1/workflows/rechnungsfreigabe/diagram?format=blueprint", 404, ""},
+		{"", "/v1/workflows/rechnungsfreigabe/diagram?format=blueprint", 401, ""},
+	} {
+		var out map[string]string
+		if code := e.call(tc.token, "GET", tc.path, nil, &out); code != tc.want || !strings.Contains(out["error"], tc.msg) {
+			t.Errorf("%s = %d %v, want %d containing %q", tc.path, code, out, tc.want, tc.msg)
+		}
+	}
+}
+
+// Two workflows with the same code and agents whose packs only differ in a
+// name that contains the old cache-key suffix and separators must not share a
+// rendering, in either order of first request and in every format.
+func TestDiagramCacheKeysAreUnambiguous(t *testing.T) {
+	for _, order := range [][2]string{{"wa", "wb"}, {"wb", "wa"}} {
+		mk := func(name string) agentloop.Capability {
+			return agentloop.Capability{Name: name, Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) { return nil, nil }}
+		}
+		e := newEnvWith(t, func(o *workflow.Options) {
+			for _, n := range []string{"x", "x|blueprint", "a", "b", "a,b"} {
+				o.Capabilities[n] = mk(n)
+			}
+		}, false, 0)
+		code := `const a = crm.lookup(input.id); return { a };`
+		packs := map[string][]string{"wa": {"x"}, "wb": {"x|blueprint"}}
+		packs2 := map[string][]string{"wa": {"a", "b"}, "wb": {"a,b"}}
+		for _, ps := range []map[string][]string{packs, packs2} {
+			for _, n := range []string{"wa", "wb"} {
+				var out map[string]any
+				if c := e.call(e.tokenA, "PUT", "/v1/definitions/"+n, map[string]any{"kind": "workflow", "code": code, "packs": ps[n]}, &out); c != http.StatusCreated {
+					t.Fatalf("PUT %s = %d %v", n, c, out)
+				}
+			}
+			for _, n := range order {
+				var bp diagram.BlueprintEnvelope
+				if c := e.call(e.tokenA, "GET", "/v1/workflows/"+n+"/diagram?format=blueprint", nil, &bp); c != 200 || bp.Meta.Workflow != n || len(bp.Blueprint.Nodes) == 0 {
+					t.Errorf("%v %s blueprint = %d %+v", order, n, c, bp.Meta)
+				}
+				var env diagram.Envelope
+				if c := e.call(e.tokenA, "GET", "/v1/workflows/"+n+"/diagram", nil, &env); c != 200 || env.Meta.Workflow != n || len(env.Diagram.Nodes) == 0 {
+					t.Errorf("%v %s flowjson = %d", order, n, c)
+				}
+			}
+		}
 	}
 }

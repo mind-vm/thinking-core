@@ -34,7 +34,10 @@ func CodeHash(code string) string {
 func DiagramOptions(o Options, d Definition, agents map[string]Definition) diagram.Options {
 	opt := diagram.Options{Agents: map[string]diagram.AgentInfo{}, Effects: map[string]bool{}}
 	for name := range d.Agents {
-		opt.Agents[name] = diagram.AgentInfo{Description: agents[name].Description}
+		// The output schema is what the Blueprint names an agent's output pins
+		// after; the FlowJSON ignores it, so it is no part of the cache key
+		// beyond the pinned version the key already holds.
+		opt.Agents[name] = diagram.AgentInfo{Description: agents[name].Description, Output: agents[name].OutputSchema}
 	}
 	for _, p := range d.Packs {
 		if _, ok := o.Effects[p]; ok {
@@ -52,13 +55,30 @@ func DiagramOf(o Options, d Definition, agents map[string]Definition) (*diagram.
 		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
 	g, err := diagram.Generate(d.Code, DiagramOptions(o, d, agents))
-	if errors.Is(err, diagram.ErrInternal) {
-		return nil, fmt.Errorf("workflow: definition %s: %w", d.ID, err)
-	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
+		return nil, diagramErr(d, err)
 	}
 	return g, nil
+}
+
+// BlueprintOf is DiagramOf for the Blueprint projection (ADR-0038), with the
+// same refusals: the CLI's offline mode and the engine share it.
+func BlueprintOf(o Options, d Definition, agents map[string]Definition) (*diagram.Blueprint, error) {
+	if d.Kind != KindWorkflow {
+		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
+	}
+	bp, err := diagram.BlueprintOf(d.Code, DiagramOptions(o, d, agents))
+	if err != nil {
+		return nil, diagramErr(d, err)
+	}
+	return bp, nil
+}
+
+func diagramErr(d Definition, err error) error {
+	if errors.Is(err, diagram.ErrInternal) {
+		return fmt.Errorf("workflow: definition %s: %w", d.ID, err)
+	}
+	return fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 }
 
 // diagramCacheMax bounds the cache; a flush when it is reached is cheaper than
@@ -69,7 +89,12 @@ const diagramCacheMax = 256
 // graph, so what a caller receives cannot be written through into the cache.
 type renderedDiagram struct {
 	flowjson []byte // the envelope with an empty Meta
-	mermaid  string
+	// blueprint is the Blueprint envelope with an empty Meta. It lives in its
+	// own cache (Engine.blueprints), not beside the graph: a Blueprint the
+	// generator cannot build must not take the FlowJSON down with it, a FlowJSON
+	// read pays nothing for it, and no key suffix can collide with a pack name.
+	blueprint []byte
+	mermaid   string
 	// graph is for the engine's own readers that only look at it (the state
 	// of an instance, which locates calls in it). Nothing that leaves the
 	// engine carries it.
@@ -111,6 +136,29 @@ func (e *Engine) renderDiagram(ctx context.Context, tenantID string, d Definitio
 		return renderedDiagram{}, diagram.Meta{}, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
 	meta := diagram.Meta{Workflow: d.ID, Version: d.Version, CodeHash: d.CodeHash}
+	key := diagramKey(tenantID, d)
+	if r, ok := e.diagrams.get(key); ok {
+		return r, meta, nil
+	}
+	agents, err := e.pinnedAgents(ctx, tenantID, d)
+	if err != nil {
+		return renderedDiagram{}, diagram.Meta{}, err
+	}
+	g, err := DiagramOf(e.opts, d, agents)
+	if err != nil {
+		return renderedDiagram{}, diagram.Meta{}, err
+	}
+	raw, err := json.Marshal(g.Envelope(diagram.Meta{}))
+	if err != nil {
+		return renderedDiagram{}, diagram.Meta{}, err
+	}
+	r := renderedDiagram{flowjson: raw, mermaid: g.Mermaid(), graph: g}
+	e.diagrams.put(key, r)
+	return r, meta, nil
+}
+
+// diagramKey names what a rendering depends on.
+func diagramKey(tenantID string, d Definition) string {
 	// The code hash alone is not the key: the same code under other pinned
 	// agents has other descriptions, and under other packs naming an effect
 	// another node kind. Pinned versions are immutable, so what is read now is
@@ -125,29 +173,23 @@ func (e *Engine) renderDiagram(ctx context.Context, tenantID string, d Definitio
 	for _, n := range names {
 		key.WriteString("|" + n + "@" + strconv.Itoa(d.Agents[n]))
 	}
-	key.WriteString("|" + strings.Join(d.Packs, ","))
-	if r, ok := e.diagrams.get(key.String()); ok {
-		return r, meta, nil
-	}
-	agents := make(map[string]Definition, len(names))
-	for _, n := range names {
-		a, err := loadDefinition(ctx, e.pool, tenantID, n, d.Agents[n])
+	// JSON, not a join: a pack named "a,b" must not equal the packs a and b.
+	packs, _ := json.Marshal(d.Packs)
+	key.WriteString("|" + string(packs))
+	return key.String()
+}
+
+// pinnedAgents loads the agent versions d pins.
+func (e *Engine) pinnedAgents(ctx context.Context, tenantID string, d Definition) (map[string]Definition, error) {
+	agents := make(map[string]Definition, len(d.Agents))
+	for n, v := range d.Agents {
+		a, err := loadDefinition(ctx, e.pool, tenantID, n, v)
 		if err != nil {
-			return renderedDiagram{}, diagram.Meta{}, err
+			return nil, err
 		}
 		agents[n] = a
 	}
-	g, err := DiagramOf(e.opts, d, agents)
-	if err != nil {
-		return renderedDiagram{}, diagram.Meta{}, err
-	}
-	raw, err := json.Marshal(g.Envelope(diagram.Meta{}))
-	if err != nil {
-		return renderedDiagram{}, diagram.Meta{}, err
-	}
-	r := renderedDiagram{flowjson: raw, mermaid: g.Mermaid(), graph: g}
-	e.diagrams.put(key.String(), r)
-	return r, meta, nil
+	return agents, nil
 }
 
 // Diagram is the FlowJSON envelope of one version of a workflow, derived from
@@ -174,4 +216,42 @@ func (e *Engine) Diagram(ctx context.Context, tenantID, id string, version int) 
 func (e *Engine) DiagramMermaid(ctx context.Context, tenantID, id string, version int) (string, error) {
 	r, _, err := e.diagramOf(ctx, tenantID, id, version)
 	return r.mermaid, err
+}
+
+// Blueprint is the Blueprint envelope (ADR-0038) of one version of a workflow,
+// derived from its stored code and cached like Diagram. Version 0 is the
+// latest published. The envelope is the caller's own.
+func (e *Engine) Blueprint(ctx context.Context, tenantID, id string, version int) (diagram.BlueprintEnvelope, error) {
+	d, err := e.GetDefinition(ctx, tenantID, id, version)
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	if d.Kind != KindWorkflow {
+		return diagram.BlueprintEnvelope{}, invalidf("definition %s is an agent, not a workflow", d.ID)
+	}
+	key := diagramKey(tenantID, d)
+	r, ok := e.blueprints.get(key)
+	if !ok {
+		agents, err := e.pinnedAgents(ctx, tenantID, d)
+		if err != nil {
+			return diagram.BlueprintEnvelope{}, err
+		}
+		bp, err := BlueprintOf(e.opts, d, agents)
+		if err != nil {
+			return diagram.BlueprintEnvelope{}, err
+		}
+		raw, err := json.Marshal(bp.Envelope(diagram.Meta{}))
+		if err != nil {
+			return diagram.BlueprintEnvelope{}, err
+		}
+		r = renderedDiagram{blueprint: raw}
+		e.blueprints.put(key, r)
+	}
+	var env diagram.BlueprintEnvelope
+	if err := json.Unmarshal(r.blueprint, &env); err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	// As in Diagram: the version it belongs to is this call's.
+	env.Meta.Workflow, env.Meta.Version, env.Meta.CodeHash = d.ID, d.Version, d.CodeHash
+	return env, nil
 }

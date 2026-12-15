@@ -333,14 +333,19 @@ function, and no capability is built to find out. What the diagram cannot know
 is which of them are effects, so **the API server and the worker must be given
 the same `Effects`**: a server without them draws `notify` as a plain step while
 the worker delivers it as an effect. `workflow diagram --file def.json
-[--definitions dir] [--format flowjson|mermaid] [--out file]` works offline
+[--definitions dir] [--format flowjson|mermaid|blueprint] [--out file]` works offline
 (the directory supplies the agents' descriptions); with `--tenant ID
 --definition X [--version N]` it reads the stored version. Both need a binary
 built with the host's effects, as `serve` does.
 
 The Mermaid rendering shows the values the diagram lets you edit (a
 threshold, a deadline) as a second line of the node, so an edit changes the
-picture; FlowJSON is unchanged.
+picture; FlowJSON is unchanged. `--format blueprint` (HTTP `format=blueprint`,
+MCP `diagram` with `format: blueprint`) is the same code as a Blueprint
+([ADR-0038](../docs/adr/0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md)):
+exec nodes as in FlowJSON plus data nodes, pins (an agent's output pins come
+from its pinned `output_schema`) and `fields` for the editable values, in an
+envelope `{meta (with blueprint_version), blueprint}`.
 
 **Diagram edits.** A node of the diagram lists under `data.edits` what a
 customer may change there: a threshold (`set_threshold`), a deadline
@@ -401,7 +406,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/definitions/{id}`, `/versions/{v}` | one version, with `code` and `code_hash`; the latest without a version |
 | `GET /v1/me` | who the bearer is: `{name, admin, roles, tenant: {id, name}}`; the tenant token is `tenant` (or `tenant:<X-Actor>`) with `admin: true` and no roles; never the token; any authenticated caller |
 | `GET /v1/workflows` | the tenant's workflows (not agents), ordered by id: `{workflows: [{id, description, version, code_hash, published_at (UTC), open_case}]}`; `open_case` is true while an authoring case for it is not closed; any authenticated caller, like the diagram |
-| `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default) or Mermaid text (`text/plain`); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
+| `GET /v1/workflows/{id}/diagram?version=N&format=flowjson\|mermaid\|blueprint` | the workflow's diagram, derived from its stored code (ADR-0029): a FlowJSON envelope `{meta, diagram}` (default), Mermaid text (`text/plain`) or the Blueprint envelope `{meta (blueprint_version), blueprint}` (ADR-0038); the latest version without `version`; `404` unknown, `400` for an agent ("definition X is an agent, not a workflow") |
 | `GET /v1/workflows/instances/{id}/flowit-state` | where an instance stands, on the diagram of the version it is pinned to, in the shape of Flowit's `setStatuses`: `{code_hash, nodes: {id: {status, message?, badge?}}, edges: {id: status}}`. Every node is listed (`idle` included, so a client can reset); only edges with a status are. Folded from the current run's events (ADR-0029); `404` unknown, another tenant's, or not a workflow instance |
 | `GET /v1/workflows/instances/{id}/flowit` | the same state as a live Flowit run stream (SSE, `data:` frames only, no `event:` line): `run.start`, the current picture, then `node.status`/`edge.status` on every change; `run.end`, or `run.error` (`failed: <node ids>`, `stopped`) once the instance is finished and nothing is still queued (waits at most 30 s for a last effect). `?runId=` is echoed; a reconnect (`Last-Event-ID`) to a finished instance is `204` |
 | `POST /v1/agents` | `{definition, version?, message, initial_state?}` starts an agent; a workflow takes `input` (any JSON) instead of `message`, and optionally a `key` (its business key, shown as `correlation_key`; `409` while a live instance of the definition has it); `201` |
@@ -451,7 +456,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/authoring/cases/{id}/edits` | `{code_hash, edits}`, a follow-up to the diagram case; `code_hash` is the draft's. Same answers. Role `author` |
 | `POST /v1/authoring/cases/{id}/edits/propose` | `{code_hash}` of the latest edit; `201`, the proposal (`checking`), by the same rules as `/proposals`. Role `author` |
 | `POST /v1/authoring/cases/{id}/scenarios/withdraw` | `{names}`, carried scenarios only and only before the confirmation; `200`, the case. Role `author` |
-| `GET /v1/authoring/cases/{id}/diagram` | the diagram case's current draft with `meta.code_hash`, and `data.edits` for an author on an open case (left out for a publisher or a closed case, since an edit there would be refused). Role `author` or `publisher` |
+| `GET /v1/authoring/cases/{id}/diagram[?format=blueprint]` | the diagram case's current draft with `meta.code_hash`, and `data.edits` for an author on an open case (left out for a publisher or a closed case, since an edit there would be refused); `format=blueprint` is the Blueprint envelope, whose `fields`, `bind` and `actions` are left out in the same cases, with the edited values as the fields' `initial`, and refusal hints on pins go too; any other `format` (Mermaid included) is `400`. Role `author` or `publisher` |
 | `POST /v1/authoring/cases/{id}/close` | `200`; a publisher, the tenant token or the one who opened the case |
 | `GET /healthz` | no token |
 

@@ -322,7 +322,11 @@ func TestReadTools(t *testing.T) {
 	if !strings.Contains(text, `"flowjson"`) {
 		t.Errorf("flowjson = %s", text)
 	}
-	if text, isErr := call(t, cs, "diagram", map[string]any{"id": "wf", "format": "dot"}); !isErr || !strings.Contains(text, "flowjson or mermaid") {
+	text, _ = call(t, cs, "diagram", map[string]any{"id": "wf", "format": "blueprint"})
+	if !strings.Contains(text, `"blueprint_version"`) {
+		t.Errorf("blueprint = %s", text)
+	}
+	if text, isErr := call(t, cs, "diagram", map[string]any{"id": "wf", "format": "dot"}); !isErr || !strings.Contains(text, "flowjson, mermaid or blueprint") {
 		t.Errorf("bad format = %q %v", text, isErr)
 	}
 
@@ -521,7 +525,7 @@ func TestErrorMapping(t *testing.T) {
 // The engine methods this package may call. Adding one is a decision a
 // reviewer should see: none of them may publish, decide, answer or replay.
 func TestEngineAPIMethodSetIsTheAllowList(t *testing.T) {
-	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "ListAgents", "AgentCounts",
+	allowed := []string{"Authenticate", "Definitions", "GetDefinition", "Diagram", "DiagramMermaid", "Blueprint", "ListAgents", "AgentCounts",
 		"Get", "FlowState", "Triggers", "Simulations", "Simulation", "SimulationsCoverage",
 		"AuthorTools", "StartSimulation", "Review",
 		"Steps", "Events", "SignalsPage", "ApprovalsPage", "Start", "Signal", "Pause", "Resume", "Kill"}

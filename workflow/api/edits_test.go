@@ -327,3 +327,76 @@ func TestEditRoutes_WithdrawCarriedScenario(t *testing.T) {
 		}
 	}
 }
+
+// The draft's Blueprint carries the edited value as the field's initial (the
+// code's own value, which is what a consumer compares a change against), and
+// offers no fields to a caller who may not edit, as the diagram offers no
+// data.edits there.
+func TestEditRoutes_DraftBlueprint(t *testing.T) {
+	e := authoringEnv(t)
+	hash := baseHash(t, e)
+	var out editAnswer
+	if code := e.call(e.alice, "POST", "/v1/workflows/wf/edits", thresholdBody(hash, 30), &out); code != 201 {
+		t.Fatalf("POST edits = %d", code)
+	}
+	path := "/v1/authoring/cases/" + out.Case.ID + "/diagram?format=blueprint"
+	var bp diagram.BlueprintEnvelope
+	if code := e.call(e.alice, "GET", path, nil, &bp); code != 200 {
+		t.Fatalf("GET draft blueprint = %d", code)
+	}
+	if bp.Meta.BlueprintVersion != 1 || bp.Meta.CodeHash != out.Edit.CodeHash || bp.Meta.Version != 1 {
+		t.Errorf("meta = %+v, want the edit's hash %s", bp.Meta, out.Edit.CodeHash)
+	}
+	if got := fieldsOf(bp.Blueprint); len(got) != 1 || !strings.HasSuffix(got[0], "=30") {
+		t.Errorf("fields = %q, want one with initial 30", got)
+	}
+	// Who is offered the fields: the same callers as data.edits.
+	outsider := e.principal("zed", "simulator")
+	for _, tc := range []struct {
+		who, tok string
+		want     int
+		offered  bool
+	}{
+		{"tenant token", e.tokenA, 200, true},
+		{"opener author", e.alice, 200, true},
+		{"second author", e.bob, 200, true},
+		{"publisher", e.pat, 200, false},
+		{"outsider", outsider, 403, false},
+	} {
+		var got diagram.BlueprintEnvelope
+		code := e.call(tc.tok, "GET", path, nil, &got)
+		if code != tc.want || (code == 200 && (len(fieldsOf(got.Blueprint)) == 1) != tc.offered) {
+			t.Errorf("%s: %d, fields %q, want %d offered=%v", tc.who, code, fieldsOf(got.Blueprint), tc.want, tc.offered)
+		}
+		if code == 200 && got.Meta.CodeHash != out.Edit.CodeHash {
+			t.Errorf("%s: hash %q", tc.who, got.Meta.CodeHash)
+		}
+	}
+	var bad map[string]string
+	if code := e.call(e.alice, "GET", "/v1/authoring/cases/"+out.Case.ID+"/diagram?format=svg", nil, &bad); code != http.StatusBadRequest {
+		t.Errorf("format=svg = %d", code)
+	}
+	if code := e.call("", "GET", path, nil, nil); code != http.StatusUnauthorized {
+		t.Errorf("no token = %d", code)
+	}
+	// The Mermaid text is not served here, and the answer says where it is.
+	var mm map[string]string
+	if code := e.call(e.alice, "GET", "/v1/authoring/cases/"+out.Case.ID+"/diagram?format=mermaid", nil, &mm); code != http.StatusBadRequest || !strings.Contains(mm["error"], "/v1/workflows/{id}/diagram?format=mermaid") {
+		t.Errorf("format=mermaid = %d %v", code, mm)
+	}
+	// The flowjson default is unchanged by the format parameter.
+	var env diagram.Envelope
+	if code := e.call(e.alice, "GET", "/v1/authoring/cases/"+out.Case.ID+"/diagram?format=flowjson", nil, &env); code != 200 || !hasEdits(env) {
+		t.Errorf("flowjson = %d", code)
+	}
+	// A closed case offers nothing to anyone who may read it.
+	if code := e.call(e.alice, "POST", "/v1/authoring/cases/"+out.Case.ID+"/close", nil, nil); code != 200 {
+		t.Fatalf("close = %d", code)
+	}
+	for who, tok := range map[string]string{"tenant token": e.tokenA, "opener": e.alice, "second author": e.bob, "publisher": e.pat} {
+		var got diagram.BlueprintEnvelope
+		if code := e.call(tok, "GET", path, nil, &got); code != 200 || len(fieldsOf(got.Blueprint)) != 0 {
+			t.Errorf("closed, %s: %d, fields %q", who, code, fieldsOf(got.Blueprint))
+		}
+	}
+}

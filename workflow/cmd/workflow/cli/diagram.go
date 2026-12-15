@@ -34,7 +34,7 @@ func runDiagram(ctx context.Context, args []string, stdout, stderr io.Writer, op
 	file := fs.String("file", "", "workflow definition JSON (offline)")
 	defDir := fs.String("definitions", "", "directory of definition JSON files holding the agents the workflow calls (offline)")
 	tenant, def, version := versionFlags(fs)
-	format := fs.String("format", "flowjson", "flowjson or mermaid")
+	format := fs.String("format", "flowjson", "flowjson, mermaid or blueprint")
 	out := fs.String("out", "", "write here instead of stdout")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -42,8 +42,8 @@ func runDiagram(ctx context.Context, args []string, stdout, stderr io.Writer, op
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *format != "flowjson" && *format != "mermaid" {
-		return fmt.Errorf("--format must be flowjson or mermaid, not %q", *format)
+	if *format != "flowjson" && *format != "mermaid" && *format != "blueprint" {
+		return fmt.Errorf("--format must be flowjson, mermaid or blueprint, not %q", *format)
 	}
 	offline, online := *file != "", *tenant != "" || *def != ""
 	switch {
@@ -83,7 +83,7 @@ func render(g *diagram.Graph, meta diagram.Meta, format string) ([]byte, error) 
 	return indentEnvelope(g.Envelope(meta))
 }
 
-func indentEnvelope(env diagram.Envelope) ([]byte, error) {
+func indentEnvelope(env any) ([]byte, error) {
 	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return nil, err
@@ -105,7 +105,15 @@ func offlineDiagram(opts Options, file, dir, format string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	g, err := workflow.DiagramOf(workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}, d, agentDefinitions(d, dirDefs))
+	wo := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	if format == "blueprint" {
+		bp, err := workflow.BlueprintOf(wo, d, agentDefinitions(d, dirDefs))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		return indentEnvelope(bp.Envelope(diagram.Meta{Workflow: d.ID, CodeHash: workflow.CodeHash(d.Code)}))
+	}
+	g, err := workflow.DiagramOf(wo, d, agentDefinitions(d, dirDefs))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
@@ -128,6 +136,13 @@ func storedDiagram(ctx context.Context, opts Options, tenant, id string, version
 	if format == "mermaid" {
 		m, err := eng.DiagramMermaid(ctx, tenant, id, version)
 		return []byte(m), err
+	}
+	if format == "blueprint" {
+		env, err := eng.Blueprint(ctx, tenant, id, version)
+		if err != nil {
+			return nil, err
+		}
+		return indentEnvelope(env)
 	}
 	env, err := eng.Diagram(ctx, tenant, id, version)
 	if err != nil {
