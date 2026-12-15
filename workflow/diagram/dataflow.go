@@ -71,9 +71,12 @@ type producer struct {
 
 // constant is a top-level `const NAME = <literal>`.
 type constant struct {
-	name     string
-	value    string
-	src      Src // the literal, for the field that edits it
+	name  string
+	value string
+	src   Src // the literal, for the field that edits it
+	// duration is set for `const X = ms("2d")`: value is then the text inside
+	// the quotes, and src that string, which is what a deadline edit rewrites.
+	duration bool
 	line     int
 	from, to int
 }
@@ -779,15 +782,57 @@ func patternField(p *ast.ObjectPattern, name string) (string, bool) {
 // text.
 func (f *flow) findConsts() {
 	for name, d := range f.g.scan.tops {
-		if d.kind != "const" || d.count != 1 || f.g.scan.bound[name] != 1 || d.init == nil || !scalarLiteral(d.init) {
+		if d.kind != "const" || d.count != 1 || f.g.scan.bound[name] != 1 || d.init == nil {
 			continue
 		}
 		if f.written[name] {
 			continue
 		}
-		f.df.consts[name] = &constant{name: name, value: f.rawText(d.init), line: f.line(d.init), src: f.srcOf(d.init.Idx0(), d.init.Idx1()),
-			from: int(d.init.Idx1()), to: int(f.body.RightBrace)}
+		c := &constant{name: name, line: f.line(d.init), from: int(d.init.Idx1()), to: int(f.body.RightBrace)}
+		switch {
+		case scalarLiteral(d.init):
+			c.value, c.src = f.rawText(d.init), f.srcOf(d.init.Idx0(), d.init.Idx1())
+		default:
+			// A deadline kept in a name (`const FRIST = ms("2d")`): a deadline
+			// edit offers it by its const, so it has to be a node to hold the
+			// field. Only the plain spelling the edit rewrites.
+			arg, ok := msCall(d.init)
+			if !ok {
+				continue
+			}
+			val, plain := plainString(arg)
+			if !plain || !msGrammar.MatchString(val) {
+				continue
+			}
+			c.value, c.duration, c.src = val, true, f.srcOf(arg.Idx0(), arg.Idx1())
+		}
+		f.df.consts[name] = c
 	}
+}
+
+// constDefault resolves a name bound once, at the top level, to
+// `<expr> ?? ms("..")` into that expression: the name stands for the default,
+// and the deadline edit that offers it by its const needs the `??` in the tree
+// to put its field on. Anything else about the name stays what it was.
+func (f *flow) constDefault(id *ast.Identifier, at string, depth int) *expr {
+	name := id.Name.String()
+	d := f.g.scan.tops[name]
+	if d == nil || d.kind != "const" || d.count != 1 || f.g.scan.bound[name] != 1 || f.written[name] ||
+		len(f.decls[name]) != 1 || f.df.consts[name] != nil || f.df.producers[name] != nil {
+		return nil
+	}
+	bin, ok := d.init.(*ast.BinaryExpression)
+	if !ok || bin.Operator != token.COALESCE {
+		return nil
+	}
+	arg, ok := msCall(bin.Right)
+	if !ok {
+		return nil
+	}
+	if _, plain := plainString(arg); !plain || int(id.Idx0()) < int(d.init.Idx1()) {
+		return nil
+	}
+	return f.expr(d.init, at, depth)
 }
 
 func scalarLiteral(e ast.Expression) bool {
@@ -1200,6 +1245,11 @@ func (f *flow) expr(e ast.Expression, id string, depth int) *expr {
 			}
 		}
 	case *ast.Identifier, *ast.DotExpression:
+		if i, ok := e.(*ast.Identifier); ok {
+			if r := f.constDefault(i, id, depth); r != nil {
+				return r
+			}
+		}
 		if r := f.reference(e, out); r != nil {
 			return r
 		}

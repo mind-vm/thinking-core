@@ -14,7 +14,7 @@ import (
 const (
 	bpInput         = "Eingabe"
 	bpInputWhole    = "Eingabe (ganz)"
-	bpConstant      = "Konstante"
+	bpNotEditable   = "Nicht änderbar: "
 	bpVariable      = "Variable"
 	bpValue         = "Wert"
 	bpResult        = "Ergebnis"

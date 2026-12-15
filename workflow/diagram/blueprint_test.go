@@ -516,3 +516,173 @@ return { status: "ok", freigabe: ok };`
 		}
 	}
 }
+
+// deadlineScripts are the scripts the review of PR 179 broke the first
+// version with: deadlines kept in a name, shared or reassignable, and
+// refusals with no literal to sit on. They are corpus and fuzz seeds.
+var deadlineScripts = map[string]string{
+	"const ttl": `const FRIST = ms("2d");
+const ok = approve("f", { x: 1 }, { ttl: FRIST });
+return { s: ok };`,
+	"const signal timeout": `const F = ms("30d");
+const z = signal("s", { timeout: F });
+return { z: z };`,
+	"const fork timeout": `const T = ms("10m");
+const r = all([() => agent("anschreiben", { x: 1 })], { timeout: T });
+return { n: r.length };`,
+	"const default": `const FRIST = input.t ?? ms("2d");
+const z = signal("s", { timeout: FRIST });
+return { z: z };`,
+	"shared const": `const FRIST = ms("2d");
+const ok = approve("f", { x: 1 }, { ttl: FRIST });
+const z = signal("s", { timeout: FRIST });
+return { s: ok, z: z };`,
+	"let deadline": `let F = ms("30d");
+const z = signal("s", { timeout: F });
+return { z: z };`,
+	"and condition": `const k = agent("klassifizieren", { auftrag: input.auftrag });
+if (when("x", k.betrag > 5 && k.kunde === "a")) { return { s: 1 }; }
+return { s: 2 };`,
+	"literal both sides": `if (when("x", 3 > 2)) { return { s: 1 }; }
+return { s: 2 };`,
+}
+
+func TestBlueprintDeadlineScriptsHoldTheInvariants(t *testing.T) {
+	for name, code := range deadlineScripts {
+		t.Run(name, func(t *testing.T) {
+			g := gen(t, code)
+			bp, err := BlueprintOf(code, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bad := blueprintInvariants(g, bp); len(bad) > 0 {
+				t.Fatal(strings.Join(bad, "\n"))
+			}
+			if err := validateBlueprint(t, bp); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A deadline in a constant is the constant's field, bound to the node whose
+// edit offers it, and the value stays visible.
+func TestBlueprintConstDeadlineIsAField(t *testing.T) {
+	for _, tc := range []struct{ script, node, op string }{
+		{"const ttl", "/approval:f", "set_deadline"},
+		{"const signal timeout", "/wait:signal s", "set_deadline"},
+		{"const fork timeout", "/fork:1", "set_deadline"},
+	} {
+		bp, err := BlueprintOf(deadlineScripts[tc.script], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cname string
+		for _, n := range bp.Nodes {
+			if n.Data.Kind == dataConst {
+				cname = n.ID
+			}
+		}
+		fs := fieldsOf(bp)
+		if len(fs) != 1 || fs[0].node != cname || fs[0].pin != "v" || fs[0].f.Kind != "text" || fs[0].f.Readonly ||
+			fs[0].bind.Op != tc.op || fs[0].bind.Node != tc.node || fs[0].f.Src == nil {
+			t.Errorf("%s: fields = %+v (const node %q)", tc.script, fs, cname)
+		}
+		if f := fs[0].f.Initial; f != "2d" && f != "30d" && f != "10m" {
+			t.Errorf("%s: initial %v", tc.script, f)
+		}
+		if n := bpNodeOf(t, bp, cname); n.pin("v").DataType != "duration" || n.pin("v:") == nil {
+			t.Errorf("%s: const pins %+v", tc.script, n.Data.Pins)
+		}
+	}
+}
+
+// `const FRIST = input.t ?? ms("2d")`: the name stands for its default, so
+// the field is on the `??` where the code has the value.
+func TestBlueprintConstDefaultPutsTheFieldOnTheDefault(t *testing.T) {
+	bp, err := BlueprintOf(deadlineScripts["const default"], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fieldsOf(bp)
+	if len(fs) != 1 || fs[0].node != "#/wait:signal s#timeout" || fs[0].pin != "a:1" || fs[0].f.Initial != "2d" || fs[0].f.Readonly || fs[0].bind.Node != "/wait:signal s" {
+		t.Fatalf("fields = %+v", fs)
+	}
+	if !hasBPEdge(bp, "d:#input#v:t->#/wait:signal s#timeout#a:0") {
+		t.Error("no wire from input.t")
+	}
+}
+
+// A refusal never puts a field on a wired pin (Flowit hides it): a deadline
+// constant two places share is one readonly field on the constant, and a
+// reassignable one is said in the tooltip of the wired pin.
+func TestBlueprintRefusedDeadlinesAreVisible(t *testing.T) {
+	bp, err := BlueprintOf(deadlineScripts["shared const"], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fieldsOf(bp)
+	if len(fs) != 1 || fs[0].node != "#const:FRIST" || !fs[0].f.Readonly || fs[0].f.Hint == "" || fs[0].f.Initial != "2d" {
+		t.Fatalf("shared: fields = %+v", fs)
+	}
+	bp, err = BlueprintOf(deadlineScripts["let deadline"], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := fieldsOf(bp); len(fs) != 0 {
+		t.Fatalf("reassignable: fields = %+v", fs)
+	}
+	p := bpNodeOf(t, bp, "/wait:signal s").pin("a:timeout")
+	if !strings.Contains(p.Description, "Nicht änderbar: ") || !strings.Contains(p.Description, "F") {
+		t.Errorf("tooltip = %q", p.Description)
+	}
+}
+
+func TestBlueprintRefusalWithoutLiteralIsVisible(t *testing.T) {
+	bp, err := BlueprintOf(deadlineScripts["and condition"], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := fieldsOf(bp); len(fs) != 0 {
+		t.Fatalf("fields = %+v", fs)
+	}
+	p := bpNodeOf(t, bp, "/branch:x").pin("a:cond")
+	n := bpNodeOf(t, bp, "#/branch:x#cond")
+	if !strings.Contains(p.Description, "Nicht änderbar: ") || !strings.Contains(n.Data.Description, "Nicht änderbar: ") {
+		t.Errorf("pin %q, node %q", p.Description, n.Data.Description)
+	}
+	// Both sides literal: a readonly field, with the value the code has.
+	bp, err = BlueprintOf(deadlineScripts["literal both sides"], opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fieldsOf(bp)
+	if len(fs) != 1 || !fs[0].f.Readonly || fs[0].f.Initial != 3.0 || fs[0].f.Hint == "" {
+		t.Fatalf("3 > 2: fields = %+v", fs)
+	}
+}
+
+// The second comparison of a shared threshold constant is refused too, with
+// the same reason; the one field is bound to the first and says both lines.
+func TestBlueprintSharedThresholdSecondBranch(t *testing.T) {
+	code := `
+const LIMIT = 100;
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+if (when("hoch", k.betrag > LIMIT)) { return { status: 1 }; }
+if (when("tief", k.betrag < LIMIT)) { return { status: 2 }; }
+return { status: 3 };`
+	g := gen(t, code)
+	var reasons []string
+	for _, id := range []string{"/branch:hoch", "/branch:tief"} {
+		e := node(t, g, id).Data[editsKey].(map[string]any)[editSetThreshold].(map[string]any)
+		if e["blocked"] != BlockedSharedConstant || e["const"] != "LIMIT" {
+			t.Errorf("%s: edit = %v", id, e)
+		}
+		reasons = append(reasons, e["reason"].(string))
+	}
+	bp, _ := BlueprintOf(code, opts)
+	fs := fieldsOf(bp)
+	if len(fs) != 1 || fs[0].bind.Node != "/branch:hoch" || fs[0].f.Hint != reasons[0] || reasons[0] != reasons[1] {
+		t.Errorf("fields = %+v, reasons %q", fs, reasons)
+	}
+}

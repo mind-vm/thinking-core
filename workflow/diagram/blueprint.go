@@ -175,7 +175,7 @@ func BlueprintOf(code string, o Options) (bp *Blueprint, err error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &bpBuild{g: g, df: df, o: o, byID: map[string]*BPNode{}, edgeSeen: map[string]bool{},
+	b := &bpBuild{g: g, df: df, o: o, byID: map[string]*BPNode{}, edgeSeen: map[string]bool{}, wired: map[string]bool{},
 		lits: map[*BPNode]map[string]string{}, hasField: map[*BPNode]map[string]bool{},
 		schemas: map[string]*outSchema{}, warned: map[string]bool{}, branchKind: map[string]string{}, folded: map[string]bool{}}
 	return b.build(), nil
@@ -206,6 +206,9 @@ type bpBuild struct {
 
 	edges    []Edge
 	edgeSeen map[string]bool
+	// wired are the input pins a wire ends at: Flowit hides a field there, so
+	// a refusal cannot be shown as one.
+	wired map[string]bool
 
 	// lits are the literals written in place at a pin, by display text; a
 	// pin that has no field shows its value in its label.
@@ -607,7 +610,14 @@ func (b *bpBuild) constNode(c *constant, owner string) *BPNode {
 	n := b.newData(id, dataConst, c.name, &src, owner)
 	n.Data.Subtitle = displayLiteral(c.value)
 	n.Data.Description = constHint(c.value)
-	b.out(n, "v:", literalType(c.value), "", "")
+	if c.duration {
+		n.Data.Description = constHint("ms(\"" + c.value + "\")")
+	}
+	typ := literalType(c.value)
+	if c.duration {
+		typ = "duration"
+	}
+	b.out(n, "v:", typ, "", "")
 	return n
 }
 
@@ -667,6 +677,7 @@ func (b *bpBuild) wire(src *BPNode, sp string, dst *BPNode, dp string) {
 		return
 	}
 	b.edgeSeen[id] = true
+	b.wired[dst.ID+"\x00"+dp] = true
 	b.edges = append(b.edges, Edge{ID: id, Source: src.ID, SourceHandle: sp, Target: dst.ID, TargetHandle: dp})
 }
 
@@ -697,7 +708,7 @@ func scalarValue(raw string) any {
 }
 
 func literalType(raw string) string {
-	switch v := scalarValue(raw).(type) {
+	switch scalarValue(raw).(type) {
 	case float64:
 		return "number"
 	case bool:
@@ -706,7 +717,6 @@ func literalType(raw string) string {
 		if strings.HasPrefix(raw, "\"") || strings.HasPrefix(raw, "'") || strings.HasPrefix(raw, "`") {
 			return "string"
 		}
-		_ = v
 	}
 	return "any"
 }
@@ -757,6 +767,11 @@ func (b *bpBuild) field(host *BPNode, pin, kind string, initial any, op, node st
 	if b.hasField[host][pin] {
 		return
 	}
+	if b.wired[host.ID+"\x00"+pin] {
+		// A field on a wired pin is hidden. The refusal goes to the tooltip.
+		b.refusal(host, pin, edit)
+		return
+	}
 	f := BPField{Pin: pin, Kind: kind, Initial: initial, Src: src}
 	if code, _ := edit["blocked"].(string); code != "" {
 		f.Readonly = true
@@ -776,32 +791,71 @@ func (b *bpBuild) field(host *BPNode, pin, kind string, initial any, op, node st
 	b.hasField[host][pin] = true
 }
 
+// refusal says why an edit is not offered where no field can: in the tooltip
+// of the pin, and on the node when a node (not a pin) is what is refused.
+func (b *bpBuild) refusal(host *BPNode, pin string, edit map[string]any) {
+	reason, _ := edit["reason"].(string)
+	if code, _ := edit["blocked"].(string); code == "" || reason == "" {
+		return
+	}
+	if p := host.pin(pin); p != nil && !strings.Contains(p.Description, reason) {
+		if p.Description != "" {
+			p.Description += " | "
+		}
+		p.Description += bpNotEditable + reason
+	}
+}
+
+// constField is the field of a constant: its own input pin "v" holds it, the
+// wire out of the constant to the consumer is untouched.
+func (b *bpBuild) constField(name string, initial any, op, node string, edit map[string]any) {
+	host := b.byID["#const:"+escapeID(name)]
+	c := b.df.consts[name]
+	if host == nil || c == nil {
+		return
+	}
+	typ, kind := literalType(c.value), "number"
+	if c.duration {
+		typ, kind = "duration", "text"
+	} else if typ != "number" {
+		kind = "text"
+	}
+	if initial == nil {
+		// A refusal without the number still shows the one the code has.
+		initial = scalarValue(c.value)
+		if c.duration {
+			initial = c.value
+		}
+	}
+	host.addPin(BPPin{ID: "v", Kind: "target", DataType: typ, Label: bpValue})
+	s := c.src
+	b.field(host, "v", kind, initial, op, node, edit, &s)
+}
+
 func (b *bpBuild) threshold(n *Node, t map[string]any) {
 	var initial any
 	if v, ok := t["value"].(float64); ok {
 		initial = v
 	}
 	if cname, _ := t["const"].(string); cname != "" {
-		host := b.byID["#const:"+escapeID(cname)]
-		if host == nil {
-			return
-		}
-		host.addPin(BPPin{ID: "v", Kind: "target", DataType: "number", Label: bpValue})
-		c := b.df.consts[cname]
-		var src *Src
-		if c != nil {
-			s := c.src
-			src = &s
-		}
-		b.field(host, "v", "number", initial, editSetThreshold, n.ID, t, src)
+		b.constField(cname, initial, editSetThreshold, n.ID, t)
 		return
 	}
 	s := b.df.sinkAt(n.ID, "a:cond")
-	if s == nil || s.expr.kind != exprCompare {
+	if s == nil {
 		return
 	}
 	host := b.byID["#"+s.expr.id]
-	if host == nil {
+	if s.expr.kind != exprCompare || host == nil {
+		// Not one comparison (&&, !): the refusal has no literal to sit on,
+		// and the condition pin is wired. It is said at the pin and on the
+		// node that holds the condition.
+		b.refusal(b.byID[n.ID], "a:cond", t)
+		if host != nil {
+			if reason, _ := t["reason"].(string); reason != "" && t["blocked"] != nil {
+				host.Data.Description = bpNotEditable + reason
+			}
+		}
 		return
 	}
 	// The operand that is the number: the literal equal to the value, else
@@ -824,6 +878,10 @@ func (b *bpBuild) threshold(n *Node, t map[string]any) {
 	}
 	in := s.expr.inputs[at]
 	src := in.src
+	if initial == nil {
+		// Both sides literal (`3 > 2`): the edit has no value, the literal does.
+		initial = scalarValue(in.value)
+	}
 	b.field(host, "a:"+strconv.Itoa(at), "number", initial, editSetThreshold, n.ID, t, &src)
 }
 
@@ -840,6 +898,8 @@ func (b *bpBuild) deadline(n *Node, d map[string]any) {
 	}
 	root := s.expr
 	switch {
+	case root.kind == exprConst:
+		b.constField(root.name, initial, editSetDeadline, n.ID, d)
 	case root.kind == exprDefault && len(root.inputs) == 2 && root.inputs[1].kind == exprDuration && len(root.inputs[1].inputs) == 0:
 		host := b.byID["#"+root.id]
 		if host == nil {

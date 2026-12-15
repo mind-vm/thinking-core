@@ -239,6 +239,9 @@ func FuzzBlueprint(f *testing.F) {
 	for _, code := range signalScripts {
 		f.Add(code)
 	}
+	for _, code := range deadlineScripts {
+		f.Add(code)
+	}
 	agents := map[string]bool{"klassifizieren": true, "anschreiben": true}
 	f.Fuzz(func(t *testing.T, code string) {
 		if scriptcheck.CheckWorkflow(code, agents) != nil {
