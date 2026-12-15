@@ -1,0 +1,518 @@
+package diagram
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// leadOpts is opts with the output schema of the real klassifizieren.json, so
+// the pins of the lead example are the ones a served workflow has.
+func leadOpts(t testing.TB) Options {
+	t.Helper()
+	var def struct {
+		Output json.RawMessage `json:"output_schema"`
+	}
+	if err := json.Unmarshal(readFile(t, "../examples/rechnungsfreigabe/klassifizieren.json"), &def); err != nil {
+		t.Fatal(err)
+	}
+	o := opts
+	o.Agents = map[string]AgentInfo{}
+	for k, v := range opts.Agents {
+		o.Agents[k] = v
+	}
+	a := o.Agents["klassifizieren"]
+	a.Output = def.Output
+	o.Agents["klassifizieren"] = a
+	return o
+}
+
+func leadBlueprint(t testing.TB) *Blueprint {
+	t.Helper()
+	bp, err := BlueprintOf(lead(t), leadOpts(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bp
+}
+
+func bpNodeOf(t testing.TB, bp *Blueprint, id string) *BPNode {
+	t.Helper()
+	for i := range bp.Nodes {
+		if bp.Nodes[i].ID == id {
+			return &bp.Nodes[i]
+		}
+	}
+	t.Fatalf("no node %q", id)
+	return nil
+}
+
+func hasBPEdge(bp *Blueprint, id string) bool {
+	for _, e := range bp.Edges {
+		if e.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- schema ----
+
+// blueprintSchema is the copy of Flowit's schema plus the keys Flowit 0.7 adds
+// to a pin (description) and a field (readonly, hint, initial; src is ours,
+// the editor ignores what it does not know). The copy is of 0.6.2 and its
+// pins and fields are closed; the two lists are what the Blueprint depends on
+// that is not yet released, and the test below fails once the copy has them,
+// as the cue to delete this patch.
+func blueprintSchema(t testing.TB) *jsonschema.Schema {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(readFile(t, "testdata/flowit.schema.json"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	defs := doc["$defs"].(map[string]any)
+	pin := defs["BlueprintPin"].(map[string]any)["properties"].(map[string]any)
+	field := defs["BlueprintField"].(map[string]any)["properties"].(map[string]any)
+	for k, v := range map[string]any{"description": map[string]any{"type": "string"}} {
+		if _, ok := pin[k]; ok {
+			t.Fatalf("Flowit's schema has pin.%s now: drop the patch in blueprintSchema", k)
+		}
+		pin[k] = v
+	}
+	for k, v := range map[string]any{
+		"readonly": map[string]any{"type": "boolean"}, "hint": map[string]any{"type": "string"},
+		"initial": map[string]any{}, "src": map[string]any{"type": "object"},
+	} {
+		if _, ok := field[k]; ok && k != "src" {
+			t.Fatalf("Flowit's schema has field.%s now: drop the patch in blueprintSchema", k)
+		}
+		field[k] = v
+	}
+	raw, _ := json.Marshal(doc)
+	d, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("bp.schema.json", d); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Compile("bp.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func validateBlueprintRaw(t testing.TB, raw []byte) error {
+	t.Helper()
+	v, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blueprintSchema(t).Validate(v)
+}
+
+func validateBlueprint(t testing.TB, bp *Blueprint) error {
+	t.Helper()
+	raw, err := json.Marshal(bp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return validateBlueprintRaw(t, raw)
+}
+
+func TestBlueprintValidatesAgainstFlowit(t *testing.T) {
+	if err := validateBlueprint(t, leadBlueprint(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The validator must be able to say no to the data of a blueprint node, or the
+// test above proves nothing about pins.
+func TestBlueprintSchemaRejectsBrokenNodes(t *testing.T) {
+	raw, _ := json.Marshal(leadBlueprint(t))
+	mutate := func(f func(n map[string]any)) []byte {
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		f(m["nodes"].([]any)[0].(map[string]any))
+		b, _ := json.Marshal(m)
+		return b
+	}
+	cases := map[string][]byte{
+		"pin without dataType": mutate(func(n map[string]any) {
+			delete(n["data"].(map[string]any)["pins"].([]any)[0].(map[string]any), "dataType")
+		}),
+		"pin kind": mutate(func(n map[string]any) {
+			n["data"].(map[string]any)["pins"].([]any)[0].(map[string]any)["kind"] = "both"
+		}),
+		"foreign pin key": mutate(func(n map[string]any) {
+			n["data"].(map[string]any)["pins"].([]any)[0].(map[string]any)["colour"] = "red"
+		}),
+		"no title":   mutate(func(n map[string]any) { delete(n["data"].(map[string]any), "title") }),
+		"bad colour": mutate(func(n map[string]any) { n["data"].(map[string]any)["color"] = "mauve" }),
+	}
+	for name, b := range cases {
+		if validateBlueprintRaw(t, b) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// ---- the lead example, written out by hand ----
+
+type fieldAt struct {
+	node, pin string
+	f         BPField
+	bind      BPBind
+}
+
+func fieldsOf(bp *Blueprint) []fieldAt {
+	var out []fieldAt
+	for _, n := range bp.Nodes {
+		for _, f := range n.Data.Fields {
+			out = append(out, fieldAt{n.ID, f.Pin, f, n.Data.Bind[f.Pin]})
+		}
+	}
+	return out
+}
+
+// Exactly the four values the diagram may change, each bound to the change it
+// submits. The expectations come from workflow.js, not from the golden.
+func TestBlueprintLeadFields(t *testing.T) {
+	bp := leadBlueprint(t)
+	want := []fieldAt{
+		{"#const:LIMIT", "v", BPField{Kind: "number", Initial: 10000.0}, BPBind{"set_threshold", "prüfung/branch:über Limit"}},
+		{"prüfung/approval:finance", "a:ttl", BPField{Kind: "text", Initial: "2d"}, BPBind{"set_deadline", "prüfung/approval:finance"}},
+		{"rechnung/fork:1", "a:timeout", BPField{Kind: "text", Initial: "10m"}, BPBind{"set_deadline", "rechnung/fork:1"}},
+		{"#zahlung/wait:signal zahlungseingang#timeout", "a:1", BPField{Kind: "text", Initial: "30d"}, BPBind{"set_deadline", "zahlung/wait:signal zahlungseingang"}},
+	}
+	all := fieldsOf(bp)
+	if len(all) != len(want) {
+		t.Fatalf("%d fields, want %d: %+v", len(all), len(want), all)
+	}
+	for i, w := range want {
+		var g fieldAt
+		for _, x := range all {
+			if x.node == w.node && x.pin == w.pin {
+				g = x
+			}
+		}
+		if g.node != w.node || g.pin != w.pin || g.f.Kind != w.f.Kind || g.f.Initial != w.f.Initial || g.bind != w.bind || g.f.Readonly || g.f.Hint != "" {
+			t.Errorf("field %d = %+v, want %+v", i, g, w)
+		}
+		if g.f.Src == nil {
+			t.Errorf("field %d has no src", i)
+		}
+		if v := bpNodeOf(t, bp, g.node).Data.Values[g.pin]; v != w.f.Initial {
+			t.Errorf("field %d value %v, initial %v", i, v, w.f.Initial)
+		}
+	}
+	// add_approval is an action of the node, not a field.
+	if a := bpNodeOf(t, bp, "rechnung/agent:anschreiben").Data.Actions; len(a) != 1 || a[0].Op != "add_approval" || a[0].Blocked != "placement" || a[0].Hint == "" || len(a[0].Positions) != 0 {
+		t.Errorf("anschreiben actions = %+v", a)
+	}
+	if a := bpNodeOf(t, bp, "/agent:klassifizieren").Data.Actions; len(a) != 1 || a[0].Blocked != "" || strings.Join(a[0].Positions, ",") != "before,after" {
+		t.Errorf("klassifizieren actions = %+v", a)
+	}
+}
+
+func pinIDs(n *BPNode, kind, dataType string, exec bool) []string {
+	var out []string
+	for _, p := range n.Data.Pins {
+		if p.Kind == kind && (p.DataType == "exec") == exec && (dataType == "" || p.DataType == dataType) {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+func TestBlueprintLeadPinsAndWires(t *testing.T) {
+	bp := leadBlueprint(t)
+	k := bpNodeOf(t, bp, "/agent:klassifizieren")
+	// The schema's order, then the whole value (createInvoice(k) reads it).
+	if got := strings.Join(pinIDs(k, "source", "", false), ","); got != "v:kunde,v:betrag,v:email,v:" {
+		t.Errorf("agent outputs = %s", got)
+	}
+	for id, typ := range map[string]string{"v:kunde": "string", "v:betrag": "number", "v:email": "string"} {
+		if p := k.pin(id); p == nil || p.DataType != typ {
+			t.Errorf("%s = %+v, want %s", id, p, typ)
+		}
+	}
+	for _, id := range []string{
+		// The condition reads the amount and the constant through a compare.
+		"d:/agent:klassifizieren#v:betrag->#prüfung/branch:über Limit#cond#a:0",
+		"d:#const:LIMIT#v:->#prüfung/branch:über Limit#cond#a:1",
+		"d:#prüfung/branch:über Limit#cond#v:->prüfung/branch:über Limit#a:cond",
+		// The approval's payload keys sit under data.
+		"d:/agent:klassifizieren#v:betrag->prüfung/approval:finance#a:data.betrag",
+		"d:/agent:klassifizieren#v:kunde->prüfung/approval:finance#a:data.kunde",
+		// The signal feeds the branch.
+		"d:zahlung/wait:signal zahlungseingang#v:->zahlung/branch:bezahlt#a:cond",
+		// The Mahnfrist: input ?? 30d, into the wait's timeout.
+		"d:#input#v:mahnfrist->#zahlung/wait:signal zahlungseingang#timeout#a:0",
+		"d:#zahlung/wait:signal zahlungseingang#timeout#v:->zahlung/wait:signal zahlungseingang#a:timeout",
+		"d:#input#v:auftrag->/agent:klassifizieren#a:auftrag",
+		// text is a variable: a node with a wire out, none in.
+		"d:#var:text#v:->versand/effect:notify#a:2",
+	} {
+		if !hasBPEdge(bp, id) {
+			t.Errorf("missing wire %s", id)
+		}
+	}
+	v := bpNodeOf(t, bp, "#var:text")
+	if len(pinIDs(v, "target", "", false)) != 0 || !strings.Contains(v.Data.Description, "35 und 38") {
+		t.Errorf("variable node = %+v", v.Data)
+	}
+	// No wire to a variable from the join: the diagram cannot say which line
+	// a reader sees.
+	for _, e := range bp.Edges {
+		if e.Target == "#var:text" {
+			t.Errorf("wire into the variable: %s", e.ID)
+		}
+	}
+	// The folded approval: its two ways out are the question, so no "Nicht"
+	// node is drawn on it.
+	for _, n := range bp.Nodes {
+		if strings.HasPrefix(n.ID, "#prüfung/approval") || n.Data.Kind == exprNot {
+			t.Errorf("a node for the folded when(): %s", n.ID)
+		}
+	}
+	if p := bpNodeOf(t, bp, "prüfung/approval:finance"); p.pin("v:") != nil {
+		t.Errorf("a folded approval has no value pin")
+	}
+	// Literals written in place have no node; with no field they are in the label.
+	e := bpNodeOf(t, bp, "prüfung/end:1")
+	if e.Data.Values["a:status"] != "abgelehnt" || e.pin("a:status").Label != "status: abgelehnt" {
+		t.Errorf("end = %+v", e.Data)
+	}
+	for _, n := range bp.Nodes {
+		if n.Data.Kind == exprLiteral {
+			t.Errorf("literal node %s", n.ID)
+		}
+	}
+}
+
+// The columns of a data node are bytes, with an umlaut before them: the
+// condition of "über Limit" starts at byte column 25, not at character 24.
+func TestBlueprintSrcColumnsAreBytes(t *testing.T) {
+	bp := leadBlueprint(t)
+	c := bpNodeOf(t, bp, "#prüfung/branch:über Limit#cond")
+	if c.Data.Src == nil || c.Data.Src.Line != 17 || c.Data.Src.Col != 25 {
+		t.Errorf("src = %+v", c.Data.Src)
+	}
+	if n := bpNodeOf(t, bp, "prüfung/branch:über Limit"); n.Data.Src == nil || n.Data.Src.Col != 1 {
+		t.Errorf("exec src = %+v", n.Data.Src)
+	}
+	// A tooltip names the place, and the text, of what the pin takes.
+	if p := bpNodeOf(t, bp, "prüfung/branch:über Limit").pin("a:cond"); p.Description != "Zeile 17, Spalte 25: k.betrag > LIMIT" {
+		t.Errorf("description = %q", p.Description)
+	}
+}
+
+func TestBlueprintIDsCannotCollide(t *testing.T) {
+	// A second notify in the stage: the node under its argument 2 must not take
+	// the id the second notify has ("…notify#2").
+	code := `
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+notify(k.email, "a", "x" + k.kunde);
+notify(k.email, "b", "y" + k.kunde);
+return { status: "ok" };`
+	g := gen(t, code)
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad := blueprintInvariants(g, bp); len(bad) > 0 {
+		t.Fatal(bad)
+	}
+	flow := map[string]bool{}
+	for _, id := range nodeIDs(g) {
+		flow[id] = true
+	}
+	// Both exist, side by side: the second notify and the node under the
+	// argument 2 of the first ("#" + "/effect:notify" + "#2").
+	if !flow["/effect:notify#2"] || bpNodeOf(t, bp, "#/effect:notify#2").Data.Kind != exprExpr {
+		t.Fatalf("setup: flow nodes %v", nodeIDs(g))
+	}
+	if bpNodeOf(t, bp, "/effect:notify#2").Data.Kind != kindEffect {
+		t.Error("the second notify was taken over")
+	}
+}
+
+// Fork branches share one handle; with Flowit's default of 1 one more
+// connection in the editor deletes all of them.
+func TestBlueprintForkMaxConnections(t *testing.T) {
+	code := `
+const rs = all([() => agent("klassifizieren", { auftrag: input.a }), () => agent("anschreiben", { x: input.b }), () => agent("anschreiben", { x: input.c })]);
+return { status: rs.length };`
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := bpNodeOf(t, bp, "/fork:1")
+	if p := f.pin("out"); p == nil || p.MaxConnections != 3 {
+		t.Fatalf("fork out = %+v", p)
+	}
+	if bad := blueprintInvariants(gen(t, code), bp); len(bad) > 0 {
+		t.Fatal(bad)
+	}
+	// The lead example has one thunk: one branch, stated.
+	if p := bpNodeOf(t, leadBlueprint(t), "rechnung/fork:1").pin("out"); p.MaxConnections != 1 {
+		t.Errorf("single branch = %+v", p)
+	}
+}
+
+// Safety rule, with literal expectations (not a regenerated golden): a
+// constant two comparisons read is shown, read-only, with why.
+func TestBlueprintSharedConstantIsReadonly(t *testing.T) {
+	code := `
+const LIMIT = 100;
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+if (when("hoch", k.betrag > LIMIT)) { return { status: 1 }; }
+if (when("tief", k.betrag < LIMIT)) { return { status: 2 }; }
+return { status: 3 };`
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fieldsOf(bp)
+	if len(fs) != 1 || fs[0].node != "#const:LIMIT" {
+		t.Fatalf("fields = %+v", fs)
+	}
+	f := fs[0].f
+	if !f.Readonly || !strings.Contains(f.Hint, "4") || !strings.Contains(f.Hint, "5") || f.Initial != 100.0 {
+		t.Errorf("field = %+v", f)
+	}
+	// Both comparisons read the one node.
+	for _, id := range []string{"d:#const:LIMIT#v:->#/branch:hoch#cond#a:1", "d:#const:LIMIT#v:->#/branch:tief#cond#a:1"} {
+		if !hasBPEdge(bp, id) {
+			t.Errorf("missing %s", id)
+		}
+	}
+}
+
+// A literal threshold with no constant is a field on the comparison, and a
+// refused one stays visible, read-only, with the reason.
+func TestBlueprintLiteralThreshold(t *testing.T) {
+	code := `
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+if (when("hoch", k.betrag > 500)) { return { status: 1 }; }
+if (when("riesig", k.betrag > 1e4)) { return { status: 2 }; }
+return { status: 3 };`
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := fieldsOf(bp)
+	if len(fs) != 2 {
+		t.Fatalf("fields = %+v", fs)
+	}
+	if f := fs[0]; f.node != "#/branch:hoch#cond" || f.pin != "a:1" || f.f.Initial != 500.0 || f.f.Readonly || f.bind.Op != "set_threshold" || f.bind.Node != "/branch:hoch" {
+		t.Errorf("first = %+v", f)
+	}
+	if f := fs[1]; !f.f.Readonly || f.f.Hint == "" || f.bind.Node != "/branch:riesig" {
+		t.Errorf("second = %+v", f)
+	}
+}
+
+func TestBlueprintSchemaWarnings(t *testing.T) {
+	code := `
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+notify(k.iban, "x", "y");
+return { status: "ok" };`
+	bp, err := BlueprintOf(code, leadOpts(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(bp.Warnings, "|"); got != "Zeile 3: k.iban ist nicht im Ausgabe-Schema von klassifizieren." {
+		t.Errorf("warnings = %q", got)
+	}
+	// The read still has its pin and its wire: the code does read it.
+	if p := bpNodeOf(t, bp, "/agent:klassifizieren").pin("v:iban"); p == nil {
+		t.Error("no pin for the field the code reads")
+	}
+	// Without a schema every read is unchecked, and the agent has the whole value.
+	bp, err = BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(bp.Warnings, "|"); !strings.Contains(got, "kein Ausgabe-Schema") {
+		t.Errorf("warnings = %q", got)
+	}
+	if p := bpNodeOf(t, bp, "/agent:klassifizieren").pin("v:"); p == nil || p.DataType != "object" {
+		t.Errorf("no whole-value pin: %+v", p)
+	}
+}
+
+func TestOutputFieldsKeepTheSchemasOrder(t *testing.T) {
+	fs, ok := outputFields(json.RawMessage(`{"type":"object","required":["b"],"properties":{"z":{"type":"string"},"a":{"type":["integer","null"]},"m":{"type":"integer","description":"d"}}}`))
+	if !ok || len(fs) != 3 || fs[0].name != "z" || fs[1].name != "a" || fs[2].name != "m" || fs[1].typ != "any" || fs[2].typ != "number" || fs[2].desc != "d" {
+		t.Errorf("fields = %+v ok=%v", fs, ok)
+	}
+	for _, bad := range []string{``, `null`, `[]`, `{"type":"object"}`, `{"properties":{}}`, `{"properties":`} {
+		if _, ok := outputFields(json.RawMessage(bad)); ok {
+			t.Errorf("%q: pins from nothing", bad)
+		}
+	}
+}
+
+// The Blueprint reads the diagram's own graph: FlowJSON and the envelope do
+// not move because it exists. (The envelope golden is compared in
+// TestLeadExampleGolden; this holds the Graph itself.)
+func TestBlueprintLeavesTheGraphAlone(t *testing.T) {
+	code := lead(t)
+	before := string(diagramJSON(t, gen(t, code)))
+	if _, err := BlueprintOf(code, leadOpts(t)); err != nil {
+		t.Fatal(err)
+	}
+	if after := string(diagramJSON(t, gen(t, code))); after != before {
+		t.Error("the diagram changed")
+	}
+}
+
+func TestBlueprintOfRefusesWhatGenerateRefuses(t *testing.T) {
+	if _, err := BlueprintOf(`const x = ;`, opts); err == nil {
+		t.Error("a script the check refuses has a Blueprint")
+	}
+}
+
+func TestBlueprintGolden(t *testing.T) {
+	code := lead(t)
+	bp := leadBlueprint(t)
+	raw, err := json.MarshalIndent(bp.Envelope(Meta{Workflow: "rechnungsfreigabe", Version: 1, CodeHash: codeHash(code)}), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareGolden(t, "testdata/rechnungsfreigabe.blueprint.golden.json", append(raw, '\n'))
+}
+
+// A folded approval has no value pin: its answer is its two ways out, so a
+// later read of it has nothing to take a wire from, and none is drawn.
+func TestBlueprintFoldedApprovalHasNoValueWire(t *testing.T) {
+	code := `
+const ok = approve("finance", { x: 1 }, { ttl: ms("1d") });
+if (when("nicht freigegeben", !ok)) return { status: "abgelehnt" };
+return { status: "ok", freigabe: ok };`
+	g := gen(t, code)
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad := blueprintInvariants(g, bp); len(bad) > 0 {
+		t.Fatal(bad)
+	}
+	if bpNodeOf(t, bp, "/approval:finance").pin("v:") != nil {
+		t.Error("value pin on a folded approval")
+	}
+	for _, e := range bp.Edges {
+		if strings.HasPrefix(e.ID, "d:") && e.Source == "/approval:finance" {
+			t.Errorf("wire out of the folded approval: %s", e.ID)
+		}
+	}
+}

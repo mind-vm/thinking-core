@@ -73,6 +73,7 @@ type producer struct {
 type constant struct {
 	name     string
 	value    string
+	src      Src // the literal, for the field that edits it
 	line     int
 	from, to int
 }
@@ -784,7 +785,7 @@ func (f *flow) findConsts() {
 		if f.written[name] {
 			continue
 		}
-		f.df.consts[name] = &constant{name: name, value: f.rawText(d.init), line: f.line(d.init),
+		f.df.consts[name] = &constant{name: name, value: f.rawText(d.init), line: f.line(d.init), src: f.srcOf(d.init.Idx0(), d.init.Idx1()),
 			from: int(d.init.Idx1()), to: int(f.body.RightBrace)}
 	}
 }

@@ -15,7 +15,10 @@
 // visited node is in the catch.
 package diagram
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // DiagramVersion is the version of the envelope and of the node, handle and
 // ID conventions in this package. A consumer that stored IDs or handles
@@ -24,8 +27,13 @@ const DiagramVersion = 1
 
 // AgentInfo is what the diagram knows about an agent the script calls; the
 // description comes from the pinned agent definition, never from the script.
+//
+// Output is the pinned definition's output_schema, as stored. Only the
+// Blueprint reads it, to name the output pins of the agent's node; it changes
+// nothing in the diagram, and the engine enforces no schema because of it.
 type AgentInfo struct {
 	Description string
+	Output      json.RawMessage
 }
 
 // Options tells the generator which names are effects. Pack functions need no
