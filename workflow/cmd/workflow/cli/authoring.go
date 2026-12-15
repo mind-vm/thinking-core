@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -15,6 +16,10 @@ const caseUsage = `usage: workflow case list --tenant ID [--status criteria|conf
        workflow case show --tenant ID --case ID
        workflow case confirm --tenant ID --case ID --hash HASH
        workflow case close --tenant ID --case ID
+       workflow case propose-edits --tenant ID --case ID [--code-hash HASH] [--authoring-packs a,b]
+       workflow case withdraw --tenant ID --case ID --scenario NAME...
+
+The last two are for diagram edits: see workflow case propose-edits -h.
 
 Authoring cases (ADR-0034). show prints the criteria and their hash; confirm
 freezes exactly the criteria whose hash you name, so what you confirm is what
@@ -256,4 +261,91 @@ func reviewText(rv workflow.Review) string {
 	}
 	fmt.Fprintf(&b, "\nDiff\n%s\n", rv.Diff)
 	return b.String()
+}
+
+const caseEditsUsage = `usage: workflow case propose-edits --tenant ID --case ID [--code-hash HASH] [--authoring-packs a,b]
+       workflow case withdraw --tenant ID --case ID --scenario NAME...
+
+propose-edits proposes the draft a diagram edit made (workflow diagram edit
+--tenant). Without --code-hash it proposes the newest edit of the case at that
+moment and prints its hash (code_hash=...) first; name --code-hash to propose
+exactly the edit you read. withdraw drops carried scenarios by name, before the
+criteria are confirmed. As the administrator "cli".
+
+exit: 0 done, 1 refused (the reason on stderr), 2 usage, 3 internal
+
+flags:
+`
+
+// runCaseEdits is case propose-edits and case withdraw, with flag sets of
+// their own: a flag of another subcommand is a usage error, and so is a
+// missing one, with exit 2 as the offline edit has it.
+func runCaseEdits(ctx context.Context, sub string, args []string, stdout, stderr io.Writer, opts Options) int {
+	cmd := "case " + sub
+	fs := newFlags(cmd, stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, caseEditsUsage); fs.PrintDefaults() }
+	tenant := fs.String("tenant", "", "tenant id")
+	id := fs.String("case", "", "case id")
+	var codeHash, packs *string
+	var scenarios stringList
+	if sub == "propose-edits" {
+		codeHash = fs.String("code-hash", "", "the code hash of the edit you read (default: the newest edit's)")
+		packs = fs.String("authoring-packs", "", authoringPacksUsage)
+	} else {
+		fs.Var(&scenarios, "scenario", "a carried scenario's name; repeatable")
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return exitSimUsage
+	}
+	usageErr := func(format string, a ...any) int {
+		fmt.Fprintf(stderr, "workflow "+cmd+": "+format+"\n", a...)
+		return exitSimUsage
+	}
+	switch {
+	case fs.NArg() > 0:
+		return usageErr("unexpected argument %q", fs.Arg(0))
+	case *tenant == "" || *id == "":
+		return usageErr("--tenant and --case are required")
+	case sub == "withdraw" && len(scenarios) == 0:
+		return usageErr("name the carried scenarios to withdraw with --scenario")
+	}
+	var eng *workflow.Engine
+	var closeFn func()
+	var err error
+	if sub == "propose-edits" {
+		eng, closeFn, err = adminEngineProposing(ctx, opts, *packs, flagSet(fs, "authoring-packs"))
+	} else {
+		eng, closeFn, err = adminEngineWith(ctx, opts)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "workflow %s: %v\n", cmd, err)
+		return exitInternal
+	}
+	defer closeFn()
+	var out any
+	if sub == "withdraw" {
+		out, err = eng.WithdrawScenarios(ctx, *tenant, authoringActor(), *id, scenarios)
+	} else {
+		h := *codeHash
+		if h == "" {
+			last, e := eng.LatestDiagramEdit(ctx, *tenant, authoringActor(), *id)
+			if e != nil {
+				return reportRefusal(stderr, cmd, e)
+			}
+			h = last.CodeHash
+		}
+		fmt.Fprintf(stdout, "code_hash=%s\n", h)
+		out, err = eng.ProposeDiagramDraft(ctx, *tenant, authoringActor(), *id, h, "")
+	}
+	if err != nil {
+		return reportRefusal(stderr, cmd, err)
+	}
+	if err := printJSON(stdout, out); err != nil {
+		fmt.Fprintf(stderr, "workflow %s: %v\n", cmd, err)
+		return exitInternal
+	}
+	return 0
 }

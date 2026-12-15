@@ -24,11 +24,15 @@ const authoringPacksUsage = "packs a proposed workflow may name, comma separated
 // fails, on a worker that is not the process that was misconfigured.
 func authoringFor(flagValue string, flagSet bool, opts Options) (*workflow.Authoring, error) {
 	var names []string
+	// An error says where the bad list came from: a typo in a variable a
+	// shell profile exports is not found by reading the command line.
+	source := "--authoring-packs"
 	switch env, haveEnv := os.LookupEnv(EnvAuthoringPacks); {
 	case flagSet:
 		names = splitList(flagValue)
 	case haveEnv && env != "":
 		names = splitList(env)
+		source = "$" + EnvAuthoringPacks
 	default:
 		return opts.Authoring, nil
 	}
@@ -46,7 +50,7 @@ func authoringFor(flagValue string, flagSet bool, opts Options) (*workflow.Autho
 	}
 	for _, n := range names {
 		if !known[n] {
-			return nil, fmt.Errorf("--authoring-packs: %q is not a capability or effect a workflow can use in this binary", n)
+			return nil, fmt.Errorf("%s: %q is not a capability or effect a workflow can use in this binary", source, n)
 		}
 	}
 	return &workflow.Authoring{Packs: names}, nil

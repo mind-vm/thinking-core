@@ -510,3 +510,52 @@ func TestDiagramEdits_RefuseAnotherTenantsCase(t *testing.T) {
 		t.Fatal("an edit of tenant B named a case of tenant A")
 	}
 }
+
+// LatestDiagramEdit is the newest edit by seq, for author, publisher and admin;
+// a simulator alone, another tenant, a plain case and an empty diagram case each
+// get their own answer.
+func TestLatestDiagramEdit(t *testing.T) {
+	er := newEditRig(t)
+	ctx, tid := context.Background(), er.tenant.ID
+	first := er.mustEdit(er.spec())
+	second := er.mustEdit(DiagramEditSpec{CaseID: first.Case.ID, CodeHash: first.Edit.CodeHash, Via: ViaAPI,
+		Edits: []diagram.Edit{{Op: "set_threshold", Node: "a/branch:groß", Value: json.RawMessage(`20`)}}})
+	if second.Edit.Seq != 2 || second.Edit.CodeHash == first.Edit.CodeHash {
+		t.Fatalf("second edit = seq %d, hash %s", second.Edit.Seq, second.Edit.CodeHash)
+	}
+	for name, a := range map[string]Actor{"author": editor, "publisher": publisherActor, "admin": {Name: "root", Admin: true}} {
+		got, err := er.eng.LatestDiagramEdit(ctx, tid, a, first.Case.ID)
+		if err != nil || got.ID != second.Edit.ID || got.CodeHash != second.Edit.CodeHash || got.Seq != 2 {
+			t.Errorf("%s: %+v %v, want the second edit", name, got, err)
+		}
+	}
+	_, err := er.eng.LatestDiagramEdit(ctx, tid, simulatorActor, first.Case.ID)
+	if !errors.Is(err, ErrForbidden) || err.Error() != "workflow: forbidden: reading a diagram edit needs the role author or publisher" {
+		t.Errorf("simulator: %v", err)
+	}
+	other, _, err := er.eng.CreateTenant(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := er.eng.LatestDiagramEdit(ctx, other.ID, editor, first.Case.ID); !errors.Is(err, ErrNotFound) || err.Error() != "workflow: not found" {
+		t.Errorf("other tenant: %v", err)
+	}
+	if _, err := er.eng.LatestDiagramEdit(ctx, tid, editor, "00000000-0000-4000-8000-000000000000"); !errors.Is(err, ErrNotFound) || err.Error() != "workflow: not found" {
+		t.Errorf("unknown case: %v", err)
+	}
+	plain, err := er.eng.OpenCase(ctx, tid, authorActor, caseSpec("wf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "workflow: not possible in the current state: case " + plain.ID + " is not a diagram case; propose a draft of your own"
+	if _, err := er.eng.LatestDiagramEdit(ctx, tid, editor, plain.ID); !errors.Is(err, ErrState) || err.Error() != want {
+		t.Errorf("plain case: %v, want %s", err, want)
+	}
+	if _, err := er.pool.Exec(ctx, `DELETE FROM diagram_edits WHERE case_id = $1`, first.Case.ID); err != nil {
+		t.Fatal(err)
+	}
+	want = "workflow: not found: case " + first.Case.ID + " has no diagram edit; name the code hash, or edit first"
+	if _, err := er.eng.LatestDiagramEdit(ctx, tid, editor, first.Case.ID); !errors.Is(err, ErrNotFound) || err.Error() != want {
+		t.Errorf("no edits: %v, want %s", err, want)
+	}
+}

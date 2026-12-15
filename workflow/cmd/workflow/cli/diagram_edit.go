@@ -17,16 +17,31 @@ import (
 )
 
 const diagramEditUsage = `usage: workflow diagram edit --file DEF.json --edits EDITS.json [--definitions DIR] [--roles a,b] [--out NEW.json]
+       workflow diagram edit --tenant ID (--definition X --version N | --case C) --code-hash H --edits EDITS.json
+                             [--idempotency-key K] [--authoring-packs a,b]
 
 Applies typed edits (a JSON array of {op, node, ...}, node ids as printed by
 workflow diagram) to a workflow's code, offline and without a database. The
 diff of the code goes to stdout; the steps, warnings and renamed node ids go
-to stderr. --out writes the definition with the edited code inline.
+to stderr (with --tenant everything but refusals goes to stdout). --out writes the definition with the edited code inline.
 
 An approval may name only a role the definition already approves with, or one
 given by --roles: offline there is no tenant to ask.
 
-exit: 0 applied, 1 refused (the code and reason on stderr), 2 usage
+With --tenant the edit is made against the database as the tenant's
+administrator ("cli"), and opens a case of its own (or, with --case, continues
+one; --code-hash is then the hash of the draft the case holds, printed by the
+last edit). --version and --code-hash are those of the diagram you read: an
+edit to a version that has moved on, or to code you did not see, is refused.
+It prints the case, the edit, the steps, warnings and renamed ids, what comes
+next, and the proposal if the edit was proposed at once. A retry without
+--idempotency-key opens a second case; with the same key and the same edits it
+gets the first answer back. --authoring-packs (default $WORKFLOW_AUTHORING_PACKS,
+then the build's list) names the packs a proposal may use, for the case that
+this edit proposes at once. Publishing is not
+for the one who edited: the administrator "cli" cannot publish what it edited.
+
+exit: 0 applied, 1 refused (the code and reason on stderr), 2 usage, 3 internal
 
 flags:
 `
@@ -35,7 +50,7 @@ flags:
 // a command line that could not be run at all.
 const exitEditRefused = 1
 
-func runDiagramEdit(_ context.Context, args []string, stdout, stderr io.Writer, opts Options) int {
+func runDiagramEdit(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) int {
 	fs := newFlags("diagram edit", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, diagramEditUsage); fs.PrintDefaults() }
 	file := fs.String("file", "", "workflow definition JSON")
@@ -43,6 +58,13 @@ func runDiagramEdit(_ context.Context, args []string, stdout, stderr io.Writer, 
 	defDir := fs.String("definitions", "", "directory of definition JSON files holding the agents the workflow calls")
 	roles := fs.String("roles", "", "comma-separated roles an approval may name besides those the definition already uses")
 	out := fs.String("out", "", "write the definition with the edited code here")
+	tenant := fs.String("tenant", "", "tenant id: edit the stored workflow in the database")
+	def := fs.String("definition", "", "with --tenant: the workflow to edit")
+	version := fs.Int("version", 0, "with --tenant: the version you read")
+	codeHash := fs.String("code-hash", "", "with --tenant: the code hash of the diagram you read")
+	caseID := fs.String("case", "", "with --tenant: continue this case instead of opening one")
+	idemKey := fs.String("idempotency-key", "", "with --tenant: a retry with this key and the same edits returns the first answer")
+	packs := fs.String("authoring-packs", "", authoringPacksUsage)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -56,8 +78,16 @@ func runDiagramEdit(_ context.Context, args []string, stdout, stderr io.Writer, 
 	switch {
 	case fs.NArg() > 0:
 		return usageErr("unexpected argument %q", fs.Arg(0))
+	case *file != "" && *tenant != "":
+		return usageErr("--file (offline) and --tenant (database) exclude each other")
+	case *tenant != "":
+		return runDiagramEditOnline(ctx, usageErr, stdout, stderr, opts, onlineEdit{
+			tenant: *tenant, def: *def, version: *version, hash: *codeHash, caseID: *caseID, editsFile: *editsFile,
+			offlineFlags: *defDir != "" || *roles != "" || *out != "", idemKey: *idemKey, packs: *packs, packsSet: flagSet(fs, "authoring-packs")})
 	case *file == "" || *editsFile == "":
 		return usageErr("--file and --edits are required")
+	case *def != "" || *version != 0 || *codeHash != "" || *caseID != "" || *idemKey != "" || flagSet(fs, "authoring-packs"):
+		return usageErr("--definition, --version, --code-hash, --case, --idempotency-key and --authoring-packs apply to --tenant")
 	}
 
 	raw, err := os.ReadFile(*file)
@@ -132,6 +162,109 @@ func runDiagramEdit(_ context.Context, args []string, stdout, stderr io.Writer, 
 	for _, k := range olds {
 		fmt.Fprintf(stderr, "renamed: %s -> %s\n", k, res.Renamed[k])
 	}
+	return 0
+}
+
+type onlineEdit struct {
+	tenant, def, hash, caseID, editsFile string
+	version                              int
+	offlineFlags                         bool
+	idemKey, packs                       string
+	packsSet                             bool
+}
+
+// flagSet is whether the command line gave the flag at all, as against its
+// default: an empty --authoring-packs means "none", not "unset".
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
+
+func readEdits(path string) ([]diagram.Edit, error) {
+	eb, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var edits []diagram.Edit
+	dec := json.NewDecoder(bytes.NewReader(eb))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&edits); err != nil {
+		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	return edits, nil
+}
+
+// exitInternal is a failure that is neither a refused request nor a bad command line.
+const exitInternal = 3
+
+// reportRefusal prints an engine answer that says no, as a refusal (exit 1)
+// with the edit's own code when it has one; anything else is internal.
+func reportRefusal(stderr io.Writer, cmd string, err error) int {
+	var ee *diagram.EditError
+	if errors.As(err, &ee) {
+		fmt.Fprintf(stderr, "workflow %s: refused: edit %d, node %q: %s: %s\n", cmd, ee.Index, ee.Node, ee.Code, ee.Message)
+		return exitEditRefused
+	}
+	for _, s := range []error{workflow.ErrState, workflow.ErrForbidden, workflow.ErrNotFound, workflow.ErrInvalid} {
+		if errors.Is(err, s) {
+			fmt.Fprintf(stderr, "workflow %s: refused: %v\n", cmd, err)
+			return exitEditRefused
+		}
+	}
+	fmt.Fprintf(stderr, "workflow %s: %v\n", cmd, err)
+	return exitInternal
+}
+
+func runDiagramEditOnline(ctx context.Context, usageErr func(string, ...any) int, stdout, stderr io.Writer, opts Options, o onlineEdit) int {
+	switch {
+	case o.offlineFlags:
+		return usageErr("--definitions, --roles and --out apply to --file; the database knows the agents and roles")
+	case o.editsFile == "":
+		return usageErr("--edits is required")
+	case o.hash == "":
+		return usageErr("--code-hash is required: the hash of the diagram you read (meta.code_hash of workflow diagram --tenant), or of the case's draft with --case")
+	case o.caseID == "" && (o.def == "" || o.version < 1):
+		return usageErr("--definition and --version are required to open a case")
+	}
+	edits, err := readEdits(o.editsFile)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	eng, closeFn, err := adminEngineProposing(ctx, opts, o.packs, o.packsSet)
+	if err != nil {
+		fmt.Fprintf(stderr, "workflow diagram edit: %v\n", err)
+		return exitInternal
+	}
+	defer closeFn()
+	res, err := eng.EditDiagram(ctx, o.tenant, authoringActor(), workflow.DiagramEditSpec{DefinitionID: o.def, BaseVersion: o.version,
+		CodeHash: o.hash, CaseID: o.caseID, Edits: edits, Via: workflow.ViaCLI, IdempotencyKey: o.idemKey})
+	if err != nil {
+		return reportRefusal(stderr, "diagram edit", err)
+	}
+	fmt.Fprintf(stdout, "case=%s\nedit=%s\ncode_hash=%s\n", res.Case.ID, res.Edit.ID, res.Edit.CodeHash)
+	for _, s := range res.Edit.Steps {
+		fmt.Fprintf(stdout, "step: %s %s: %s", s.Op, s.Node, s.Label)
+		if s.Was != "" || s.Now != "" {
+			fmt.Fprintf(stdout, " (%s -> %s)", s.Was, s.Now)
+		}
+		fmt.Fprintln(stdout)
+	}
+	for _, w := range res.Edit.Warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", w)
+	}
+	olds := make([]string, 0, len(res.Edit.Renamed))
+	for k := range res.Edit.Renamed {
+		olds = append(olds, k)
+	}
+	sort.Strings(olds)
+	for _, k := range olds {
+		fmt.Fprintf(stdout, "renamed: %s -> %s\n", k, res.Edit.Renamed[k])
+	}
+	if res.Proposal != nil {
+		fmt.Fprintf(stdout, "proposal=%s\n", res.Proposal.ID)
+	}
+	fmt.Fprintf(stdout, "next: %s\n", res.Next)
 	return 0
 }
 
