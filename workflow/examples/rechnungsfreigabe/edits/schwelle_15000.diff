@@ -1,0 +1,11 @@
+--- a/rechnungsfreigabe
++++ b/rechnungsfreigabe
+@@ -6,7 +6,7 @@
+ //
+ // Eingabe: { auftrag: string, mahnfrist?: Millisekunden }
+ 
+-const LIMIT = 10000;
++const LIMIT = 15000;
+ 
+ // Urteil: nur hier entscheidet ein Agent. Sein Ergebnis hat ein Schema, das
+ // Skript bekommt also immer { kunde, betrag, email } und nie freien Text.

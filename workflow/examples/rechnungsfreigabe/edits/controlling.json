@@ -1,0 +1,1 @@
+[{"op": "add_approval", "node": "prüfung/approval:finance", "position": "after", "role": "controlling", "data_from": "prüfung/approval:finance", "ttl": "2d", "on_reject": {"status": "abgelehnt"}}]

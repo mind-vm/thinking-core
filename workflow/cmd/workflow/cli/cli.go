@@ -78,6 +78,10 @@ commands:
           [--format flowjson|mermaid] [--out FILE]
                                    print a workflow's diagram, derived from its code
                                    (offline with --file, or the stored version)
+  diagram edit --file DEF.json --edits EDITS.json [--definitions DIR] [--roles a,b] [--out NEW.json]
+                                   apply typed edits to a workflow's code offline: the diff on
+                                   stdout, steps and renames on stderr; exit 0 applied,
+                                   1 refused (with the code), 2 usage
   simulate --scenario FILE|DIR [--definition FILE] [--policy FILE] [--runs N] [--out FILE]
           [--coverage FILE] [--probe --max-cost-micros N [--parallel N]]
                                    run scenarios offline; exit 0 pass, 1 expectation failed,
@@ -149,6 +153,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "check":
 		err = runCheck(args[1:], stdout, stderr)
 	case "diagram":
+		if len(args) > 1 && args[1] == "edit" {
+			return runDiagramEdit(ctx, args[2:], stdout, stderr, opts)
+		}
 		err = runDiagram(ctx, args[1:], stdout, stderr, opts)
 	case "triggers":
 		err = runTriggers(ctx, args[1:], stdout, stderr)
