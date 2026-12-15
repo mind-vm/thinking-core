@@ -358,6 +358,21 @@ func (e *Engine) ProposeDiagramDraft(ctx context.Context, tenantID string, actor
 		if last.CodeHash != codeHash {
 			return "", fmt.Errorf("%w: case %s holds code with hash %s, not the %s you read; read its latest edit and propose again", ErrState, c.ID, last.CodeHash, codeHash)
 		}
+		if latest, err := latestVersion(ctx, tx, tenantID, c.DefinitionID); err != nil {
+			return "", err
+		} else if latest != c.BaseVersion {
+			return "", fmt.Errorf("%w: version %d of %s was published since you loaded version %d; reload the diagram and edit again", ErrState, latest, c.DefinitionID, c.BaseVersion)
+		}
+		// One draft is one proposal while it is being checked or waits to be
+		// published: a second request for it is the first one's answer.
+		var open string
+		err = tx.QueryRow(ctx, `SELECT id::text FROM proposals WHERE diagram_edit = $1 AND status IN ('checking', 'ready') ORDER BY revision DESC LIMIT 1`, last.ID).Scan(&open)
+		if err == nil {
+			return open, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("workflow: read proposals of the edit: %w", err)
+		}
 		def, err := ParseDraft(last.Definition)
 		if err != nil {
 			return "", fmt.Errorf("workflow: diagram edit %s is unreadable: %w", last.ID, err)
@@ -714,14 +729,15 @@ func refuseDiagramEditor(ctx context.Context, tx pgx.Tx, c Case, actor Actor) er
 	if c.Origin != OriginDiagram {
 		return nil
 	}
-	editor := actor.Name == c.OpenedBy
-	if !editor {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diagram_edits WHERE case_id = $1 AND by_name = $2)`, c.ID, actor.Name).Scan(&editor); err != nil {
-			return fmt.Errorf("workflow: read diagram editors: %w", err)
-		}
+	var editor bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diagram_edits WHERE case_id = $1 AND by_name = $2)`, c.ID, actor.Name).Scan(&editor); err != nil {
+		return fmt.Errorf("workflow: read diagram editors: %w", err)
 	}
-	if editor {
+	switch {
+	case editor:
 		return fmt.Errorf("%w: a principal that edited this workflow in the diagram does not publish it; ask another publisher", ErrForbidden)
+	case actor.Name == c.OpenedBy:
+		return fmt.Errorf("%w: a principal that opened this diagram case does not publish it; ask another publisher", ErrForbidden)
 	}
 	return nil
 }

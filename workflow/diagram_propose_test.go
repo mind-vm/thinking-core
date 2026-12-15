@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mind-vm/thinking-core/workflow/diagram"
+	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
 // A case that carries nothing hashes as it did before diagram cases existed:
@@ -137,7 +138,7 @@ func TestProposeDiagramDraft(t *testing.T) {
 		t.Errorf("a hand-written proposal's diagram_edit = %v (%v), want NULL", edit, err)
 	}
 	rv, err := f.eng.Review(ctx, tid, publisherActor, hand.ID)
-	if err != nil || rv.Origin != DraftOriginCode || len(rv.Edits) != 0 {
+	if err != nil || rv.Origin != DraftOriginCode || !rv.EditsNotInDraft || len(rv.Edits) != 1 {
 		t.Errorf("review of the hand-written draft: origin %q edits %v (%v)", rv.Origin, rv.Edits, err)
 	}
 }
@@ -321,5 +322,171 @@ func TestProposeDiagramDraft_NeedsScenarios(t *testing.T) {
 	_, err = f.eng.ProposeDiagramDraft(ctx, tid, proposer, c.ID, f.res.Edit.CodeHash, "")
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "has no scenarios yet") {
 		t.Errorf("propose without scenarios: %v", err)
+	}
+}
+
+// followUp is a second edit of the case, made on the code the first left.
+func (f *diagramFlow) followUp(by Actor, last DiagramEdit, edit diagram.Edit) DiagramEditResult {
+	f.t.Helper()
+	s := f.spec(edit)
+	s.CaseID, s.CodeHash = f.res.Case.ID, last.CodeHash
+	res, err := f.eng.EditDiagram(context.Background(), f.tenant.ID, by, s)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return res
+}
+
+// A revision holds the edits up to its own, and a newer edit replaces it:
+// published later, the older draft would drop the newer edit.
+func TestReview_AnOlderRevisionHoldsOnlyItsEditsAndIsSuperseded(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid := context.Background(), f.tenant.ID
+	f.confirm()
+	rev1 := f.proposeEdit()
+	res2 := f.followUp(editor, f.res.Edit, diagramEditAt(16))
+	if res2.Proposal == nil {
+		t.Fatalf("the follow-up on a confirmed case was not proposed: %s", res2.Next)
+	}
+	got, err := f.eng.Proposal(ctx, tid, rootActor, rev1.ID)
+	if err != nil || got.Status != ProposalStale || got.Failure != "a newer diagram edit on this case replaced this draft" {
+		t.Errorf("revision 1 is %s (%q), want stale with the reason (%v)", got.Status, got.Failure, err)
+	}
+	rv1, err := f.eng.Review(ctx, tid, publisherActor, rev1.ID)
+	if err != nil || len(rv1.Edits) != 1 || rv1.Edits[0].Text != "Schwelle 10 → 15" {
+		t.Errorf("review of revision 1: %+v (%v), want its one edit", rv1.Edits, err)
+	}
+	rv2, err := f.eng.Review(ctx, tid, publisherActor, res2.Proposal.ID)
+	if err != nil || len(rv2.Edits) != 2 || rv2.Edits[1].Text != "Schwelle 15 → 16" {
+		t.Errorf("review of revision 2: %+v (%v)", rv2.Edits, err)
+	}
+}
+
+func TestConfirmCriteria_WhoShapedADiagramCaseDoesNotConfirmIt(t *testing.T) {
+	er := newEditRig(t)
+	ctx, tid := context.Background(), er.tenant.ID
+	res := er.mustEdit(er.spec())
+	// root follows up on erin's case: not its opener, so only the edit record
+	// stands between root and confirming what root changed.
+	s := er.spec(addControlling)
+	s.CaseID, s.CodeHash = res.Case.ID, res.Edit.CodeHash
+	res2, err := er.eng.EditDiagram(ctx, tid, rootActor, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = er.eng.ConfirmCriteria(ctx, tid, rootActor, res2.Case.ID, res2.Case.CriteriaHash)
+	if !errors.Is(err, ErrForbidden) || !strings.HasSuffix(err.Error(), "root edited this workflow in the diagram or withdrew scenarios of this case; another person confirms its criteria") {
+		t.Errorf("root confirms what root edited: %v", err)
+	}
+	// An admin who only withdrew a scenario shaped the case as well.
+	if _, err := er.eng.WithdrawScenarios(ctx, tid, rootActor, res2.Case.ID, []string{"klein"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := er.pool.Exec(ctx, `DELETE FROM diagram_edits WHERE case_id = $1 AND by_name = 'root'`, res2.Case.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := er.eng.Case(ctx, tid, rootActor, res2.Case.ID)
+	if _, err := er.eng.ConfirmCriteria(ctx, tid, rootActor, c.ID, c.CriteriaHash); !errors.Is(err, ErrForbidden) {
+		t.Errorf("root confirms after withdrawing: %v", err)
+	}
+	if _, err := er.eng.ConfirmCriteria(ctx, tid, publisherActor, c.ID, c.CriteriaHash); err != nil {
+		t.Errorf("another publisher: %v", err)
+	}
+}
+
+// The edit was valid; only the proposal of its draft was refused.
+func TestEditDiagram_RefusedDraftStillStoresTheEdit(t *testing.T) {
+	er := newEditRig(t)
+	ctx, tid := context.Background(), er.tenant.ID
+	// The base calls a pack the host no longer lists for proposals.
+	if _, err := er.pool.Exec(ctx, `UPDATE definitions SET packs = '{markdown}' WHERE tenant_id = $1 AND id = 'wf' AND version = 2`, tid); err != nil {
+		t.Fatal(err)
+	}
+	er.eng.opts.Authoring = &Authoring{Packs: []string{"other"}}
+	res0, err := er.eng.EditDiagram(ctx, tid, rootActor, er.spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &diagramFlow{editRig: er, res: res0}
+	f.confirm()
+	res := f.followUp(editor, f.res.Edit, diagramEditAt(16))
+	if res.Proposal != nil || res.Edit.Seq != 2 {
+		t.Fatalf("proposal %v, edit seq %d", res.Proposal, res.Edit.Seq)
+	}
+	if !strings.Contains(res.Next, `the pack "markdown" is not one a proposal may name; the host allows: other`) || !strings.HasPrefix(res.Next, "the edit is stored") {
+		t.Errorf("next = %q", res.Next)
+	}
+	if n := f.count(`SELECT count(*) FROM diagram_edits WHERE case_id = $1`, f.res.Case.ID); n != 2 {
+		t.Errorf("%d edits stored, want 2", n)
+	}
+}
+
+func TestReview_AHandWrittenDraftShowsTheCasesEditsAndSaysTheyAreNotIn(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid := context.Background(), f.tenant.ID
+	f.confirm()
+	hand, err := f.eng.Propose(ctx, tid, proposer, f.res.Case.ID, draftJSON(t, checkCode, nil), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, err := f.eng.Review(ctx, tid, publisherActor, hand.ID)
+	if err != nil || rv.Origin != DraftOriginCode || !rv.EditsNotInDraft || len(rv.Edits) != 1 || rv.Edits[0].Text != "Schwelle 10 → 15" {
+		t.Errorf("origin %q, not in draft %v, edits %+v (%v)", rv.Origin, rv.EditsNotInDraft, rv.Edits, err)
+	}
+	ed := f.proposeEdit()
+	if rv, err = f.eng.Review(ctx, tid, publisherActor, ed.ID); err != nil || rv.EditsNotInDraft {
+		t.Errorf("an edit's own draft is flagged as not containing its edits: %v", err)
+	}
+}
+
+func TestProposeDiagramDraft_OneProposalPerDraftAndFailsFastOnAStaleBase(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid := context.Background(), f.tenant.ID
+	f.confirm()
+	first := f.proposeEdit()
+	second, err := f.eng.ProposeDiagramDraft(ctx, tid, proposer, f.res.Case.ID, f.res.Edit.CodeHash, "")
+	if err != nil || second.ID != first.ID {
+		t.Errorf("a second request: %v, %s vs %s", err, second.ID, first.ID)
+	}
+	// Version 3 appears behind the case's back.
+	if _, err := f.eng.PutDefinition(ctx, tid, Definition{ID: "wf", Kind: KindWorkflow, Code: baseCode, Agents: map[string]int{"klassifizieren": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE proposals SET status = 'blocked' WHERE id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.eng.ProposeDiagramDraft(ctx, tid, proposer, f.res.Case.ID, f.res.Edit.CodeHash, "")
+	if !errors.Is(err, ErrState) || !strings.HasSuffix(err.Error(), "version 3 of wf was published since you loaded version 2; reload the diagram and edit again") {
+		t.Errorf("stale base: %v", err)
+	}
+}
+
+func TestSubmitScenarios_AWithdrawnNameIsNotReused(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid, cid := context.Background(), f.tenant.ID, f.res.Case.ID
+	c, err := f.eng.WithdrawScenarios(ctx, tid, editor, cid, []string{"gross"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ConfirmCriteria(ctx, tid, publisherActor, cid, c.CriteriaHash); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.eng.SubmitScenarios(ctx, tid, bobActor, cid, []*scenario.Scenario{checkScenario(t, "gross", 11, "gross", "K1")}, "")
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `scenario "gross": a scenario of that name was withdrawn from this case; pick another name for a new one`) {
+		t.Errorf("resubmitting a withdrawn name: %v", err)
+	}
+}
+
+func TestPublish_AnOpenerWithoutEditsGetsTheirOwnRefusal(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid := context.Background(), f.tenant.ID
+	f.confirm()
+	p := f.proposeEdit()
+	if _, err := f.pool.Exec(ctx, `UPDATE diagram_edits SET by_name = 'someone' WHERE case_id = $1`, f.res.Case.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.eng.PublishProposal(ctx, tid, rootActor, p.ID)
+	if !errors.Is(err, ErrForbidden) || !strings.HasSuffix(err.Error(), "a principal that opened this diagram case does not publish it; ask another publisher") {
+		t.Errorf("opener: %v", err)
 	}
 }

@@ -631,6 +631,21 @@ func (e *Engine) ConfirmCriteria(ctx context.Context, tenantID string, actor Act
 		if actor.Name == c.OpenedBy {
 			return fmt.Errorf("%w: %s opened this case; another person confirms its criteria", ErrForbidden, actor.Name)
 		}
+		if c.Status != CaseClosed && c.Origin == OriginDiagram {
+			// The criteria and interface of a diagram case are what the edit
+			// changed; whoever made or shaped that change does not also
+			// confirm it. An admin is not stopped by the author rule, and may
+			// follow up on a case it did not open.
+			shaped := slices.ContainsFunc(c.Withdrawn, func(w WithdrawnScenario) bool { return w.By == actor.Name })
+			if !shaped {
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diagram_edits WHERE case_id = $1 AND by_name = $2)`, c.ID, actor.Name).Scan(&shaped); err != nil {
+					return fmt.Errorf("workflow: read diagram editors: %w", err)
+				}
+			}
+			if shaped {
+				return fmt.Errorf("%w: %s edited this workflow in the diagram or withdrew scenarios of this case; another person confirms its criteria", ErrForbidden, actor.Name)
+			}
+		}
 		switch {
 		case c.Status == CaseClosed:
 			return fmt.Errorf("%w: case %s is closed", ErrState, c.ID)
@@ -763,6 +778,12 @@ func (e *Engine) SubmitScenarios(ctx context.Context, tenantID string, actor Act
 			}
 			if err := checkCaseScenario(sc, c); err != nil {
 				errs = append(errs, invalidf("scenario %q: %v", sc.Name, err))
+				continue
+			}
+			if slices.ContainsFunc(c.Withdrawn, func(w WithdrawnScenario) bool { return w.Name == sc.Name }) {
+				// Under the old name a re-added scenario would read, in the
+				// review, as the carried one that was withdrawn.
+				errs = append(errs, invalidf("scenario %q: a scenario of that name was withdrawn from this case; pick another name for a new one", sc.Name))
 				continue
 			}
 			if names[sc.Name] {

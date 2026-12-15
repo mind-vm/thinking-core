@@ -243,7 +243,7 @@ func (e *Engine) diagramEditResult(ctx context.Context, q pgstore.Querier, tenan
 	} else if !errors.Is(err, ErrNotFound) {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: d, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, d.By, prop)}, nil
+	return DiagramEditResult{Case: c, Edit: d, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, d.By, prop, "")}, nil
 }
 
 func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, spec DiagramEditSpec, kind, hash string) (DiagramEditResult, error) {
@@ -392,28 +392,56 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 	// A confirmed case with scenarios another author wrote needs nothing more
 	// before it is checked, so the edit goes straight to the check: waiting for
 	// a second request would leave a ready draft that nobody was told of.
+	if !isNew {
+		// An earlier draft of this case lacks the edit just made; published
+		// later, it would drop it.
+		if _, err := tx.Exec(ctx,
+			`UPDATE proposals SET status = 'stale', failure = $2
+			 WHERE case_id = $1 AND diagram_edit IS NOT NULL AND status IN ('checking', 'ready', 'blocked')`,
+			c.ID, supersededMsg); err != nil {
+			return DiagramEditResult{}, fmt.Errorf("workflow: supersede proposals: %w", err)
+		}
+	}
 	var prop *Proposal
+	refusal := ""
 	if readyToPropose(c, actor.Name) {
 		parsed, err := ParseDraft(defJSON)
 		if err != nil {
 			return DiagramEditResult{}, err
 		}
-		pid, err := e.proposeTx(ctx, tx, tenantID, actor, c, parsed, &rec.ID, "", "", "")
+		// In a savepoint: a draft the proposal rules refuse (a pack the host
+		// did not list) must not throw away an edit that was valid.
+		sp, err := tx.Begin(ctx)
 		if err != nil {
 			return DiagramEditResult{}, err
 		}
-		p, err := scanProposal(tx.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, pid))
-		if err != nil {
+		pid, err := e.proposeTx(ctx, sp, tenantID, actor, c, parsed, &rec.ID, "", "", "")
+		switch {
+		case err == nil:
+			if err = sp.Commit(ctx); err != nil {
+				return DiagramEditResult{}, err
+			}
+			p, err := scanProposal(tx.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, pid))
+			if err != nil {
+				return DiagramEditResult{}, err
+			}
+			prop = &p.Proposal
+		case errors.Is(err, ErrInvalid) || errors.Is(err, ErrInvalidDefinition):
+			_ = sp.Rollback(ctx)
+			refusal = err.Error()
+		default:
+			_ = sp.Rollback(ctx)
 			return DiagramEditResult{}, err
 		}
-		prop = &p.Proposal
 	}
 	ch, err := e.diagramPreview(ctx, tx, tenantID, defID, baseVer, draft)
 	if err != nil {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: rec, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, actor.Name, prop)}, nil
+	return DiagramEditResult{Case: c, Edit: rec, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, actor.Name, prop, refusal)}, nil
 }
+
+const supersededMsg = "a newer diagram edit on this case replaced this draft"
 
 // readyToPropose is what proposeTx would accept for this proposer, asked
 // beforehand so an edit that cannot be proposed yet is still recorded.
@@ -425,8 +453,10 @@ func readyToPropose(c Case, proposer string) bool {
 // nextAfterEdit names the step a diagram case waits for and who takes it, in
 // the order the loop has them: confirmation by another person, scenarios from
 // another author, a proposal, the check, a publisher.
-func nextAfterEdit(c Case, editor string, prop *Proposal) string {
+func nextAfterEdit(c Case, editor string, prop *Proposal, refusal string) string {
 	switch {
+	case refusal != "":
+		return fmt.Sprintf("the edit is stored, but its draft was refused as a proposal: %s; fix that and propose the edit again", refusal)
 	case prop != nil:
 		return fmt.Sprintf("proposal %s is being checked; when it is ready, a publisher who did not edit or propose it reads the review and publishes it", prop.ID)
 	case c.Status == CaseCriteria:

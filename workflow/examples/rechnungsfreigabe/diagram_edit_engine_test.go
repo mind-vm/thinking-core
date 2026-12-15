@@ -282,7 +282,7 @@ func TestDiagramEdit_MahnfristIsReady(t *testing.T) {
 	if err := e.pool.QueryRow(context.Background(), `SELECT diagram_edit::text FROM proposals WHERE id = $1`, hand.ID).Scan(&edit); err != nil || edit != nil {
 		t.Errorf("diagram_edit of an ordinary proposal = %v (%v), want NULL", edit, err)
 	}
-	if hrv, err := e.eng.Review(context.Background(), e.tenant, bob, hand.ID); err != nil || hrv.Origin != workflow.DraftOriginCode || len(hrv.Edits) != 0 {
+	if hrv, err := e.eng.Review(context.Background(), e.tenant, bob, hand.ID); err != nil || hrv.Origin != workflow.DraftOriginCode || !hrv.EditsNotInDraft || len(hrv.Edits) != 1 {
 		t.Errorf("review of the ordinary proposal: origin %q edits %v (%v)", hrv.Origin, hrv.Edits, err)
 	}
 }
@@ -335,5 +335,38 @@ func TestDiagramEdit_TheAdminWhoEditedDoesNotPublish(t *testing.T) {
 	}
 	if len(v3.Triggers.Cron) != 1 || v3.Triggers.Cron[0].Name != "monatsende" || !strings.Contains(v3.Code, `ms("45d")`) || v3.Agents["klassifizieren"] != 1 {
 		t.Errorf("version 3: triggers %+v, agents %v, code has 45d: %v", v3.Triggers, v3.Agents, strings.Contains(v3.Code, `ms("45d")`))
+	}
+}
+
+// A second edit replaces the draft of the first: published afterwards, the
+// older one would silently drop it.
+func TestDiagramEdit_AnOlderReadyRevisionCannotBePublishedAfterAFollowUp(t *testing.T) {
+	e := newEdited(t)
+	ctx := context.Background()
+	res := e.edit(alice, "mahnfrist_45d")
+	rev1, _ := e.proposeEdit(res)
+	if rev1.Status != workflow.ProposalReady {
+		t.Fatalf("revision 1 is %s", rev1.Status)
+	}
+	follow, err := e.eng.EditDiagram(ctx, e.tenant, alice, workflow.DiagramEditSpec{CaseID: res.Case.ID, CodeHash: res.Edit.CodeHash, Via: workflow.ViaAPI,
+		Edits: []diagram.Edit{{Op: "set_deadline", Node: "rechnung/fork:1", Value: json.RawMessage(`"15m"`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if follow.Proposal == nil {
+		t.Fatalf("the follow-up was not proposed: %s", follow.Next)
+	}
+	_, err = e.eng.PublishProposal(ctx, e.tenant, bob, rev1.ID)
+	if err == nil || !strings.Contains(err.Error(), "proposal "+rev1.ID+" is stale; only a ready proposal is published") {
+		t.Errorf("publishing the superseded revision: %v", err)
+	}
+	rv, err := e.eng.Review(ctx, e.tenant, bob, rev1.ID)
+	if err != nil || len(rv.Edits) != 1 || rv.Edits[0].Text != "Mahnfrist (Standard) 30d → 45d" {
+		t.Errorf("review of revision 1 lists %+v (%v)", rv.Edits, err)
+	}
+	p2 := e.settle(follow.Proposal.ID)
+	rv2, _ := e.eng.Review(ctx, e.tenant, bob, p2.ID)
+	if len(rv2.Edits) != 2 {
+		t.Errorf("review of revision 2 lists %d edits, want 2", len(rv2.Edits))
 	}
 }

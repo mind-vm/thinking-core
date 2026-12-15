@@ -115,9 +115,11 @@ type Review struct {
 	// Origin says how the draft was made: "diagram" for the result of a diagram
 	// edit, "code" for a draft someone wrote, also in a diagram case.
 	Origin string `json:"origin"`
-	// Edits are the diagram changes the draft is the result of; empty for a
-	// draft someone wrote.
+	// Edits are the diagram changes of the case up to the draft's own.
 	Edits []ReviewEdit `json:"edits"`
+	// EditsNotInDraft says the edits are the case's history and the draft was
+	// written by hand, so they are not what it contains.
+	EditsNotInDraft bool `json:"edits_not_in_draft"`
 	// Regressions are carried scenarios that passed in the check that
 	// published the base version and fail now.
 	Regressions []Regression `json:"regressions"`
@@ -193,11 +195,16 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 	r.Timeline = timeline(ctx, e, tenantID, c, p)
 	if p.DiagramEdit != "" {
 		r.Origin = DraftOriginDiagram
-		if r.Edits, err = e.reviewEdits(ctx, tenantID, c.ID); err != nil {
-			return Review{}, err
-		}
 	}
 	if c.Origin == OriginDiagram {
+		// A draft contains the edits up to the one it was made from; a later
+		// edit is in a later draft. A draft someone wrote contains none of
+		// them, so the case's history is shown and said not to be in it.
+		if r.Edits, err = e.reviewEdits(ctx, tenantID, c.ID, p.DiagramEdit); err != nil {
+			return Review{}, err
+		}
+		r.EditsNotInDraft = p.DiagramEdit == "" && len(r.Edits) > 0
+
 		if r.Regressions, err = e.regressions(ctx, tenantID, c, p); err != nil {
 			return Review{}, err
 		}
@@ -268,8 +275,9 @@ func (e *Engine) Review(ctx context.Context, tenantID string, actor Actor, propo
 }
 
 // reviewEdits tells the case's diagram edits step by step, oldest first.
-func (e *Engine) reviewEdits(ctx context.Context, tenantID, caseID string) ([]ReviewEdit, error) {
-	rows, err := e.pool.Query(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE tenant_id = $1 AND case_id = $2 ORDER BY seq`, tenantID, caseID)
+func (e *Engine) reviewEdits(ctx context.Context, tenantID, caseID, upTo string) ([]ReviewEdit, error) {
+	rows, err := e.pool.Query(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE tenant_id = $1 AND case_id = $2
+		AND ($3 = '' OR seq <= (SELECT seq FROM diagram_edits WHERE id = nullif($3, '')::uuid)) ORDER BY seq`, tenantID, caseID, upTo)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list diagram edits: %w", err)
 	}
