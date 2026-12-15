@@ -100,7 +100,7 @@ func (b *builder) dataOf(site *insertSite, st ast.Statement) {
 	}
 	arg := top.ArgumentList[1]
 	site.hasData = true
-	site.dataText = b.text(arg.Idx0(), arg.Idx1())
+	site.dataText = b.text(arg.Idx0(), b.end(arg))
 	seen := map[string]bool{}
 	add := func(name string) {
 		if !seen[name] {
@@ -132,7 +132,7 @@ func (b *builder) rejectReturn(st ast.Statement) string {
 	if !ok || ret.Argument == nil || !pureLiteral(ret.Argument) {
 		return ""
 	}
-	return b.text(ret.Argument.Idx0(), ret.Argument.Idx1())
+	return b.text(ret.Argument.Idx0(), b.end(ret.Argument))
 }
 
 // pureLiteral is true for a value made of literals only. Anything else (a
@@ -166,12 +166,12 @@ func pureLiteral(e ast.Expression) bool {
 func (b *builder) thresholdSiteOf(n *Node, num number, op, labelValue string, label ast.Expression) {
 	lit := label
 	raw := ""
-	if lit.Idx1() > lit.Idx0()+1 {
-		raw = b.text(lit.Idx0()+1, lit.Idx1()-1)
+	if b.end(lit) > lit.Idx0()+1 {
+		raw = b.text(lit.Idx0()+1, b.end(lit)-1)
 	}
 	b.siteOf(n).thr = &thresholdSite{
 		lit: byteSpan{num.start, num.end}, text: num.text, value: num.value, op: op,
-		label: byteSpan{b.offset(lit.Idx0()), b.offset(lit.Idx1())}, labelValue: labelValue,
+		label: byteSpan{b.offset(lit.Idx0()), b.offset(b.end(lit))}, labelValue: labelValue,
 		plain: raw == labelValue,
 	}
 	_, _, _, b.g.sites[n.ID].thr.required = decideLabel(labelValue, raw == labelValue, num.value, num.value)

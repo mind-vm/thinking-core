@@ -162,11 +162,16 @@ func (b *builder) srcOf(from, to file.Idx) Src {
 	return Src{Line: a.Line, Col: a.Col, EndLine: z.Line, EndCol: z.Col}
 }
 
+// end is where n ends. Never n.Idx1(): goja measures an identifier by its
+// decoded name, not by the source, so a node ending on a non-ASCII or escaped
+// name ends at the wrong byte (or past the source) by that count.
+func (b *builder) end(n ast.Node) file.Idx { return scriptcheck.NodeEnd(b.prog, n) }
+
 func (b *builder) text(from, to file.Idx) string {
 	return b.src[int(from)-b.base : int(to)-b.base]
 }
 
-func (b *builder) nodeText(n ast.Node) string { return clip(b.text(n.Idx0(), n.Idx1())) }
+func (b *builder) nodeText(n ast.Node) string { return clip(b.text(n.Idx0(), b.end(n))) }
 
 // clip is a one-line, bounded excerpt of source, for labels and data.
 func clip(s string) string {
@@ -264,7 +269,7 @@ func (b *builder) prepass(body *ast.BlockStatement) {
 	})
 	walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
 		if isFunc(n) && !thunk[n] {
-			b.g.opaque = append(b.g.opaque, span{b.pos(n.Idx0()), b.pos(n.Idx1())})
+			b.g.opaque = append(b.g.opaque, span{b.pos(n.Idx0()), b.pos(b.end(n))})
 			return false
 		}
 		return true
@@ -342,8 +347,8 @@ func (b *builder) flush() {
 		return
 	}
 	b.run = nil
-	n := b.newNode(kindCode, b.ordinal(kindCode), labelProcessing, r.first.Idx0(), r.last.Idx1(), map[string]any{"calls": r.calls})
-	b.codeSpan(r.first.Idx0(), r.last.Idx1(), n)
+	n := b.newNode(kindCode, b.ordinal(kindCode), labelProcessing, r.first.Idx0(), b.end(r.last), map[string]any{"calls": r.calls})
+	b.codeSpan(r.first.Idx0(), b.end(r.last), n)
 }
 
 // snapshot and restore let the generator try something and take it back:
@@ -547,11 +552,11 @@ func (b *builder) stmt(st ast.Statement) {
 	case *ast.ForOfStatement:
 		b.flush()
 		b.condition(s.Source)
-		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), s.Into.Idx1())+" of "+b.text(s.Source.Idx0(), s.Source.Idx1())))
+		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), b.end(s.Into))+" of "+b.text(s.Source.Idx0(), b.end(s.Source))))
 	case *ast.ForInStatement:
 		b.flush()
 		b.condition(s.Source)
-		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), s.Into.Idx1())+" in "+b.text(s.Source.Idx0(), s.Source.Idx1())))
+		b.loop(s, nil, s.Body, false, s.Idx0(), s.Body.Idx0(), clip(b.text(s.Into.Idx0(), b.end(s.Into))+" in "+b.text(s.Source.Idx0(), b.end(s.Source))))
 	case *ast.TryStatement:
 		b.tryStmt(s)
 	case *ast.ReturnStatement:
@@ -591,16 +596,16 @@ func (b *builder) simple(st ast.Statement) *Node {
 		b.flush()
 		name, _ := litString(top.ArgumentList[0])
 		b.stage = name
-		n := b.newNode(kindStage, name, name, top.Idx0(), top.Idx1(), nil)
+		n := b.newNode(kindStage, name, name, top.Idx0(), b.end(top), nil)
 		b.anchorAt(top, n)
-		b.codeSpan(st.Idx0(), st.Idx1(), n)
+		b.codeSpan(st.Idx0(), b.end(st), n)
 		return n
 	}
 	nested := b.strongNames(st, top)
 	switch {
 	case top != nil && tk != "" && len(nested) == 0:
 		b.flush()
-		n := b.step(top, tk, st.Idx0(), st.Idx1())
+		n := b.step(top, tk, st.Idx0(), b.end(st))
 		b.approvalEdit(n, st)
 		return n
 	case len(nested) > 0:
@@ -608,7 +613,7 @@ func (b *builder) simple(st ast.Statement) *Node {
 		if top != nil && strong(tk) {
 			names = append([]string{calleeName(top)}, nested...)
 		}
-		return b.nestedCode(st.Idx0(), st.Idx1(), names)
+		return b.nestedCode(st.Idx0(), b.end(st), names)
 	default:
 		b.plain(st)
 	}
@@ -667,14 +672,14 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		if d := b.opt.Agents[name].Description; d != "" {
 			data["description"] = d
 		}
-		n = b.newNode(kindAgent, name, name, c.Idx0(), c.Idx1(), data)
+		n = b.newNode(kindAgent, name, name, c.Idx0(), b.end(c), data)
 	case "approve":
 		role, _ := litString(c.ArgumentList[0])
 		data := map[string]any{"role": role}
 		if ttl := b.optionText(c, 2, "ttl"); ttl != "" {
 			data["ttl"] = ttl
 		}
-		n = b.newNode(kindApproval, role, approvalLabel(role), c.Idx0(), c.Idx1(), data)
+		n = b.newNode(kindApproval, role, approvalLabel(role), c.Idx0(), b.end(c), data)
 		b.optionDeadline(n, c, 2, "ttl")
 		b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
 		b.cur = []end{{node: n, handle: "approved"}, {node: n, handle: "rejected"}}
@@ -683,7 +688,7 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		if len(c.ArgumentList) > 0 {
 			data["duration"] = b.nodeText(c.ArgumentList[0])
 		}
-		n = b.newNode(kindWait, b.ordinal(kindWait), labelWait, c.Idx0(), c.Idx1(), data)
+		n = b.newNode(kindWait, b.ordinal(kindWait), labelWait, c.Idx0(), b.end(c), data)
 		if len(c.ArgumentList) > 0 {
 			b.deadlineEdit(n, "duration", c.ArgumentList[0])
 		}
@@ -698,19 +703,19 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		}
 		// The prefix keeps the ID apart from a sleep's ordinal: a signal may be
 		// called "1", and "wait:1" is already the first sleep of the stage.
-		n = b.newNode(kindWait, "signal "+name, signalLabel(name), c.Idx0(), c.Idx1(), data)
+		n = b.newNode(kindWait, "signal "+name, signalLabel(name), c.Idx0(), b.end(c), data)
 		b.optionDeadline(n, c, 1, "timeout")
 	case "all", "race":
 		return b.parallel(c, kind, from, to)
 	case kindEffect:
 		name := calleeName(c)
-		n = b.newNode(kindEffect, name, name, c.Idx0(), c.Idx1(), map[string]any{"function": name})
+		n = b.newNode(kindEffect, name, name, c.Idx0(), b.end(c), map[string]any{"function": name})
 	case callPack:
 		name, _ := calleePath(c)
-		n = b.newNode(kindCode, name, name, c.Idx0(), c.Idx1(), map[string]any{"function": name})
+		n = b.newNode(kindCode, name, name, c.Idx0(), b.end(c), map[string]any{"function": name})
 	default:
 		// A thunk's call that the diagram has no name for.
-		n = b.newNode(kindCode, b.ordinal(kindCode), labelProcessing, c.Idx0(), c.Idx1(), map[string]any{"calls": []string{b.calleeText(c)}})
+		n = b.newNode(kindCode, b.ordinal(kindCode), labelProcessing, c.Idx0(), b.end(c), map[string]any{"calls": []string{b.calleeText(c)}})
 	}
 	b.anchorAt(c, n)
 	b.codeSpan(from, to, n)
@@ -755,7 +760,7 @@ func (b *builder) parallel(c *ast.CallExpression, mode string, from, to file.Idx
 	if t := b.optionText(c, 1, "timeout"); t != "" {
 		data["timeout"] = t
 	}
-	fork := b.newNode(kindFork, b.ordinal(kindFork), label, c.Idx0(), c.Idx1(), data)
+	fork := b.newNode(kindFork, b.ordinal(kindFork), label, c.Idx0(), b.end(c), data)
 	b.optionDeadline(fork, c, 1, "timeout")
 	b.anchorAt(c, fork)
 	b.codeSpan(from, to, fork)
@@ -778,7 +783,7 @@ func (b *builder) parallel(c *ast.CallExpression, mode string, from, to file.Idx
 				if k == "all" || k == "race" || k == "stage" || k == "continueAsNew" {
 					k = ""
 				}
-				b.thunkEdit(b.step(tc, k, arrow.Idx0(), arrow.Idx1()))
+				b.thunkEdit(b.step(tc, k, arrow.Idx0(), b.end(arrow)))
 			})
 			outs = append(outs, b.cur...)
 		}
@@ -787,7 +792,7 @@ func (b *builder) parallel(c *ast.CallExpression, mode string, from, to file.Idx
 		outs = []end{{node: fork, handle: "out"}}
 	}
 	b.cur = outs
-	b.newNode(kindJoin, b.ordinal(kindJoin), labelJoin, c.Idx0(), c.Idx1(), map[string]any{"mode": mode})
+	b.newNode(kindJoin, b.ordinal(kindJoin), labelJoin, c.Idx0(), b.end(c), map[string]any{"mode": mode})
 	return fork
 }
 
@@ -800,7 +805,7 @@ func (b *builder) condition(e ast.Expression) {
 		return
 	}
 	if names := b.strongNames(e, nil); len(names) > 0 {
-		b.nestedCode(e.Idx0(), e.Idx1(), names)
+		b.nestedCode(e.Idx0(), b.end(e), names)
 	}
 }
 
@@ -861,8 +866,8 @@ func (b *builder) ifStmt(s *ast.IfStatement) {
 	} else {
 		b.condition(cond)
 	}
-	n := b.newNode(kindBranch, label, label, b.ifStart(s), s.Test.Idx1(), map[string]any{"kind": "if"})
-	b.codeSpan(s.Test.Idx0(), s.Test.Idx1(), n)
+	n := b.newNode(kindBranch, label, label, b.ifStart(s), b.end(s.Test), map[string]any{"kind": "if"})
+	b.codeSpan(s.Test.Idx0(), b.end(s.Test), n)
 	if ok {
 		b.thresholdEdit(n, whenCall(s.Test).ArgumentList[0], cond)
 	}
@@ -924,7 +929,7 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 	n.Data["when"] = label
 	if site := b.g.sites[n.ID]; site != nil && site.ins != nil {
 		// "After" a folded approval is after its if: the pair is one box.
-		site.ins.afterEnd = b.stmtEnd(ifs.Idx1())
+		site.ins.afterEnd = b.stmtEnd(b.end(ifs))
 		rejecting := ifs.Consequent
 		if handle == "approved" {
 			rejecting = ifs.Alternate
@@ -989,8 +994,8 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 			b.condition(cs.Test)
 		}
 	}
-	n := b.newNode(kindBranch, label, label, s.Idx0(), s.Discriminant.Idx1(), map[string]any{"kind": "switch"})
-	b.codeSpan(s.Discriminant.Idx0(), s.Discriminant.Idx1(), n)
+	n := b.newNode(kindBranch, label, label, s.Idx0(), b.end(s.Discriminant), map[string]any{"kind": "switch"})
+	b.codeSpan(s.Discriminant.Idx0(), b.end(s.Discriminant), n)
 	if c := whenCall(s.Discriminant); c != nil {
 		// The value is the discriminant, not a verdict: it says the switch
 		// was reached, and no arm.
@@ -1000,7 +1005,7 @@ func (b *builder) switchStmt(s *ast.SwitchStatement) {
 	// the branch box.
 	for _, cs := range s.Body {
 		if cs.Test != nil && len(b.plainNames(cs.Test)) > 0 {
-			b.codeSpan(cs.Test.Idx0(), cs.Test.Idx1(), n)
+			b.codeSpan(cs.Test.Idx0(), b.end(cs.Test), n)
 		}
 	}
 
@@ -1308,11 +1313,11 @@ func (b *builder) exit(st ast.Statement, arg ast.Expression, throw bool) {
 		names := b.strongNames(arg, cont)
 		switch {
 		case len(names) > 0 && top != nil && cont == nil && strong(b.kindOf(top)) && len(names) == 1:
-			b.step(top, b.kindOf(top), arg.Idx0(), arg.Idx1())
+			b.step(top, b.kindOf(top), arg.Idx0(), b.end(arg))
 		case len(names) > 0:
-			b.nestedCode(arg.Idx0(), arg.Idx1(), names)
+			b.nestedCode(arg.Idx0(), b.end(arg), names)
 		case top != nil && cont == nil && b.kindOf(top) == callPack:
-			b.step(top, callPack, arg.Idx0(), arg.Idx1())
+			b.step(top, callPack, arg.Idx0(), b.end(arg))
 		}
 	}
 	b.leave(pendingExit{st: st, arg: arg, cont: cont, throw: throw})
@@ -1325,7 +1330,7 @@ func (b *builder) endNode(st ast.Statement, arg ast.Expression, cont *ast.CallEx
 	// author's code ends (just before the wrapper's closing line).
 	from, to := b.codeEnd, b.codeEnd
 	if st != nil {
-		from, to = st.Idx0(), st.Idx1()
+		from, to = st.Idx0(), b.end(st)
 	}
 	switch {
 	case cont != nil:

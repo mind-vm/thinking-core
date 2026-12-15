@@ -148,6 +148,9 @@ func TestOfferedIsApplicable(t *testing.T) {
 }
 
 func FuzzApply(f *testing.F) {
+	for _, code := range nonASCIISeeds {
+		f.Add(code)
+	}
 	for _, code := range seedScripts(f) {
 		f.Add(code)
 	}

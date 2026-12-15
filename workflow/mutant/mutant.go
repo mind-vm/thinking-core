@@ -73,7 +73,7 @@ func Generate(code string, effects []string) []Mutant {
 			return
 		}
 		start := scriptcheck.CodeOffset(prog, call.Idx0())
-		end := scriptcheck.CodeOffset(prog, call.Idx1())
+		end := scriptcheck.CodeOffset(prog, scriptcheck.NodeEnd(prog, call))
 		if start < 0 || end > len(code) || start >= end {
 			return
 		}
@@ -81,7 +81,7 @@ func Generate(code string, effects []string) []Mutant {
 		case name == "when" && len(call.ArgumentList) == 2:
 			label := literal(call.ArgumentList[0])
 			cond := call.ArgumentList[1]
-			cs, ce := scriptcheck.CodeOffset(prog, cond.Idx0()), scriptcheck.CodeOffset(prog, cond.Idx1())
+			cs, ce := scriptcheck.CodeOffset(prog, cond.Idx0()), scriptcheck.CodeOffset(prog, scriptcheck.NodeEnd(prog, cond))
 			if cs < 0 || ce > len(code) || cs >= ce {
 				return
 			}
@@ -95,7 +95,7 @@ func Generate(code string, effects []string) []Mutant {
 				if from == "" {
 					return
 				}
-				ls, rs := scriptcheck.CodeOffset(prog, b.Left.Idx1()), scriptcheck.CodeOffset(prog, b.Right.Idx0())
+				ls, rs := scriptcheck.CodeOffset(prog, scriptcheck.NodeEnd(prog, b.Left)), scriptcheck.CodeOffset(prog, b.Right.Idx0())
 				if ls < 0 || rs > len(code) || ls > rs {
 					return
 				}
