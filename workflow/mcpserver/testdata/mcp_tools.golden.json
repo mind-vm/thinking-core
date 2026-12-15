@@ -62,6 +62,40 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Take carried scenarios out of a diagram case that a person has not confirmed yet, because the edit made them false on purpose. Only carried scenarios, by name; the review lists what was withdrawn.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "scenarios": {
+            "description": "names of carried scenarios to withdraw",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          }
+        },
+        "required": [
+          "case_id",
+          "scenarios"
+        ],
+        "type": "object"
+      },
+      "name": "case_withdraw_scenarios"
+    },
+    {
+      "annotations": {
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -147,6 +181,118 @@
         "type": "object"
       },
       "name": "coverage"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Change a workflow by editing its diagram: typed edits (set_threshold, add_approval, ...) applied to the code of a published version, named by its definition, base_version and code_hash (meta.code_hash of the diagram tool's answer). Pass case_id instead to edit the draft a case already holds; then code_hash is that draft's. The result is a draft in a case of its own, never a published version: another person confirms its criteria, the engine checks it, and a publisher publishes it. Refusals carry code, node and index. Pass idempotency_key to make a retry the same edit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_version": {
+            "description": "the version of the diagram you loaded; required unless case_id is given",
+            "type": "integer"
+          },
+          "case_id": {
+            "description": "a follow-up edit to the case an earlier edit opened",
+            "type": "string"
+          },
+          "code_hash": {
+            "description": "meta.code_hash of the diagram you edited (for a follow-up, the code_hash of the case's latest edit)",
+            "type": "string"
+          },
+          "definition": {
+            "description": "the workflow to edit; required unless case_id is given",
+            "type": "string"
+          },
+          "edits": {
+            "description": "1 to 10 edits, each addressed by a node id of the diagram; applied in order, all or nothing",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "data_from": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "on_reject": true,
+                "op": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "ttl": {
+                  "type": "string"
+                },
+                "value": true
+              },
+              "required": [
+                "op",
+                "node"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code_hash",
+          "edits"
+        ],
+        "type": "object"
+      },
+      "name": "diagram_edit"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Propose the draft a case's latest diagram edit produced, naming that edit's code_hash. The case must be confirmed, and the proposer must not have written its scenarios. This stores a proposal for the engine's check; a person publishes it. Pass idempotency_key to make a retry the same proposal.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "description": "the case id",
+            "type": "string"
+          },
+          "code_hash": {
+            "description": "the code_hash of the case's latest edit, as you read it",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "makes a retry the same write; reuse it only to retry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "code_hash"
+        ],
+        "type": "object"
+      },
+      "name": "diagram_edit_propose"
     },
     {
       "annotations": {

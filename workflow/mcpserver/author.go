@@ -10,6 +10,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mind-vm/thinking-core/workflow"
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -43,6 +44,12 @@ func authorTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.coverage) }),
 		reg("propose_workflow", "Store the draft as the next revision of the case's proposal and queue the engine's check. A person publishes; this does not. The one who wrote the case's scenarios cannot propose. Pass idempotency_key to make a retry the same proposal.", false,
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.proposeWorkflow) }),
+		reg("diagram_edit", "Change a workflow by editing its diagram: typed edits (set_threshold, add_approval, ...) applied to the code of a published version, named by its definition, base_version and code_hash (meta.code_hash of the diagram tool's answer). Pass case_id instead to edit the draft a case already holds; then code_hash is that draft's. The result is a draft in a case of its own, never a published version: another person confirms its criteria, the engine checks it, and a publisher publishes it. Refusals carry code, node and index. Pass idempotency_key to make a retry the same edit.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.diagramEdit) }),
+		reg("diagram_edit_propose", "Propose the draft a case's latest diagram edit produced, naming that edit's code_hash. The case must be confirmed, and the proposer must not have written its scenarios. This stores a proposal for the engine's check; a person publishes it. Pass idempotency_key to make a retry the same proposal.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.diagramEditPropose) }),
+		reg("case_withdraw_scenarios", "Take carried scenarios out of a diagram case that a person has not confirmed yet, because the edit made them false on purpose. Only carried scenarios, by name; the review lists what was withdrawn.", false,
+			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.caseWithdrawScenarios) }),
 		reg("proposal_get", "A proposal as its reviewer sees it: the check result, blockers, coverage, the diff against the base and what widened.", true,
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.proposalGet) }),
 		reg("start_simulation", "Queue a simulation of one scenario against the stored workflow version it names, and return it as queued; read it with simulation_get. Needs the simulator role. A scenario exported from production, a replay or a shadow run is refused.", false,
@@ -240,6 +247,57 @@ func (s *server) proposeWorkflow(ctx context.Context, c caller, in proposeArgs) 
 		return nil, err
 	}
 	return t.Propose(ctx, in.CaseID, in.Draft, in.Key)
+}
+
+type diagramEditArgs struct {
+	keyed
+	Definition  string         `json:"definition,omitempty" jsonschema:"the workflow to edit; required unless case_id is given"`
+	BaseVersion int            `json:"base_version,omitempty" jsonschema:"the version of the diagram you loaded; required unless case_id is given"`
+	CaseID      string         `json:"case_id,omitempty" jsonschema:"a follow-up edit to the case an earlier edit opened"`
+	CodeHash    string         `json:"code_hash" jsonschema:"meta.code_hash of the diagram you edited (for a follow-up, the code_hash of the case's latest edit)"`
+	Edits       []diagram.Edit `json:"edits" jsonschema:"1 to 10 edits, each addressed by a node id of the diagram; applied in order, all or nothing"`
+}
+
+func (s *server) diagramEdit(ctx context.Context, c caller, in diagramEditArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	out, err := t.EditDiagram(ctx, in.Definition, in.BaseVersion, in.CaseID, in.CodeHash, in.Edits, in.Key)
+	var ee *diagram.EditError
+	if errors.As(err, &ee) {
+		// The refusal names the edit, the node and what to do; the model reads
+		// the code to branch on and the index to know which of its edits.
+		return nil, clientError(fmt.Sprintf("edit refused: code=%s node=%q index=%d: %s", ee.Code, ee.Node, ee.Index, ee.Message))
+	}
+	return out, err
+}
+
+type diagramProposeArgs struct {
+	keyed
+	CaseID   string `json:"case_id" jsonschema:"the case id"`
+	CodeHash string `json:"code_hash" jsonschema:"the code_hash of the case's latest edit, as you read it"`
+}
+
+func (s *server) diagramEditPropose(ctx context.Context, c caller, in diagramProposeArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.ProposeDiagramDraft(ctx, in.CaseID, in.CodeHash, in.Key)
+}
+
+type withdrawArgs struct {
+	CaseID    string   `json:"case_id" jsonschema:"the case id"`
+	Scenarios []string `json:"scenarios" jsonschema:"names of carried scenarios to withdraw"`
+}
+
+func (s *server) caseWithdrawScenarios(ctx context.Context, c caller, in withdrawArgs) (any, error) {
+	t, err := s.tools(c)
+	if err != nil {
+		return nil, err
+	}
+	return t.WithdrawScenarios(ctx, in.CaseID, in.Scenarios)
 }
 
 type proposalArgs struct {

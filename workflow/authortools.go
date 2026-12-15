@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -201,6 +202,73 @@ func (t *AuthorTools) SubmitScenarios(ctx context.Context, caseID string, scs []
 		return nil, invalidf("submitScenarios: scenarios is a non-empty array")
 	}
 	return t.f.SubmitScenarios(ctx, caseID, scs, key)
+}
+
+// EditDiagram applies typed edits to a published version (a new case) or to
+// the draft a case already holds (caseID set). The door is always MCP and the
+// actor is the principal, so the review reads the edit as that person's, made
+// through a client. The answer is a draft in a case of its own: another person
+// confirms its criteria and a publisher publishes it, none of which is here.
+func (t *AuthorTools) EditDiagram(ctx context.Context, definition string, baseVersion int, caseID, codeHash string, edits []diagram.Edit, key string) (any, error) {
+	if err := t.key(key); err != nil {
+		return nil, err
+	}
+	res, err := t.f.e.EditDiagram(ctx, t.f.tenant, t.f.actor, DiagramEditSpec{
+		DefinitionID: definition, BaseVersion: baseVersion, CodeHash: codeHash, CaseID: caseID,
+		Edits: edits, Via: ViaMCP, IdempotencyKey: key,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return editView(res), nil
+}
+
+// ProposeDiagramDraft proposes the draft the case's latest edit produced; the
+// check, not this call, says whether it can be published.
+func (t *AuthorTools) ProposeDiagramDraft(ctx context.Context, caseID, codeHash, key string) (any, error) {
+	if err := t.key(key); err != nil {
+		return nil, err
+	}
+	if err := needCase(caseID); err != nil {
+		return nil, err
+	}
+	p, err := t.f.e.ProposeDiagramDraft(ctx, t.f.tenant, t.f.actor, caseID, codeHash, key)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": p.ID, "status": p.Status, "case_id": p.CaseID, "code_hash": p.CodeHash}, nil
+}
+
+// WithdrawScenarios takes carried scenarios out of a diagram case that is
+// still collecting its criteria.
+func (t *AuthorTools) WithdrawScenarios(ctx context.Context, caseID string, names []string) (any, error) {
+	if err := needCase(caseID); err != nil {
+		return nil, err
+	}
+	c, err := t.f.e.WithdrawScenarios(ctx, t.f.tenant, t.f.actor, caseID, names)
+	if err != nil {
+		return nil, err
+	}
+	return writeView(c), nil
+}
+
+// editView is an edit's answer without the whole draft: the author asked for a
+// change and reads what changed, not the code again.
+func editView(r DiagramEditResult) map[string]any {
+	out := map[string]any{
+		"case": writeView(r.Case),
+		"edit": map[string]any{
+			"id": r.Edit.ID, "case_id": r.Edit.CaseID, "seq": r.Edit.Seq, "by": r.Edit.By, "via": r.Edit.Via,
+			"base_code_hash": r.Edit.BaseCodeHash, "code_hash": r.Edit.CodeHash,
+			"steps": r.Edit.Steps, "renamed": r.Edit.Renamed, "warnings": r.Edit.Warnings,
+		},
+		"changes": r.Changes,
+		"next":    r.Next,
+	}
+	if r.Proposal != nil {
+		out["proposal"] = map[string]any{"id": r.Proposal.ID, "status": r.Proposal.Status}
+	}
+	return out
 }
 
 func (t *AuthorTools) caseOf(ctx context.Context, id string) (Case, error) {
