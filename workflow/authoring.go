@@ -95,7 +95,25 @@ type CaseScenario struct {
 	By       string             `json:"by"`
 	At       time.Time          `json:"at"`
 	Scenario *scenario.Scenario `json:"scenario"`
+	// Carried marks a scenario a diagram case inherited with its criteria.
+	// By stays the original writer: the proposer-is-not-a-writer rule must
+	// keep judging the person who wrote it, not whoever opened the case.
+	Carried bool `json:"carried,omitempty"`
 }
+
+// WithdrawnScenario is a carried scenario an author took out of a diagram
+// case before its criteria were confirmed.
+type WithdrawnScenario struct {
+	Name string    `json:"name"`
+	By   string    `json:"by"`
+	At   time.Time `json:"at"`
+}
+
+// Case origins.
+const (
+	OriginCode    = "code"
+	OriginDiagram = "diagram"
+)
 
 // Case is an authoring case as read.
 type Case struct {
@@ -112,8 +130,14 @@ type Case struct {
 	ConfirmedBy   string          `json:"confirmed_by,omitempty"`
 	ConfirmedAt   *time.Time      `json:"confirmed_at,omitempty"`
 	Scenarios     []CaseScenario  `json:"scenarios"`
-	CreatedAt     time.Time       `json:"created_at"`
-	UpdatedAt     time.Time       `json:"updated_at"`
+	// Origin is OriginDiagram for a case a diagram edit opened. CarriedFrom is
+	// the case whose criteria, interface and scenarios it inherited, empty
+	// when the base version was not published through a case.
+	Origin      string              `json:"origin"`
+	CarriedFrom string              `json:"carried_from,omitempty"`
+	Withdrawn   []WithdrawnScenario `json:"withdrawn"`
+	CreatedAt   time.Time           `json:"created_at"`
+	UpdatedAt   time.Time           `json:"updated_at"`
 }
 
 // OpenCaseSpec is what a case starts with. Criteria are plain texts: the
@@ -215,24 +239,25 @@ func numbered(texts []string, from int, by string, afterFreeze bool) []CaseCrite
 }
 
 const caseCols = `id::text, definition_id, base_version, intent, criteria::text, interface::text, criteria_hash, status,
-	opened_by, coalesce(owner_instance::text, ''), coalesce(confirmed_by, ''), confirmed_at, scenarios::text, created_at, updated_at`
+	opened_by, coalesce(owner_instance::text, ''), coalesce(confirmed_by, ''), confirmed_at, scenarios::text,
+	origin, coalesce(carried_from::text, ''), withdrawn::text, created_at, updated_at`
 
 func scanCase(row pgx.Row) (Case, error) {
 	var c Case
-	var crit, iface, scen string
+	var crit, iface, scen, wd string
 	err := row.Scan(&c.ID, &c.DefinitionID, &c.BaseVersion, &c.Intent, &crit, &iface, &c.CriteriaHash, &c.Status,
-		&c.OpenedBy, &c.OwnerInstance, &c.ConfirmedBy, &c.ConfirmedAt, &scen, &c.CreatedAt, &c.UpdatedAt)
+		&c.OpenedBy, &c.OwnerInstance, &c.ConfirmedBy, &c.ConfirmedAt, &scen, &c.Origin, &c.CarriedFrom, &wd, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Case{}, ErrNotFound
 	}
 	if err != nil {
 		return Case{}, fmt.Errorf("workflow: read case: %w", err)
 	}
-	c.Criteria, c.Scenarios = []CaseCriterion{}, []CaseScenario{}
+	c.Criteria, c.Scenarios, c.Withdrawn = []CaseCriterion{}, []CaseScenario{}, []WithdrawnScenario{}
 	for _, f := range []struct {
 		src string
 		dst any
-	}{{crit, &c.Criteria}, {iface, &c.Interface}, {scen, &c.Scenarios}} {
+	}{{crit, &c.Criteria}, {iface, &c.Interface}, {scen, &c.Scenarios}, {wd, &c.Withdrawn}} {
 		if err := json.Unmarshal([]byte(f.src), f.dst); err != nil {
 			return Case{}, fmt.Errorf("workflow: case %s is unreadable: %w", c.ID, err)
 		}
