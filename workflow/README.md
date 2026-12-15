@@ -338,6 +338,8 @@ the worker delivers it as an effect. `workflow diagram --file def.json
 --definition X [--version N]` it reads the stored version. Both need a binary
 built with the host's effects, as `serve` does.
 
+The Mermaid rendering shows the values the diagram lets you edit (a threshold, a deadline) as a second line of the node, so an edit changes the picture; FlowJSON is unchanged.
+
 **Diagram edits.** A node of the diagram lists under `data.edits` what a
 customer may change there: a threshold (`set_threshold`), a deadline
 (`set_deadline`) or an added approval (`add_approval`), or why not

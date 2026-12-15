@@ -2,6 +2,7 @@ package diagram
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -21,7 +22,11 @@ func (g *Graph) Mermaid() string {
 		short[n.ID] = id
 		types[n.ID] = n.Type
 		label, _ := n.Data["label"].(string)
-		fmt.Fprintf(&sb, "    %%%% %s\n    %s%s\n", oneLine(n.ID), id, shape(n.Type, mermaidText(label)))
+		text := mermaidText(label)
+		if v := mermaidValue(n); v != "" {
+			text += "<br/>" + v
+		}
+		fmt.Fprintf(&sb, "    %%%% %s\n    %s%s\n", oneLine(n.ID), id, shape(n.Type, text))
 	}
 	for _, e := range g.Edges {
 		l := mermaidEdgeLabel(types[e.Source], e.SourceHandle, e.Label)
@@ -32,6 +37,56 @@ func (g *Graph) Mermaid() string {
 		}
 	}
 	return sb.String()
+}
+
+// mermaidValue is the second line of a node: the value its data.edits offers
+// to change. The label is a stable id the edit proof compares, so it cannot
+// carry the number; without this line a customer who edits the diagram sees
+// the same picture before and after. It reads the same field the edit reads
+// back, and says nothing for a blocked edit, whose value the customer cannot
+// change from the picture and may not be the one that runs.
+func mermaidValue(n *Node) string {
+	m, _ := n.Data[editsKey].(map[string]any)
+	if t, ok := m[editSetThreshold].(map[string]any); ok && t["blocked"] == nil {
+		v, ok := t["value"].(float64)
+		op, _ := t["op"].(string)
+		if ok {
+			// "<" and ">" are entities: a bare "<" would open an HTML tag in
+			// the label.
+			return strings.NewReplacer("<", "#lt;", ">", "#gt;").Replace(mermaidText(op)) + " " + groupDigits(strconv.FormatFloat(v, 'f', -1, 64))
+		}
+	}
+	if d, ok := m[editSetDeadline].(map[string]any); ok && d["blocked"] == nil {
+		if v, ok := d["value"].(string); ok && v != "" {
+			out := "Frist " + mermaidText(v)
+			if def, _ := d["default_for"].(string); def != "" {
+				out += " (Standard)"
+			}
+			return out
+		}
+	}
+	return ""
+}
+
+// groupDigits writes 10000 as "10 000", the way the German labels around it
+// are written; the fraction, if any, is left alone.
+func groupDigits(s string) string {
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	whole, frac, _ := strings.Cut(s, ".")
+	var sb strings.Builder
+	for i, r := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			sb.WriteByte(' ')
+		}
+		sb.WriteRune(r)
+	}
+	if frac != "" {
+		return sign + sb.String() + "." + frac
+	}
+	return sign + sb.String()
 }
 
 // oneLine replaces every character that ends a line in Mermaid (or in a
