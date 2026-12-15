@@ -1,0 +1,265 @@
+package diagram
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
+)
+
+// pinsCompatible is Flowit's rule (blueprint.md: Regeln) over PinTypes.
+func pinsCompatible(src, dst string) bool {
+	if src == "exec" || dst == "exec" {
+		return src == dst
+	}
+	if src == dst || src == "any" || dst == "any" {
+		return true
+	}
+	for _, t := range PinTypes() {
+		if t.ID == dst {
+			for _, a := range t.Accepts {
+				if a == src {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// blueprintInvariants is what holds for the Blueprint of every script the
+// check accepts: the exec half is the diagram, id for id, and every wire is a
+// wire Flowit would accept.
+func blueprintInvariants(g *Graph, bp *Blueprint) []string {
+	var bad []string
+	add := func(f string, a ...any) { bad = append(bad, fmt.Sprintf(f, a...)) }
+
+	byID := map[string]*BPNode{}
+	var flowIDs []string
+	for i := range bp.Nodes {
+		n := &bp.Nodes[i]
+		if byID[n.ID] != nil {
+			add("duplicate node %s", n.ID)
+		}
+		byID[n.ID] = n
+		if !strings.HasPrefix(n.ID, "#") {
+			flowIDs = append(flowIDs, n.ID)
+		}
+		seen := map[string]bool{}
+		for _, p := range n.Data.Pins {
+			if seen[p.ID] {
+				add("%s: duplicate pin %s", n.ID, p.ID)
+			}
+			seen[p.ID] = true
+			if p.Kind != "source" && p.Kind != "target" {
+				add("%s.%s: kind %q", n.ID, p.ID, p.Kind)
+			}
+		}
+	}
+	// (a) the exec half is the diagram.
+	if got, want := strings.Join(flowIDs, "\n"), strings.Join(nodeIDs(g), "\n"); got != want {
+		add("exec nodes differ from the diagram:\n%s\nwant\n%s", got, want)
+	}
+	for _, gn := range g.Nodes {
+		n := byID[gn.ID]
+		if n == nil {
+			continue
+		}
+		if n.Data.Kind != gn.Type {
+			add("%s: kind %s, diagram says %s", gn.ID, n.Data.Kind, gn.Type)
+		}
+		if (n.Layout == nil) != (gn.Layout == nil) || (n.Layout != nil && *n.Layout != *gn.Layout) {
+			add("%s: layout differs", gn.ID)
+		}
+	}
+	var execEdges []Edge
+	ids := map[string]bool{}
+	wired := map[string]int{}    // target pin -> data edges
+	outEdges := map[string]int{} // exec source pin -> edges
+	data := map[string][]string{}
+	for _, e := range bp.Edges {
+		if ids[e.ID] {
+			add("duplicate edge %s", e.ID)
+		}
+		ids[e.ID] = true
+		isData := strings.HasPrefix(e.ID, "d:")
+		if !isData {
+			execEdges = append(execEdges, e)
+		}
+		s, t := byID[e.Source], byID[e.Target]
+		if s == nil || t == nil {
+			add("edge %s leaves the document", e.ID)
+			continue
+		}
+		sp, tp := s.pin(e.SourceHandle), t.pin(e.TargetHandle)
+		if sp == nil || tp == nil {
+			add("edge %s: no pin at an end", e.ID)
+			continue
+		}
+		if sp.Kind != "source" || tp.Kind != "target" {
+			add("edge %s: wrong pin kinds", e.ID)
+		}
+		if !pinsCompatible(sp.DataType, tp.DataType) {
+			add("edge %s: %s into %s", e.ID, sp.DataType, tp.DataType)
+		}
+		if (sp.DataType == "exec") == isData {
+			add("edge %s: exec/data mismatch with its id", e.ID)
+		}
+		if isData {
+			wired[e.Target+"\x00"+e.TargetHandle]++
+			data[e.Source] = append(data[e.Source], e.Target)
+			for _, f := range t.Data.Fields {
+				if f.Pin == e.TargetHandle {
+					add("%s: field on wired pin %s", e.Target, f.Pin)
+				}
+			}
+		} else {
+			outEdges[e.Source+"\x00"+e.SourceHandle]++
+		}
+	}
+	// The exec edges are the diagram's, field for field.
+	if len(execEdges) != len(g.Edges) {
+		add("%d exec edges, diagram has %d", len(execEdges), len(g.Edges))
+	} else {
+		for i, e := range g.Edges {
+			if x := execEdges[i]; x != *e {
+				add("exec edge %d: %+v vs %+v", i, x, *e)
+			}
+		}
+	}
+	for k, c := range wired {
+		if c > 1 {
+			add("input %q has %d wires", k, c)
+		}
+	}
+	for k, c := range outEdges {
+		node, pin, _ := strings.Cut(k, "\x00")
+		p := byID[node].pin(pin)
+		limit := 1
+		if p.MaxConnections > 0 {
+			limit = p.MaxConnections
+		}
+		if c > limit {
+			add("%s.%s: %d edges, maxConnections %d", node, pin, c, limit)
+		}
+		if byID[node].Data.Kind == kindFork && p.MaxConnections != c {
+			add("fork %s: maxConnections %d, %d branches", node, p.MaxConnections, c)
+		}
+	}
+	// No cycle of data wires.
+	state := map[string]int{}
+	var visit func(id string) bool
+	visit = func(id string) bool {
+		switch state[id] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
+		state[id] = 1
+		for _, t := range data[id] {
+			if !visit(t) {
+				return false
+			}
+		}
+		state[id] = 2
+		return true
+	}
+	for id := range data {
+		if !visit(id) {
+			add("a cycle of data wires through %s", id)
+			break
+		}
+	}
+	// Fields and values sit on input pins that exist; a bind names a node the
+	// diagram has.
+	gids := map[string]bool{}
+	for _, id := range nodeIDs(g) {
+		gids[id] = true
+	}
+	for i := range bp.Nodes {
+		n := &bp.Nodes[i]
+		for _, f := range n.Data.Fields {
+			if p := n.pin(f.Pin); p == nil || p.Kind != "target" || p.DataType == "exec" {
+				add("%s: field on %q is not an input pin", n.ID, f.Pin)
+			}
+		}
+		for pin := range n.Data.Values {
+			if p := n.pin(pin); p == nil || p.Kind != "target" {
+				add("%s: value for %q, no input pin", n.ID, pin)
+			}
+		}
+		for pin, bd := range n.Data.Bind {
+			if !gids[bd.Node] || n.pin(pin) == nil {
+				add("%s: bind %s -> %+v is dangling", n.ID, pin, bd)
+			}
+		}
+		if strings.HasPrefix(n.ID, "#") && n.Data.Kind == "" {
+			add("%s: no kind", n.ID)
+		}
+	}
+	return bad
+}
+
+// Every script the check accepts yields a Blueprint that holds the invariants
+// and that Flowit's schema accepts.
+func TestBlueprintCorpusInvariants(t *testing.T) {
+	for name, code := range corpus(t) {
+		t.Run(name, func(t *testing.T) {
+			g := gen(t, code)
+			bp, err := BlueprintOf(code, opts)
+			if err != nil {
+				t.Fatalf("a script the check accepts has no Blueprint: %v\n%s", err, code)
+			}
+			if bad := blueprintInvariants(g, bp); len(bad) > 0 {
+				t.Fatalf("%s\n%s", strings.Join(bad, "\n"), code)
+			}
+			if err := validateBlueprint(t, bp); err != nil {
+				t.Fatalf("not valid FlowJSON: %v", err)
+			}
+			again, _ := BlueprintOf(code, opts)
+			a, _ := json.Marshal(bp.Envelope(Meta{}))
+			b, _ := json.Marshal(again.Envelope(Meta{}))
+			if string(a) != string(b) {
+				t.Error("two runs differ")
+			}
+		})
+	}
+}
+
+// FuzzBlueprint holds the projection to the same contract on arbitrary
+// scripts: a script the check accepts has a Blueprint, whose exec half is the
+// diagram and whose wires are ones Flowit takes.
+func FuzzBlueprint(f *testing.F) {
+	for _, code := range seedScripts(f) {
+		f.Add(code)
+	}
+	for _, code := range signalScripts {
+		f.Add(code)
+	}
+	for _, code := range deadlineScripts {
+		f.Add(code)
+	}
+	agents := map[string]bool{"klassifizieren": true, "anschreiben": true}
+	f.Fuzz(func(t *testing.T, code string) {
+		if scriptcheck.CheckWorkflow(code, agents) != nil {
+			return
+		}
+		g, err := Generate(code, opts)
+		if err != nil {
+			t.Fatalf("accepted by the check, refused by Generate: %v", err)
+		}
+		bp, err := BlueprintOf(code, opts)
+		if err != nil {
+			t.Fatalf("accepted by the check, no Blueprint: %v", err)
+		}
+		if bad := blueprintInvariants(g, bp); len(bad) > 0 {
+			t.Fatalf("invariants broken: %v", bad)
+		}
+		if validateBlueprint(t, bp) != nil {
+			t.Fatal("not valid FlowJSON")
+		}
+	})
+}
