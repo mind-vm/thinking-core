@@ -1,7 +1,7 @@
 # ADR-0037: A diagram edit is a typed source change that enters the authoring loop as a case of its own
 
-- **Status:** Exploring
-- **Confidence:** Low — written before the build (Phase 2.9 PR0); nothing here has met a customer or a real tenant, and the label rewrite is the part most likely to meet a spelling nobody planned for
+- **Status:** Working
+- **Confidence:** Medium — built and run live with an author, a publisher and a second author over HTTP, MCP and the CLI against a real database, and every refusal in the plan behaved as written; no customer has edited a diagram yet, and the label rewrite is still the part most likely to meet a spelling nobody planned for
 - **Decided:** 2026-12-15
 - **Last reviewed:** 2026-12-15
 - **Consumers:** the diagram (`diagram.Generate`, `Compare`, the Flowit
@@ -76,17 +76,26 @@ let one person weaken a control and ship it.
   copied, because after confirmation a criterion can only be added to, and a
   criterion the edit made false could then never be fixed. Each edit is a row
   in `diagram_edits`: who, via which surface, hash before and after, the applied
-  steps and the full draft.
+  steps and the full draft. A newer edit on the same case supersedes its older
+  drafts: an earlier proposal of the case goes stale, so nobody publishes a
+  revision that silently drops a later edit.
 - **Withdrawing a carried scenario is allowed, only before confirmation.** An
   author names it, it is recorded and shown in the review, and the criteria
   hash then covers the names of the carried scenarios that remain, so a
   confirmation given earlier no longer matches. Without this, a scenario that
   encodes the old threshold would block the edit for good; with it only a
   visible, attributed decision can lift it.
-- **No self-publish.** The editor needs `author` (or Admin); an actor named
-  `agent:...` is refused. ADR-0034 is unchanged: an author never publishes and
-  the publisher is not the proposer. A diagram edit therefore needs two
-  people.
+- **No self-publish, and not a self-read either.** The editor needs `author`
+  (or Admin); an actor named `agent:...` is refused. ADR-0034 is unchanged
+  (an author never publishes, the publisher is not the proposer), and it was
+  not enough: an Admin holds no `author` role and is not the proposer, so a
+  rule that compares only with the proposer let an Admin publish what they
+  had edited. So for any proposal on a diagram case, `PublishProposal` also
+  refuses the case's opener and everyone named in `diagram_edits.by_name`, and
+  `ConfirmCriteria` refuses the editors and the people who withdrew a scenario:
+  the confirmation is an independent read. A diagram edit therefore needs
+  three people in three roles: one who edits and proposes, one who confirms and
+  publishes, and one who wrote the scenarios.
 - **No simulation in the edit request.** There is one judge on the simulation
   queue, no second judge under an HTTP time limit, and no transaction should be
   held while simulating. The answer is a static preview (added, removed,
@@ -94,10 +103,20 @@ let one person weaken a control and ship it.
   proposal check judges, and the review shows the edits in the customer's words,
   the value changes, and the carried scenarios that passed when the base was
   published and fail now.
+- **A refused draft keeps the edit.** An edit that lands in a case that is
+  already confirmed and has scenarios is proposed in the same request, in a
+  savepoint. If the draft is refused (for example a role that does not exist
+  in the catalogue), the edit stays stored and `next` names the refusal; the
+  author does not lose the work.
 - **Surfaces.** The engine, HTTP, `workflow diagram edit` (pure offline, and
-  against a database), and the MCP tier `author`. The in-process assistant gets
-  no new function, so no prompt golden moves; a stored draft for it is
-  deferred.
+  against a database, plus `workflow case propose-edits` and
+  `workflow case withdraw`), and the MCP tier `author` with `diagram_edit`,
+  `diagram_edit_propose`, `case_withdraw_scenarios` and the read tool
+  `case_diagram`. The draft is read before it is proposed: a refusal for a
+  stale hash does not echo the current hash, so a draft is never proposed
+  unseen. The review says "über MCP" for an edit that came that way. The
+  in-process assistant gets no new function, so no prompt golden moves; a
+  stored draft for it is deferred.
 
 ## What it cannot do
 
@@ -115,6 +134,15 @@ let one person weaken a control and ship it.
   assistant, which writes code and goes through the whole loop.
 - **Give a narrower role.** The editor needs `author`, which can also write
   code through the assistant's cases.
+- **Restrict who may continue or withdraw.** Any author may follow up on
+  another author's diagram case, also a confirmed one (the follow-up
+  proposes again and the person who publishes reads the review), and any
+  author may withdraw carried scenarios before the confirmation (the
+  confirmer sees the withdrawal and the hash changes). Accepted: the visible,
+  attributed record is the control, not a per-author lock.
+- **Scope idempotency keys to a person.** A key is tenant-wide, as for every
+  authoring write: a retry with the same key and the same body returns the
+  first answer, whoever sends it. Accepted, the same as the existing pattern.
 
 ## Consequences
 
@@ -124,6 +152,10 @@ let one person weaken a control and ship it.
   `Changes.edited` is added. The MCP tool golden moves (three tools). No prompt
   golden moves, and the assistant's pack is unchanged.
 - ADR-0034 and ADR-0029 each get a Revisions line.
+- A case now has an origin, and the review, the confirmation and the
+  publication each read it: a diagram case has rules an ordinary case does
+  not (editors and openers neither confirm nor publish, a newer edit
+  supersedes an older proposal).
 - A threshold edit can rename a node (and renumber `#n` suffixes), so every
   answer reports the renames, and the review lists them.
 - Core is unchanged, and there is no new script function.
@@ -145,3 +177,15 @@ let one person weaken a control and ship it.
 - 2026-12-15 — Written before the build (Phase 2.9 PR0). Status moves to
   Working when the build ships and a live run with an author and a publisher
   has happened.
+- 2026-12-15 — Built (PR #166 to #173) and run live (`docs/workflow/bericht-phase-2-9.md`).
+  What changed against the plan: the claim that the existing rule stops an
+  Admin from publishing their own edit was false and is now a rule of its own
+  (editors and openers do not publish, Admin included); editors and
+  withdrawers do not confirm; a newer edit supersedes older drafts; an
+  auto-proposal that the draft check refuses keeps the edit; MCP got
+  `case_diagram` and stale-hash refusals stopped echoing the hash. Live: a
+  Mahnfrist edit (45d) went through alice (edit), bob (confirm, publish) and
+  carol (scenarios) to version 2 with no regression; a threshold of 15 000 was
+  blocked with the three regressions the plan predicted; the controlling
+  approval over MCP was blocked on the uncovered arms; a stale base was a 409.
+  Status moves to Working, Confidence to Medium.
