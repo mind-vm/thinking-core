@@ -89,10 +89,10 @@ const diagramCacheMax = 256
 // graph, so what a caller receives cannot be written through into the cache.
 type renderedDiagram struct {
 	flowjson []byte // the envelope with an empty Meta
-	// blueprint is the Blueprint envelope with an empty Meta. It is filled by
-	// its own entry (key + "|blueprint"), not with the graph: a Blueprint the
-	// generator cannot build must not take the FlowJSON down with it, and a
-	// FlowJSON read pays nothing for it.
+	// blueprint is the Blueprint envelope with an empty Meta. It lives in its
+	// own cache (Engine.blueprints), not beside the graph: a Blueprint the
+	// generator cannot build must not take the FlowJSON down with it, a FlowJSON
+	// read pays nothing for it, and no key suffix can collide with a pack name.
 	blueprint []byte
 	mermaid   string
 	// graph is for the engine's own readers that only look at it (the state
@@ -173,7 +173,9 @@ func diagramKey(tenantID string, d Definition) string {
 	for _, n := range names {
 		key.WriteString("|" + n + "@" + strconv.Itoa(d.Agents[n]))
 	}
-	key.WriteString("|" + strings.Join(d.Packs, ","))
+	// JSON, not a join: a pack named "a,b" must not equal the packs a and b.
+	packs, _ := json.Marshal(d.Packs)
+	key.WriteString("|" + string(packs))
 	return key.String()
 }
 
@@ -227,8 +229,8 @@ func (e *Engine) Blueprint(ctx context.Context, tenantID, id string, version int
 	if d.Kind != KindWorkflow {
 		return diagram.BlueprintEnvelope{}, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
-	key := diagramKey(tenantID, d) + "|blueprint"
-	r, ok := e.diagrams.get(key)
+	key := diagramKey(tenantID, d)
+	r, ok := e.blueprints.get(key)
 	if !ok {
 		agents, err := e.pinnedAgents(ctx, tenantID, d)
 		if err != nil {
@@ -243,7 +245,7 @@ func (e *Engine) Blueprint(ctx context.Context, tenantID, id string, version int
 			return diagram.BlueprintEnvelope{}, err
 		}
 		r = renderedDiagram{blueprint: raw}
-		e.diagrams.put(key, r)
+		e.blueprints.put(key, r)
 	}
 	var env diagram.BlueprintEnvelope
 	if err := json.Unmarshal(r.blueprint, &env); err != nil {

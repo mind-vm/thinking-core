@@ -158,6 +158,26 @@ func (b *Blueprint) Envelope(m Meta) BlueprintEnvelope {
 	return BlueprintEnvelope{Meta: BlueprintMeta{Meta: m, BlueprintVersion: BlueprintVersion}, Blueprint: *b}
 }
 
+// WithoutEdits takes out everything that offers or refuses an edit: fields,
+// binds, actions and the "Nicht änderbar" hints on pins and nodes. It is what
+// the diagram does when it leaves data.edits out for a reader who may not
+// edit; a refusal text left behind would explain an offer nobody makes.
+func (b *Blueprint) WithoutEdits() {
+	for i := range b.Nodes {
+		d := &b.Nodes[i].Data
+		d.Fields, d.Bind, d.Actions = nil, nil, nil
+		if strings.HasPrefix(d.Description, bpNotEditable) {
+			d.Description = ""
+		}
+		for j := range d.Pins {
+			p := &d.Pins[j]
+			if k := strings.Index(p.Description, bpNotEditable); k >= 0 {
+				p.Description = strings.TrimSuffix(p.Description[:k], " | ")
+			}
+		}
+	}
+}
+
 // BlueprintOf is the Blueprint of a workflow script. It runs Generate (so the
 // code check too) and a second parse for the data flow; Graph and Generate are
 // not changed by it.

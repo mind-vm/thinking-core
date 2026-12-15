@@ -9,18 +9,30 @@ import (
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
+// draftDefinition is the definition a diagram edit stored, with the hash of
+// its own code and the version it is based on (it has none of its own yet),
+// and the agents it pins. Both projections of a draft start here, so they
+// cannot read different drafts.
+func draftDefinition(ctx context.Context, q pgstore.Querier, tenantID string, raw json.RawMessage, baseVersion int) (Definition, map[string]Definition, error) {
+	def, err := ParseDraft(raw)
+	if err != nil {
+		return Definition{}, nil, fmt.Errorf("workflow: stored draft is unreadable: %w", err)
+	}
+	def.CodeHash = CodeHash(def.Code)
+	def.Version = baseVersion
+	agents, err := simAgentDefsQ(ctx, q, tenantID, def)
+	if err != nil {
+		return Definition{}, nil, err
+	}
+	return def, agents, nil
+}
+
 // draftDiagram is the diagram of a draft a diagram edit produced, with the
 // edits it offers (data.edits) and meta.code_hash the hash of the draft's own
 // code: the hash a follow-up edit or a proposal must name. Meta.Version is the
 // version the draft is based on, since it has none of its own yet.
 func (e *Engine) draftDiagram(ctx context.Context, q pgstore.Querier, tenantID string, raw json.RawMessage, baseVersion int) (diagram.Envelope, error) {
-	def, err := ParseDraft(raw)
-	if err != nil {
-		return diagram.Envelope{}, fmt.Errorf("workflow: stored draft is unreadable: %w", err)
-	}
-	def.CodeHash = CodeHash(def.Code)
-	def.Version = baseVersion
-	agents, err := simAgentDefsQ(ctx, q, tenantID, def)
+	def, agents, err := draftDefinition(ctx, q, tenantID, raw, baseVersion)
 	if err != nil {
 		return diagram.Envelope{}, err
 	}
@@ -75,13 +87,7 @@ func (e *Engine) CaseBlueprint(ctx context.Context, tenantID string, actor Actor
 	if err != nil {
 		return diagram.BlueprintEnvelope{}, err
 	}
-	def, err := ParseDraft(last.Definition)
-	if err != nil {
-		return diagram.BlueprintEnvelope{}, fmt.Errorf("workflow: stored draft is unreadable: %w", err)
-	}
-	def.CodeHash = CodeHash(def.Code)
-	def.Version = c.BaseVersion
-	agents, err := simAgentDefsQ(ctx, e.pool, tenantID, def)
+	def, agents, err := draftDefinition(ctx, e.pool, tenantID, last.Definition, c.BaseVersion)
 	if err != nil {
 		return diagram.BlueprintEnvelope{}, err
 	}
@@ -90,9 +96,7 @@ func (e *Engine) CaseBlueprint(ctx context.Context, tenantID string, actor Actor
 		return diagram.BlueprintEnvelope{}, err
 	}
 	if c.Status == CaseClosed || !(actor.Admin || hasRole(actor, AuthorRole)) {
-		for i := range bp.Nodes {
-			bp.Nodes[i].Data.Fields, bp.Nodes[i].Data.Bind, bp.Nodes[i].Data.Actions = nil, nil, nil
-		}
+		bp.WithoutEdits()
 	}
 	return bp.Envelope(diagram.Meta{Workflow: def.ID, Version: c.BaseVersion, CodeHash: def.CodeHash}), nil
 }

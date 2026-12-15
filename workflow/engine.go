@@ -166,6 +166,8 @@ type Engine struct {
 
 	// diagrams caches generated graphs; see DiagramGraph.
 	diagrams diagramCache
+	// blueprints is the same cache for the Blueprint envelopes.
+	blueprints diagramCache
 
 	// warned remembers the irreversible functions already reported as not
 	// being an Effect, so the log says it once.

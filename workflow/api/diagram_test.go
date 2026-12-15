@@ -306,3 +306,40 @@ func TestBlueprintOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// Two workflows with the same code and agents whose packs only differ in a
+// name that contains the old cache-key suffix and separators must not share a
+// rendering, in either order of first request and in every format.
+func TestDiagramCacheKeysAreUnambiguous(t *testing.T) {
+	for _, order := range [][2]string{{"wa", "wb"}, {"wb", "wa"}} {
+		mk := func(name string) agentloop.Capability {
+			return agentloop.Capability{Name: name, Build: func(agentloop.BuildContext) ([]sandbox.Pack, error) { return nil, nil }}
+		}
+		e := newEnvWith(t, func(o *workflow.Options) {
+			for _, n := range []string{"x", "x|blueprint", "a", "b", "a,b"} {
+				o.Capabilities[n] = mk(n)
+			}
+		}, false, 0)
+		code := `const a = crm.lookup(input.id); return { a };`
+		packs := map[string][]string{"wa": {"x"}, "wb": {"x|blueprint"}}
+		packs2 := map[string][]string{"wa": {"a", "b"}, "wb": {"a,b"}}
+		for _, ps := range []map[string][]string{packs, packs2} {
+			for _, n := range []string{"wa", "wb"} {
+				var out map[string]any
+				if c := e.call(e.tokenA, "PUT", "/v1/definitions/"+n, map[string]any{"kind": "workflow", "code": code, "packs": ps[n]}, &out); c != http.StatusCreated {
+					t.Fatalf("PUT %s = %d %v", n, c, out)
+				}
+			}
+			for _, n := range order {
+				var bp diagram.BlueprintEnvelope
+				if c := e.call(e.tokenA, "GET", "/v1/workflows/"+n+"/diagram?format=blueprint", nil, &bp); c != 200 || bp.Meta.Workflow != n || len(bp.Blueprint.Nodes) == 0 {
+					t.Errorf("%v %s blueprint = %d %+v", order, n, c, bp.Meta)
+				}
+				var env diagram.Envelope
+				if c := e.call(e.tokenA, "GET", "/v1/workflows/"+n+"/diagram", nil, &env); c != 200 || env.Meta.Workflow != n || len(env.Diagram.Nodes) == 0 {
+					t.Errorf("%v %s flowjson = %d", order, n, c)
+				}
+			}
+		}
+	}
+}

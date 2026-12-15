@@ -454,7 +454,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/authoring/cases/{id}/edits` | `{code_hash, edits}`, a follow-up to the diagram case; `code_hash` is the draft's. Same answers. Role `author` |
 | `POST /v1/authoring/cases/{id}/edits/propose` | `{code_hash}` of the latest edit; `201`, the proposal (`checking`), by the same rules as `/proposals`. Role `author` |
 | `POST /v1/authoring/cases/{id}/scenarios/withdraw` | `{names}`, carried scenarios only and only before the confirmation; `200`, the case. Role `author` |
-| `GET /v1/authoring/cases/{id}/diagram[?format=blueprint]` | the diagram case's current draft with `meta.code_hash`, and `data.edits` for an author on an open case (left out for a publisher or a closed case, since an edit there would be refused); `format=blueprint` is the Blueprint envelope, whose `fields`, `bind` and `actions` are left out in the same cases, with the edited values as the fields' `initial`. Role `author` or `publisher` |
+| `GET /v1/authoring/cases/{id}/diagram[?format=blueprint]` | the diagram case's current draft with `meta.code_hash`, and `data.edits` for an author on an open case (left out for a publisher or a closed case, since an edit there would be refused); `format=blueprint` is the Blueprint envelope, whose `fields`, `bind` and `actions` are left out in the same cases, with the edited values as the fields' `initial`, and refusal hints on pins go too; any other `format` (Mermaid included) is `400`. Role `author` or `publisher` |
 | `POST /v1/authoring/cases/{id}/close` | `200`; a publisher, the tenant token or the one who opened the case |
 | `GET /healthz` | no token |
 

@@ -686,3 +686,43 @@ return { status: 3 };`
 		t.Errorf("fields = %+v, reasons %q", fs, reasons)
 	}
 }
+
+// A reader who may not edit gets what FlowJSON gives them: no field, bind or
+// action, and no refusal text either (it would explain an offer nobody makes).
+// The scripts are the ones that carry a refusal on a pin and on a node.
+func TestBlueprintWithoutEditsDropsRefusalHints(t *testing.T) {
+	for _, name := range []string{"and condition", "literal both sides", "let deadline"} {
+		code := deadlineScripts[name]
+		bp, err := BlueprintOf(code, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := 0
+		for _, n := range bp.Nodes {
+			before += len(n.Data.Fields) + len(n.Data.Actions)
+			if strings.Contains(n.Data.Description, bpNotEditable) {
+				before++
+			}
+			for _, p := range n.Data.Pins {
+				if strings.Contains(p.Description, bpNotEditable) {
+					before++
+				}
+			}
+		}
+		if before == 0 {
+			t.Fatalf("%s: the script offers or refuses nothing, the test proves nothing", name)
+		}
+		bp.WithoutEdits()
+		for _, n := range bp.Nodes {
+			d := n.Data
+			if len(d.Fields)+len(d.Bind)+len(d.Actions) != 0 || strings.Contains(d.Description, bpNotEditable) {
+				t.Errorf("%s: node %s still offers or refuses: %+v", name, n.ID, d)
+			}
+			for _, p := range d.Pins {
+				if strings.Contains(p.Description, bpNotEditable) {
+					t.Errorf("%s: pin %s.%s keeps %q", name, n.ID, p.ID, p.Description)
+				}
+			}
+		}
+	}
+}

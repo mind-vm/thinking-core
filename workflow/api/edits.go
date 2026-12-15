@@ -189,7 +189,7 @@ func (s *Server) caseDiagram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, bp)
 		return
 	default:
-		writeError(w, http.StatusBadRequest, `format must be "flowjson" or "blueprint"`)
+		writeError(w, http.StatusBadRequest, `format must be "flowjson" or "blueprint"; Mermaid text is on GET /v1/workflows/{id}/diagram?format=mermaid`)
 		return
 	}
 	env, err := s.eng.CaseDiagram(r.Context(), tenantOf(r), actorOf(r), id)
