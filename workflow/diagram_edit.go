@@ -75,6 +75,14 @@ type DiagramEditResult struct {
 	Case    Case            `json:"case"`
 	Edit    DiagramEdit     `json:"edit"`
 	Changes diagram.Changes `json:"changes"`
+	// Proposal is set when the edit landed in a case that was ready to be
+	// proposed (confirmed, with scenarios another author wrote), so the draft
+	// is already being checked.
+	Proposal *Proposal `json:"proposal,omitempty"`
+	// Next says which step the case is waiting for and who takes it. An edit
+	// is never judged in its own request: the engine's check runs on the
+	// proposal.
+	Next string `json:"next"`
 }
 
 // appliedDoc is diagram_edits.applied. A stored shape of its own, so the
@@ -229,7 +237,13 @@ func (e *Engine) diagramEditResult(ctx context.Context, q pgstore.Querier, tenan
 	if err != nil {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: d, Changes: ch}, nil
+	var prop *Proposal
+	if p, err := scanProposal(q.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE diagram_edit = $1 ORDER BY revision DESC LIMIT 1`, d.ID)); err == nil {
+		prop = &p.Proposal
+	} else if !errors.Is(err, ErrNotFound) {
+		return DiagramEditResult{}, err
+	}
+	return DiagramEditResult{Case: c, Edit: d, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, d.By, prop)}, nil
 }
 
 func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, spec DiagramEditSpec, kind, hash string) (DiagramEditResult, error) {
@@ -337,7 +351,7 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 				return DiagramEditResult{}, err
 			}
 			c.Interface = merged
-			c.CriteriaHash = criteriaHash(c.Criteria, c.Interface)
+			c.CriteriaHash = caseHash(c)
 			ifaceJSON, _ := json.Marshal(c.Interface)
 			if _, err := tx.Exec(ctx, `UPDATE authoring_cases SET interface = $2::json, criteria_hash = $3 WHERE id = $1`, c.ID, string(ifaceJSON), c.CriteriaHash); err != nil {
 				return DiagramEditResult{}, fmt.Errorf("workflow: store interface: %w", err)
@@ -375,11 +389,53 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 	if c, err = scanCase(tx.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1`, c.ID)); err != nil {
 		return DiagramEditResult{}, err
 	}
+	// A confirmed case with scenarios another author wrote needs nothing more
+	// before it is checked, so the edit goes straight to the check: waiting for
+	// a second request would leave a ready draft that nobody was told of.
+	var prop *Proposal
+	if readyToPropose(c, actor.Name) {
+		parsed, err := ParseDraft(defJSON)
+		if err != nil {
+			return DiagramEditResult{}, err
+		}
+		pid, err := e.proposeTx(ctx, tx, tenantID, actor, c, parsed, &rec.ID, "", "", "")
+		if err != nil {
+			return DiagramEditResult{}, err
+		}
+		p, err := scanProposal(tx.QueryRow(ctx, `SELECT `+proposalCols+` FROM proposals WHERE id = $1`, pid))
+		if err != nil {
+			return DiagramEditResult{}, err
+		}
+		prop = &p.Proposal
+	}
 	ch, err := e.diagramPreview(ctx, tx, tenantID, defID, baseVer, draft)
 	if err != nil {
 		return DiagramEditResult{}, err
 	}
-	return DiagramEditResult{Case: c, Edit: rec, Changes: ch}, nil
+	return DiagramEditResult{Case: c, Edit: rec, Changes: ch, Proposal: prop, Next: nextAfterEdit(c, actor.Name, prop)}, nil
+}
+
+// readyToPropose is what proposeTx would accept for this proposer, asked
+// beforehand so an edit that cannot be proposed yet is still recorded.
+func readyToPropose(c Case, proposer string) bool {
+	return c.Status == CaseConfirmed && len(c.Scenarios) > 0 &&
+		!slices.ContainsFunc(c.Scenarios, func(s CaseScenario) bool { return s.By == proposer })
+}
+
+// nextAfterEdit names the step a diagram case waits for and who takes it, in
+// the order the loop has them: confirmation by another person, scenarios from
+// another author, a proposal, the check, a publisher.
+func nextAfterEdit(c Case, editor string, prop *Proposal) string {
+	switch {
+	case prop != nil:
+		return fmt.Sprintf("proposal %s is being checked; when it is ready, a publisher who did not edit or propose it reads the review and publishes it", prop.ID)
+	case c.Status == CaseCriteria:
+		return fmt.Sprintf("a publisher other than %s confirms the criteria of case %s (hash %s); carried scenarios this edit makes false are withdrawn before that, and an author who wrote none of the scenarios proposes the edit afterwards", c.OpenedBy, c.ID, c.CriteriaHash)
+	case len(c.Scenarios) == 0:
+		return fmt.Sprintf("case %s has no scenarios; an author other than %s writes them, then an author who wrote none of them proposes the edit", c.ID, editor)
+	default:
+		return fmt.Sprintf("an author who wrote none of the scenarios of case %s proposes the edit; %s wrote some of them and cannot", c.ID, editor)
+	}
 }
 
 func latestVersion(ctx context.Context, tx pgx.Tx, tenantID, id string) (int, error) {
@@ -478,7 +534,7 @@ func (e *Engine) openDiagramCase(ctx context.Context, tx pgx.Tx, tenantID string
 		`INSERT INTO authoring_cases (tenant_id, definition_id, base_version, intent, criteria, interface, criteria_hash, opened_by, scenarios, origin, carried_from)
 		 VALUES ($1, $2, $3, $4, $5::json, $6::json, $7, $8, $9::json, 'diagram', $10) RETURNING id::text`,
 		tenantID, base.ID, base.Version, diagramIntent(base, steps), string(critJSON), string(ifaceJSON),
-		criteriaHash(crit, iface), actor.Name, string(scenJSON), from).Scan(&id)
+		caseHashOf(OriginDiagram, crit, iface, scen), actor.Name, string(scenJSON), from).Scan(&id)
 	if err != nil {
 		return Case{}, fmt.Errorf("workflow: open diagram case: %w", err)
 	}
