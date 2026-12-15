@@ -126,3 +126,9 @@ contract with the UI, and `diagram_version` is the only lever.
   take, and an observed arm is marked taken. No visit count is kept; badges
   still come from calls. A feed written before the event existed is still read
   by guessing.
+
+- 2026-12-15 — Phase 2.9 ([ADR-0037](0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md)),
+  decided before the build. Nodes gain `data.edits` (the typed changes the
+  diagram offers, or why one is blocked) and `Changes` gains `edited`, because
+  a threshold behind a label without a number changes the script and not the
+  ids. Node ids are unchanged and `DiagramVersion` stays 1.
