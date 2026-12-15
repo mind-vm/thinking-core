@@ -153,6 +153,7 @@ it bears on.
 | [0034](0034-an-assistant-proposes-and-the-engine-checks-a-person-publishes.md) | An assistant proposes, the engine checks, a person publishes | Working | Medium |
 | [0035](0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md) | The engine is reachable as an MCP server; publishing is not a tool | Working | Medium |
 | [0036](0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md) | A model probe runs a scenario N times on the real model, against its own budget | Working | Medium |
+| [0037](0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md) | A diagram edit is a typed source change that enters the authoring loop as a case of its own | Exploring | Low |
 
 ## Lineage
 

@@ -554,6 +554,96 @@ das automatische Löschen von Simulationen.
 
 - **Kein Core-Release.** Release `workflow/v0.11.0`.
 
+## Abweichungen und Entscheidungen (Stand Phase 2.9)
+
+Entschieden am 15.12.2026, vor dem Bau ([ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md)).
+Phase 2.9 macht aus Abschnitt 20.6 ein Bauvorhaben: Kunden ändern Schwelle,
+Frist und Freigabe im Diagramm. Sie ändert keinen Prompt, braucht keine neue
+Skript-Funktion und keinen Core-Release.
+
+**Bearbeiten im Diagramm (20.6)**
+
+- **Drei Änderungen, nicht mehr.** `set_threshold` (Schwelle ändern),
+  `set_deadline` (Frist ändern), `add_approval` (Freigabe hinzufügen), jeweils
+  an der festen Id eines Knotens. Jede Änderung ändert nur die Stelle im Code,
+  an der sie steht, alle anderen Zeichen bleiben gleich. Was nicht eindeutig
+  ist, wird mit einem Code und einem nächsten Schritt abgelehnt. Bis zu zehn
+  Änderungen je Aufruf, ganz oder gar nicht.
+- **Das Diagramm sagt, was es ändern kann.** Jeder Knoten nennt die erlaubten
+  Änderungen mit den heutigen Werten. Eine Stelle, die fast passt, nennt den
+  Grund, warum nicht. Die Diagrammversion bleibt 1.
+- **Die Beschriftung folgt der Zahl.** Steht in der Beschriftung genau eine
+  Schreibweise der alten Zahl („über 10 000 €“), wird sie in derselben
+  Schreibweise ersetzt, und die Antwort meldet, dass sich die Id des Zweigs
+  ändert. Mehrere Zahlen verlangen eine ausdrückliche neue Beschriftung. Eine
+  Beschriftung ohne Zahl („über Limit“) bleibt. Kommentare, die den alten Wert
+  noch nennen, werden nicht umgeschrieben, sondern als Warnung mit Zeilennummer
+  gemeldet.
+- **Die Änderung ist beweisbar.** Nach jeder Änderung wird das Diagramm neu
+  erzeugt (das prüft auch das Skript): Alle alten Knoten sind noch da, neu sind
+  nur die angekündigten, und der geänderte Wert liest sich zurück. Sonst
+  scheitert die Änderung, und der Code bleibt, wie er war.
+- **Der Vergleich zeigt auch Werte.** `Compare` sieht nur Ids und
+  Beschriftungen. Eine Schwelle hinter „über Limit“ änderte das Diagramm nicht
+  und die Vorlage zeigte nichts. Darum gibt es `Changes.edited` mit Feld, alt
+  und neu.
+- **Das Ergebnis ist ein eigener Fall.** Er heißt `origin = diagram` und
+  entsteht auf der neuesten veröffentlichten Version. Kriterien, Schnittstelle
+  und Szenarien kommen aus dem Fall, der die Basis veröffentlicht hat
+  (Szenarien als „übernommen“). Die Bestätigung kommt nicht mit: Nach der
+  Bestätigung dürfen Kriterien nur ergänzt werden, und ein Kriterium, das die
+  Änderung falsch gemacht hat, ließe sich nie mehr berichtigen. Der Entwurf
+  trägt genau die Agent-Versionen der Basis, sonst würde eine Schwellenänderung
+  stillschweigend einen Agent aktualisieren. Jede Änderung steht in
+  `diagram_edits`: wer, auf welchem Weg, Prüfsumme vorher und nachher.
+- **Übernommene Szenarien dürfen zurückgezogen werden, aber nur vor der
+  Bestätigung.** Ein Autor nennt sie, es wird festgehalten und in der Vorlage
+  gezeigt, und die Kriterien-Prüfsumme deckt die verbleibenden Namen. Sonst
+  blockierte ein Szenario mit der alten Schwelle die Änderung für immer, oder
+  jemand könnte es unbemerkt löschen.
+- **Keine Selbstveröffentlichung.** Wer im Diagramm ändert, braucht die Rolle
+  `author` (oder Admin). Die Regeln aus ADR-0034 bleiben: Ein Autor
+  veröffentlicht nie, und wer veröffentlicht, ist nicht, wer vorgeschlagen hat.
+  Eine Änderung im Diagramm betrifft genau die Kontrollen (wer gibt frei, ab
+  welcher Summe, bis wann), also braucht sie zwei Personen. Eine Person mit
+  zwei Zugängen kann das umgehen. Der Eintrag zeigt beide Namen.
+- **Keine Simulation in der Anfrage.** Es gibt einen Richter in der
+  Simulations-Warteschlange und keine Transaktion, die eine Simulation
+  aushalten soll. Die Antwort ist eine statische Vorschau (neue, entfernte,
+  umbenannte und geänderte Knoten, Zweige, die ein Szenario brauchen,
+  Warnungen). Die Vorschlagsprüfung urteilt. Die Vorlage zeigt die Änderungen
+  in Kundenworten, die Wertänderungen und übernommene Szenarien, die bei der
+  Basis bestanden und jetzt scheitern.
+- **Wege.** Engine, HTTP, CLI (offline ohne Datenbank und mit Datenbank) und die
+  MCP-Stufe `author`. Der Assistent im Prozess bekommt nichts Neues, die
+  Prompt-Goldens bleiben.
+
+**Abgeschlossen, ohne Bau**
+
+- **„Live-Stand rät Zweige ohne Aufruf“.** Das war in 2.4 PR11 (#119) schon
+  ausgeliefert (`branch_accounts`, die Zweig-Ereignisse beim Commit). Die Liste
+  der offenen Punkte führte es noch. Es wird hier nur geschlossen.
+
+**Zurückgestellt, jeweils mit Grund und Auslöser**
+
+- **Gespeicherte Positionen im Diagramm.** Die Anordnung gehört dem Anzeigenden,
+  und ohne eine Ansicht, die Versionen nebeneinander legt und vergleicht, wäre
+  sie nur Speicher ohne Leser. Auslöser: die erste Flowit-Ansicht, die
+  Versionen anordnet und vergleicht.
+- **Ein Entwurf im Werkzeug des Assistenten.** Er müsste einen Diagramm-Fall
+  fortsetzen können. Das ändert den Prompt. Auslöser: ein Assistent, der einen
+  Diagramm-Fall fortsetzen soll.
+- **Eine engere Rolle `editor`.** Heute braucht die Änderung `author`. Auslöser:
+  ein Mandant, dessen Kunden nur im Diagramm ändern dürfen sollen.
+
+**Nicht Teil der Phase.** Operatoren ändern, eine Freigabe löschen, eine Frist
+hinzufügen, wo keine ist, `switch` und `&&`/`||` in Bedingungen, Änderungen
+durch den Assistenten im Prozess, eine Oberfläche, Kommentare umschreiben,
+selbsttätiges Vorschlagen nach der Bestätigung, jede Core-Änderung, jede neue
+Skript-Funktion, synchrone Simulation, Selbstveröffentlichung.
+
+- **Kein Core-Release.** Migration 0030, Release `workflow/v0.12.0`.
+
 ## Teil A: Simulation
 
 ### 2. Prinzip
@@ -1178,15 +1268,34 @@ einzige Core-Ergänzung dafür.
 
 ### 20.6 Bearbeiten im Diagramm
 
-Später sollen Kunden einfache Änderungen im Diagramm machen können:
-- eine Schwelle ändern,
-- eine Freigabe hinzufügen,
-- eine Frist verlängern.
-
-Das Diagramm erzeugt daraus eine Änderung am Code. Sie geht durch dieselbe
-Prüfschleife wie jede andere: Code-Check, Szenarien und Freigabe. Strukturelle
+Kunden können einfache Änderungen im Diagramm machen: eine Schwelle ändern,
+eine Frist ändern, eine Freigabe hinzufügen. Das Diagramm erzeugt daraus eine
+Änderung am Code. Sie geht durch dieselbe Prüfschleife wie jede andere:
+Code-Check, Szenarien und Freigabe durch eine zweite Person. Strukturelle
 Änderungen außerhalb dieser Muster macht der Assistent im Code, nicht das
-Diagramm.
+Diagramm. Die Entscheidung steht in
+[ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md).
+
+Die Liste ist geschlossen. Jede Zeile nennt, was geändert werden kann und was
+abgelehnt wird:
+
+| Änderung | Was sich ändert | Was abgelehnt wird (mit Code) |
+| --- | --- | --- |
+| **Schwelle** (`set_threshold`) an einem Zweig mit `>`, `>=`, `<`, `<=` | Die Zahl im Vergleich. Steht sie in einer Konstante, die nur einmal vorkommt, die Konstante. Die Zahl in der Beschriftung des Zweigs folgt, wenn sie eindeutig ist | `&&`, `||`, Verneinung, `switch` (`not_a_comparison`); Hex, Exponent, negative Zahl (`literal_form`); eine Konstante, die mehrfach vorkommt (`shared_constant`, mit den Zeilen); `let` oder `var` (`reassignable`); gleicher Wert (`unchanged`); nicht endlich oder über 1e15 (`bad_value`); mehrere Zahlen in der Beschriftung ohne neue Beschriftung (`ambiguous_label`) |
+| **Frist** (`set_deadline`) an einer Freigabe (`ttl`), einem Warten auf ein Signal oder `all`/`race` (`timeout`) oder einem Schlafen (`duration`) | Der Text in `ms("…")`, auch als Standard in `x ?? ms("…")` (dann als Standard gekennzeichnet) | Keine Frist vorhanden, denn sie ändert, was beim Ablauf geschieht (`no_deadline`); eine rohe Zahl in Millisekunden (`number_deadline`); keine gültige Dauer oder über 365 Tage (`bad_duration`); ein Skript, das `ms` selbst deklariert (`shadowed_ms`) |
+| **Freigabe hinzufügen** (`add_approval`) vor oder nach einem Agent, einer Freigabe, einem Effekt oder einem Warten | Zwei neue Zeilen: die Freigabe und die Ablehnung mit der angegebenen Rückgabe. Die Daten kommen aus einer bestehenden Freigabe oder fehlen, dann mit Warnung | Eine Stelle in einer Schleife, einem `switch`, einer Hilfsfunktion, einem `all`/`race`-Thunk, einer Bedingung oder einem `if` ohne Klammern (`placement`); eine unbekannte Rolle (`unknown_role`, mit den vorhandenen); Daten, die an der Einfügestelle nicht sichtbar sind (`data_scope`); keine Rückgabe bei Ablehnung (`on_reject_required`) |
+
+Nicht möglich im Diagramm sind das Ändern eines Operators, das Löschen einer
+Freigabe und eine neue Frist an einer Stelle ohne Frist. Das Diagramm zeigt am
+Knoten, ob und warum eine Änderung gesperrt ist.
+
+Der Weg danach ist der übliche und nicht verkürzt: Die Änderung wird ein
+eigener Fall mit den Kriterien und Szenarien der Basis, die Vorschlagsprüfung
+läuft, und eine zweite Person mit der Rolle `publisher` veröffentlicht. Die
+Vorlage zeigt die Änderungen in Kundenworten („Mahnfrist (Standard) 30 d →
+45 d“), von wem und auf welchem Weg, und welche übernommenen Szenarien jetzt
+scheitern. Beim Leitbeispiel scheitern bei einer Schwelle von 15 000 die
+Szenarien mit 12 500 €; eine längere Mahnfrist besteht alles.
 
 Klassisches Flow-Based Programming mit Ports und Datenströmen bleibt die
 falsche Grundlage. Geschäftsabläufe bestehen vor allem aus Warten, mit wenigen
@@ -1217,6 +1326,7 @@ Regeln (Policy, Freigaben) sauber lösen? Wenn ja, ist Teil B noch nicht nötig.
 | **2.5 Schattenlauf** (**erledigt**, PR #125 bis #133; Core `v0.16.0`, `v0.16.1`, `workflow/v0.8.0`; [Bericht](bericht-phase-2-5.md)) | Lesen echt, Rest simuliert; Datenschutz- und Rollenregeln dafür | 2.1, geklärte Read-Semantik der Packs |
 | **2.7 Herkunft und MCP-Server** (**erledigt**, PR #150 bis #156; `workflow/v0.10.0`; [Bericht](bericht-phase-2-7.md); [ADR-0035](../adr/0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md)) | Herkunft jeder Instanz (`origin`, `origin_ref`, `started_by`, Ereignis `started`); `workflow mcp` über stdio mit Stufen `read`, `author`, `scenarios`, `contents`, `ops`; Marke `case` an exportierten Fällen | 2.6 |
 | **2.8 Modell-Probe und offene Punkte** (**erledigt**, PR #157 bis #164; `workflow/v0.11.0`; [Bericht](bericht-phase-2-8.md); [ADR-0036](../adr/0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md)) | Modell-Probe offline und auf dem Server mit eigenem Budget; `ai` nach dem Bauer freigegeben; MCP über HTTP; Signale mit Cursor; Abdeckung über mehrere Simulationen; Bench neu; sechs Punkte zurückgestellt | 2.6, 2.7 |
+| **2.9 Bearbeiten im Diagramm** (**in Arbeit**; [ADR-0037](../adr/0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md); Plan in den „Abweichungen“ zu 2.9) | Drei Änderungen am Diagramm (Schwelle, Frist, Freigabe hinzufügen) als Änderung am Code; eigener Fall `origin = diagram` mit übernommenen Szenarien; keine Selbstveröffentlichung; Engine, HTTP, CLI und MCP-Stufe `author`; Migration 0030, `workflow/v0.12.0` | 2.3a, 2.6, 2.7 |
 
 Schätzung grob: 2.0 und 2.1 zusammen ungefähr der Umfang von Phase 1.1;
 2.3 ungefähr der Umfang von Phase 1.

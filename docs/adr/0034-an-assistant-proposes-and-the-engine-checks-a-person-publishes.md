@@ -192,3 +192,12 @@ could publish against `@2`.
   view shows each pinned agent version's latest finished probe, or none, and
   the publisher decides. The proposal check stays deterministic and refuses
   probe scenarios.
+
+- 2026-12-15 — Phase 2.9 ([ADR-0037](0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md)),
+  decided before the build. A case can now begin from a diagram edit
+  (`origin = diagram`) and carries the criteria, interface and scenarios of
+  the case that published its base; the confirmation is not carried. Carried
+  scenarios may be withdrawn by an author, only before confirmation, and the
+  criteria hash then covers the remaining carried names. The rules here do not
+  change: an author never publishes, and the publisher is not the proposer, so
+  a diagram edit needs two people.
