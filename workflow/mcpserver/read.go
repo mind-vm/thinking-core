@@ -33,7 +33,7 @@ func readTools() []tool {
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.definitionsList) }),
 		reg("definition_get", "Read one version of a definition: its code, agents, packs and schemas. Omit version for the latest.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.definitionGet) }),
-		reg("diagram", "The diagram of a workflow version as FlowJSON or Mermaid text. Omit version for the latest.",
+		reg("diagram", "The diagram of a workflow version as FlowJSON, Mermaid text or the Blueprint (the same code with its data flow and editable values). Omit version for the latest.",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.diagram) }),
 		reg("instances_list", "List instances, newest first, without their contents (no output, failure text or business key). Filter by definition, status and origin (api, cron, webhook, child, mcp, unknown).",
 			func(s *server, srv *sdk.Server, t tool) { add(s, srv, t, s.instancesList) }),
@@ -93,7 +93,7 @@ func (s *server) definitionGet(ctx context.Context, c caller, in defArgs) (any, 
 type diagramArgs struct {
 	ID      string `json:"id" jsonschema:"the workflow's id"`
 	Version int    `json:"version,omitempty" jsonschema:"a version number; omit for the latest"`
-	Format  string `json:"format,omitempty" jsonschema:"flowjson (default) or mermaid"`
+	Format  string `json:"format,omitempty" jsonschema:"flowjson (default), mermaid or blueprint"`
 }
 
 func (s *server) diagram(ctx context.Context, c caller, in diagramArgs) (any, error) {
@@ -110,8 +110,14 @@ func (s *server) diagram(ctx context.Context, c caller, in diagramArgs) (any, er
 			return nil, err
 		}
 		return map[string]any{"format": "mermaid", "diagram": m}, nil
+	case "blueprint":
+		env, err := s.eng.Blueprint(ctx, c.tenant, in.ID, in.Version)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"format": "blueprint", "diagram": env}, nil
 	}
-	return nil, clientError("format must be flowjson or mermaid")
+	return nil, clientError("format must be flowjson, mermaid or blueprint")
 }
 
 // instanceView is the whole of an instance this tier shows. It is an

@@ -178,6 +178,20 @@ func (s *Server) caseDiagram(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	switch r.URL.Query().Get("format") {
+	case "", "flowjson":
+	case "blueprint":
+		bp, err := s.eng.CaseBlueprint(r.Context(), tenantOf(r), actorOf(r), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, bp)
+		return
+	default:
+		writeError(w, http.StatusBadRequest, `format must be "flowjson" or "blueprint"`)
+		return
+	}
 	env, err := s.eng.CaseDiagram(r.Context(), tenantOf(r), actorOf(r), id)
 	if err != nil {
 		s.fail(w, err)

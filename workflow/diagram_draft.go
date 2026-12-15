@@ -59,3 +59,40 @@ func (e *Engine) CaseDiagram(ctx context.Context, tenantID string, actor Actor, 
 	}
 	return env, nil
 }
+
+// CaseBlueprint is CaseDiagram as a Blueprint. Where the diagram leaves
+// data.edits out, the fields, binds and actions go: they are the same offer,
+// and a field that submits an edit the engine would refuse is the same trap.
+func (e *Engine) CaseBlueprint(ctx context.Context, tenantID string, actor Actor, caseID string) (diagram.BlueprintEnvelope, error) {
+	c, err := e.Case(ctx, tenantID, actor, caseID)
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	if c.Origin != OriginDiagram {
+		return diagram.BlueprintEnvelope{}, fmt.Errorf("%w: case %s is not a diagram case; it holds no draft of its own", ErrState, c.ID)
+	}
+	last, err := scanDiagramEdit(e.pool.QueryRow(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE case_id = $1 ORDER BY seq DESC LIMIT 1`, c.ID))
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	def, err := ParseDraft(last.Definition)
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, fmt.Errorf("workflow: stored draft is unreadable: %w", err)
+	}
+	def.CodeHash = CodeHash(def.Code)
+	def.Version = c.BaseVersion
+	agents, err := simAgentDefsQ(ctx, e.pool, tenantID, def)
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	bp, err := BlueprintOf(e.opts, def, agents)
+	if err != nil {
+		return diagram.BlueprintEnvelope{}, err
+	}
+	if c.Status == CaseClosed || !(actor.Admin || hasRole(actor, AuthorRole)) {
+		for i := range bp.Nodes {
+			bp.Nodes[i].Data.Fields, bp.Nodes[i].Data.Bind, bp.Nodes[i].Data.Actions = nil, nil, nil
+		}
+	}
+	return bp.Envelope(diagram.Meta{Workflow: def.ID, Version: c.BaseVersion, CodeHash: def.CodeHash}), nil
+}

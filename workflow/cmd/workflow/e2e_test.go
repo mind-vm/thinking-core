@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log/slog"
@@ -1124,6 +1125,46 @@ func TestDiagramCLI(t *testing.T) {
 		if err != nil || out != string(goldenMmd) {
 			t.Errorf("%s: err %v\n%s\nstderr %s", what, err, out, errs)
 		}
+	}
+
+	// The Blueprint, offline and stored: the four editable values of the lead
+	// example are its fields and klassifizieren's output pins come from its
+	// output_schema, in the schema's order.
+	for what, args := range map[string][]string{
+		"offline blueprint": {"--file", filepath.Join(exampleDir, "rechnungsfreigabe.json"), "--definitions", exampleDir},
+		"stored blueprint":  {"--tenant", st.tenant, "--definition", "rechnungsfreigabe", "--version", "1"},
+	} {
+		out, errs, err := st.runBin(st.countBin, append([]string{"diagram", "--format", "blueprint"}, args...)...)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", what, err, errs)
+		}
+		var bp diagram.BlueprintEnvelope
+		if err := json.Unmarshal([]byte(out), &bp); err != nil {
+			t.Fatalf("%s: %v\n%s", what, err, out)
+		}
+		var fields, pins []string
+		for _, n := range bp.Blueprint.Nodes {
+			for _, f := range n.Data.Fields {
+				fields = append(fields, fmt.Sprintf("%s %s=%v", n.ID, f.Pin, f.Initial))
+			}
+			if n.ID == "/agent:klassifizieren" {
+				for _, p := range n.Data.Pins {
+					if p.Kind == "source" && strings.HasPrefix(p.ID, "v:") {
+						pins = append(pins, p.ID)
+					}
+				}
+			}
+		}
+		sort.Strings(fields)
+		wantFields := []string{"#const:LIMIT v=10000", "#zahlung/wait:signal zahlungseingang#timeout a:1=30d",
+			"prüfung/approval:finance a:ttl=2d", "rechnung/fork:1 a:timeout=10m"}
+		if bp.Meta.BlueprintVersion != 1 || bp.Meta.Workflow != "rechnungsfreigabe" || !reflect.DeepEqual(fields, wantFields) ||
+			strings.Join(pins, ",") != "v:kunde,v:betrag,v:email,v:" {
+			t.Errorf("%s: meta %+v fields %q pins %q", what, bp.Meta, fields, pins)
+		}
+	}
+	if _, errs, err := st.runBin(st.countBin, "diagram", "--format", "svg", "--file", filepath.Join(exampleDir, "rechnungsfreigabe.json")); err == nil || !strings.Contains(errs, "flowjson, mermaid or blueprint") {
+		t.Errorf("unknown format: %v %s", err, errs)
 	}
 
 	// --out writes the file and prints nothing.

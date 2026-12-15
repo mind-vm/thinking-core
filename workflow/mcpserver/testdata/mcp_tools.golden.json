@@ -869,12 +869,12 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The diagram of a workflow version as FlowJSON or Mermaid text. Omit version for the latest.",
+      "description": "The diagram of a workflow version as FlowJSON, Mermaid text or the Blueprint (the same code with its data flow and editable values). Omit version for the latest.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "format": {
-            "description": "flowjson (default) or mermaid",
+            "description": "flowjson (default), mermaid or blueprint",
             "type": "string"
           },
           "id": {
