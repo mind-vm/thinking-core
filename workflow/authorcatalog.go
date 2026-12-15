@@ -13,6 +13,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
 // What the two assistant agents are shown of their functions. These are the
@@ -343,9 +344,16 @@ func (f *authorFacade) catalogData(ctx context.Context) (catalogData, error) {
 // ones an approve() can reach. The engine's own roles are left out, because
 // naming one would route a question to a principal that cannot answer it.
 func (f *authorFacade) roles(ctx context.Context) ([]string, error) {
+	return tenantRoles(ctx, f.e.pool, f.tenant)
+}
+
+// tenantRoles is the one list of roles an approve() can reach, shared by the
+// assistant's catalog and by diagram edits: an edit that adds an approval for
+// a role nobody holds would route the question to no one.
+func tenantRoles(ctx context.Context, q pgstore.Querier, tenant string) ([]string, error) {
 	set := map[string]bool{}
 	var policy string
-	if err := f.e.pool.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, f.tenant).Scan(&policy); err != nil {
+	if err := q.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenant).Scan(&policy); err != nil {
 		return nil, fmt.Errorf("workflow: read policy: %w", err)
 	}
 	tp, err := parseTenantPolicy(json.RawMessage(policy))
@@ -357,7 +365,7 @@ func (f *authorFacade) roles(ctx context.Context) ([]string, error) {
 			set[role] = true
 		}
 	}
-	rows, err := f.e.pool.Query(ctx, `SELECT DISTINCT unnest(roles) FROM principals WHERE tenant_id = $1`, f.tenant)
+	rows, err := q.Query(ctx, `SELECT DISTINCT unnest(roles) FROM principals WHERE tenant_id = $1`, tenant)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list roles: %w", err)
 	}
