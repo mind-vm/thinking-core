@@ -206,21 +206,23 @@ func (e *Engine) EditDiagram(ctx context.Context, tenantID string, actor Actor, 
 	return out, err
 }
 
-// diagramEditByKey is the edit a key made, ErrIdempotencyReuse when the key
-// named another request, ErrNotFound when none holds it.
 // LatestDiagramEdit is the newest edit of a diagram case: what a caller who
 // has just read it proposes by name. An author or a publisher may read it, as
-// both read the case; ErrNotFound when the case has no edit (it is not a
-// diagram case, or does not exist).
+// both read the case. An unknown case (or another tenant's) is not found; a
+// case that is not a diagram case, or a diagram case without an edit, says so.
 func (e *Engine) LatestDiagramEdit(ctx context.Context, tenantID string, actor Actor, caseID string) (DiagramEdit, error) {
 	if err := requireRole(actor, "reading a diagram edit", AuthorRole, PublisherRole); err != nil {
 		return DiagramEdit{}, err
 	}
-	if err := notFoundIfNotUUID(tenantID); err != nil {
+	if err := notFoundIfNotUUID(tenantID, caseID); err != nil {
 		return DiagramEdit{}, err
 	}
-	if err := notFoundIfNotUUID(caseID); err != nil {
+	c, err := scanCase(e.pool.QueryRow(ctx, `SELECT `+caseCols+` FROM authoring_cases WHERE id = $1 AND tenant_id = $2`, caseID, tenantID))
+	if err != nil {
 		return DiagramEdit{}, err
+	}
+	if c.Origin != OriginDiagram {
+		return DiagramEdit{}, fmt.Errorf("%w: case %s is not a diagram case; propose a draft of your own", ErrState, c.ID)
 	}
 	d, err := scanDiagramEdit(e.pool.QueryRow(ctx, `SELECT `+diagramEditCols+` FROM diagram_edits WHERE tenant_id = $1 AND case_id = $2 ORDER BY seq DESC LIMIT 1`, tenantID, caseID))
 	if errors.Is(err, ErrNotFound) {
@@ -229,6 +231,8 @@ func (e *Engine) LatestDiagramEdit(ctx context.Context, tenantID string, actor A
 	return d, err
 }
 
+// diagramEditByKey is the edit a key made, ErrIdempotencyReuse when the key
+// named another request, ErrNotFound when none holds it.
 func (e *Engine) diagramEditByKey(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, tenantID, key, kind, hash string) (DiagramEdit, error) {

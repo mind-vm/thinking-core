@@ -129,7 +129,7 @@ func TestDiagramEditCLI_Online(t *testing.T) {
 	}
 	t.Logf("unknown node: %s", strings.TrimSpace(errs))
 
-	code, out, errs := edit(edge...)
+	code, out, errs := edit(append([]string{"--idempotency-key", "k1"}, edge...)...)
 	if code != 0 {
 		t.Fatalf("edit: exit %d %s", code, errs)
 	}
@@ -151,15 +151,37 @@ func TestDiagramEditCLI_Online(t *testing.T) {
 		t.Errorf("a case with nothing confirmed was proposed at once:\n%s", out)
 	}
 
+	// A retry with the key gets the same case back instead of a second one.
+	if code, again, errs := edit(append([]string{"--idempotency-key", "k1"}, edge...)...); code != 0 || field("case") != regexp.MustCompile(`(?m)^case=(.*)$`).FindStringSubmatch(again)[1] {
+		t.Errorf("retry with the key: exit %d %q\n%s", code, errs, again)
+	}
+
 	// Not yet confirmed: the engine says so, and exit 1 carries it.
 	code, _, errs = cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID)
 	if code != 1 || !strings.Contains(errs, "workflow: ") {
 		t.Errorf("propose before confirmation: exit %d %q", code, errs)
 	}
 	t.Logf("propose before confirmation: %s", strings.TrimSpace(errs))
-	// A case without a diagram edit has no hash to default to.
-	if code, _, errs := cli("case", "propose-edits", "--tenant", st.tenant, "--case", "00000000-0000-4000-8000-000000000000"); code != 1 || !strings.Contains(errs, "has no diagram edit; name the code hash, or edit first") {
-		t.Errorf("propose-edits of a case without an edit: exit %d %q", code, errs)
+	// An unknown case is not found; a flag of another subcommand is a usage error.
+	if code, _, errs := cli("case", "propose-edits", "--tenant", st.tenant, "--case", "00000000-0000-4000-8000-000000000000"); code != 1 || !strings.Contains(errs, "refused: workflow: not found") {
+		t.Errorf("propose-edits of an unknown case: exit %d %q", code, errs)
+	}
+	if code, _, errs := cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID, "--scenario", "x"); code != 2 || !strings.Contains(errs, "flag provided but not defined: -scenario") {
+		t.Errorf("propose-edits with --scenario: exit %d %q", code, errs)
+	}
+	if code, _, errs := cli("case", "withdraw", "--tenant", st.tenant, "--case", caseID, "--scenario", "x", "--code-hash", "h"); code != 2 || !strings.Contains(errs, "flag provided but not defined: -code-hash") {
+		t.Errorf("withdraw with --code-hash: exit %d %q", code, errs)
+	}
+	// The pack list says where a bad name came from.
+	if code, _, errs := cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID, "--authoring-packs", "nope"); code != 3 || !strings.Contains(errs, `--authoring-packs: "nope" is not a capability or effect a workflow can use in this binary`) {
+		t.Errorf("bad flag packs: exit %d %q", code, errs)
+	}
+	envCmd := exec.Command(exBin, "case", "propose-edits", "--tenant", st.tenant, "--case", caseID)
+	envCmd.Env = append(append(os.Environ(), st.env...), "WORKFLOW_AUTHORING_PACKS=nope")
+	var envErr bytes.Buffer
+	envCmd.Stderr = &envErr
+	if err := envCmd.Run(); err == nil || !strings.Contains(envErr.String(), `$WORKFLOW_AUTHORING_PACKS: "nope" is not a capability or effect a workflow can use in this binary`) {
+		t.Errorf("bad env packs: %v %q", err, envErr.String())
 	}
 	// Nothing was carried (the base had no case), so there is nothing to withdraw.
 	code, _, errs = cli("case", "withdraw", "--tenant", st.tenant, "--case", caseID, "--scenario", "unter_limit")
@@ -167,7 +189,7 @@ func TestDiagramEditCLI_Online(t *testing.T) {
 		t.Errorf("withdraw of a scenario that was not carried: exit %d %q", code, errs)
 	}
 	t.Logf("withdraw: %s", strings.TrimSpace(errs))
-	if code, _, errs := cli("case", "withdraw", "--tenant", st.tenant, "--case", caseID); code != 1 || !strings.Contains(errs, "usage: workflow case") {
+	if code, _, errs := cli("case", "withdraw", "--tenant", st.tenant, "--case", caseID); code != 2 || !strings.Contains(errs, "name the carried scenarios to withdraw with --scenario") {
 		t.Errorf("withdraw without a name: exit %d %q", code, errs)
 	}
 
@@ -206,9 +228,10 @@ func TestDiagramEditCLI_Online(t *testing.T) {
 		t.Errorf("propose with a wrong hash: exit %d %q", code, errs)
 	}
 	code, out, errs = cli("case", "propose-edits", "--tenant", st.tenant, "--case", caseID)
-	if code != 0 {
-		t.Fatalf("propose-edits: exit %d %s", code, errs)
+	if code != 0 || !strings.HasPrefix(out, "code_hash="+editHash+"\n") {
+		t.Fatalf("propose-edits: exit %d %s\n%s", code, errs, out)
 	}
+	out = strings.TrimPrefix(out, "code_hash="+editHash+"\n")
 	var p struct {
 		ID         string `json:"id"`
 		ProposedBy string `json:"proposed_by"`

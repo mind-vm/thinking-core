@@ -82,7 +82,8 @@ commands:
                                    apply typed edits to a workflow's code offline: the diff on
                                    stdout, steps and renames on stderr; exit 0 applied,
                                    1 refused (with the code), 2 usage
-  diagram edit --tenant ID --definition X --version N --code-hash H --edits EDITS.json [--case C]
+  diagram edit --tenant ID (--definition X --version N | --case C) --code-hash H --edits EDITS.json
+          [--idempotency-key K] [--authoring-packs a,b]
                                    the same edits against the stored version, as the administrator
                                    "cli": opens an authoring case (or continues --case) and prints
                                    case, edit, steps, renames and what comes next (exit 0, 1 refused
@@ -119,8 +120,9 @@ commands:
                                    dry run proves the new code makes the calls they already made
   case list|show|confirm|close --tenant ID [--case ID] [--hash H]
                                    authoring cases (ADR-0034): read the criteria, confirm the hash you read
-  case propose-edits --tenant ID --case ID [--code-hash H]
-                                   propose the draft a diagram edit made (default: the latest edit's hash)
+  case propose-edits --tenant ID --case ID [--code-hash H] [--authoring-packs a,b]
+                                   propose the draft a diagram edit made (without --code-hash: the
+                                   newest edit at that moment, its hash printed first)
   case withdraw --tenant ID --case ID --scenario NAME...
                                    drop carried scenarios before the criteria are confirmed
   proposal list|show|publish|decline --tenant ID [--proposal ID] [--text|--format mermaid] [--reason T]
@@ -174,6 +176,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "principal":
 		err = runPrincipal(ctx, args[1:], stdout, stderr)
 	case "case":
+		if len(args) > 1 && (args[1] == "propose-edits" || args[1] == "withdraw") {
+			return runCaseEdits(ctx, args[1], args[2:], stdout, stderr, opts)
+		}
 		err = runCase(ctx, args[1:], stdout, stderr, opts)
 	case "proposal":
 		err = runProposal(ctx, args[1:], stdout, stderr, opts)
@@ -255,7 +260,7 @@ func adminEngine(ctx context.Context) (*workflow.Engine, func(), error) {
 // packs (a shadow run does, at start): without the host's capabilities and
 // effects, a definition the API accepts would be refused here as unknown.
 func adminEngineWith(ctx context.Context, opts Options) (*workflow.Engine, func(), error) {
-	return newAdminEngine(ctx, opts, false)
+	return newAdminEngine(ctx, opts, false, "", false)
 }
 
 // adminEngineProposing is adminEngineWith for the commands that make a
@@ -264,18 +269,18 @@ func adminEngineWith(ctx context.Context, opts Options) (*workflow.Engine, func(
 // the server that will run it does. Only these get Authoring: it also lays the
 // engine's own "author" packs over the capability map, which a shadow run or a
 // replay has no use for and must not resolve.
-func adminEngineProposing(ctx context.Context, opts Options) (*workflow.Engine, func(), error) {
-	return newAdminEngine(ctx, opts, true)
+func adminEngineProposing(ctx context.Context, opts Options, packs string, packsSet bool) (*workflow.Engine, func(), error) {
+	return newAdminEngine(ctx, opts, true, packs, packsSet)
 }
 
-func newAdminEngine(ctx context.Context, opts Options, proposing bool) (*workflow.Engine, func(), error) {
+func newAdminEngine(ctx context.Context, opts Options, proposing bool, packs string, packsSet bool) (*workflow.Engine, func(), error) {
 	pool, err := connect(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	var authoring *workflow.Authoring
 	if proposing {
-		if authoring, err = authoringFor("", false, opts); err != nil {
+		if authoring, err = authoringFor(packs, packsSet, opts); err != nil {
 			pool.Close()
 			return nil, nil, err
 		}

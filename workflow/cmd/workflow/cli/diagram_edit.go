@@ -17,12 +17,13 @@ import (
 )
 
 const diagramEditUsage = `usage: workflow diagram edit --file DEF.json --edits EDITS.json [--definitions DIR] [--roles a,b] [--out NEW.json]
-       workflow diagram edit --tenant ID --definition X --version N --code-hash H --edits EDITS.json [--case C]
+       workflow diagram edit --tenant ID (--definition X --version N | --case C) --code-hash H --edits EDITS.json
+                             [--idempotency-key K] [--authoring-packs a,b]
 
 Applies typed edits (a JSON array of {op, node, ...}, node ids as printed by
 workflow diagram) to a workflow's code, offline and without a database. The
 diff of the code goes to stdout; the steps, warnings and renamed node ids go
-to stderr. --out writes the definition with the edited code inline.
+to stderr (with --tenant everything but refusals goes to stdout). --out writes the definition with the edited code inline.
 
 An approval may name only a role the definition already approves with, or one
 given by --roles: offline there is no tenant to ask.
@@ -33,7 +34,11 @@ one; --code-hash is then the hash of the draft the case holds, printed by the
 last edit). --version and --code-hash are those of the diagram you read: an
 edit to a version that has moved on, or to code you did not see, is refused.
 It prints the case, the edit, the steps, warnings and renamed ids, what comes
-next, and the proposal if the edit was proposed at once. Publishing is not
+next, and the proposal if the edit was proposed at once. A retry without
+--idempotency-key opens a second case; with the same key and the same edits it
+gets the first answer back. --authoring-packs (default $WORKFLOW_AUTHORING_PACKS,
+then the build's list) names the packs a proposal may use, for the case that
+this edit proposes at once. Publishing is not
 for the one who edited: the administrator "cli" cannot publish what it edited.
 
 exit: 0 applied, 1 refused (the code and reason on stderr), 2 usage, 3 internal
@@ -58,6 +63,8 @@ func runDiagramEdit(ctx context.Context, args []string, stdout, stderr io.Writer
 	version := fs.Int("version", 0, "with --tenant: the version you read")
 	codeHash := fs.String("code-hash", "", "with --tenant: the code hash of the diagram you read")
 	caseID := fs.String("case", "", "with --tenant: continue this case instead of opening one")
+	idemKey := fs.String("idempotency-key", "", "with --tenant: a retry with this key and the same edits returns the first answer")
+	packs := fs.String("authoring-packs", "", authoringPacksUsage)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -76,11 +83,11 @@ func runDiagramEdit(ctx context.Context, args []string, stdout, stderr io.Writer
 	case *tenant != "":
 		return runDiagramEditOnline(ctx, usageErr, stdout, stderr, opts, onlineEdit{
 			tenant: *tenant, def: *def, version: *version, hash: *codeHash, caseID: *caseID, editsFile: *editsFile,
-			offlineFlags: *defDir != "" || *roles != "" || *out != ""})
+			offlineFlags: *defDir != "" || *roles != "" || *out != "", idemKey: *idemKey, packs: *packs, packsSet: flagSet(fs, "authoring-packs")})
 	case *file == "" || *editsFile == "":
 		return usageErr("--file and --edits are required")
-	case *def != "" || *version != 0 || *codeHash != "" || *caseID != "":
-		return usageErr("--definition, --version, --code-hash and --case apply to --tenant")
+	case *def != "" || *version != 0 || *codeHash != "" || *caseID != "" || *idemKey != "" || flagSet(fs, "authoring-packs"):
+		return usageErr("--definition, --version, --code-hash, --case, --idempotency-key and --authoring-packs apply to --tenant")
 	}
 
 	raw, err := os.ReadFile(*file)
@@ -162,6 +169,16 @@ type onlineEdit struct {
 	tenant, def, hash, caseID, editsFile string
 	version                              int
 	offlineFlags                         bool
+	idemKey, packs                       string
+	packsSet                             bool
+}
+
+// flagSet is whether the command line gave the flag at all, as against its
+// default: an empty --authoring-packs means "none", not "unset".
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 func readEdits(path string) ([]diagram.Edit, error) {
@@ -214,14 +231,14 @@ func runDiagramEditOnline(ctx context.Context, usageErr func(string, ...any) int
 	if err != nil {
 		return usageErr("%v", err)
 	}
-	eng, closeFn, err := adminEngineProposing(ctx, opts)
+	eng, closeFn, err := adminEngineProposing(ctx, opts, o.packs, o.packsSet)
 	if err != nil {
 		fmt.Fprintf(stderr, "workflow diagram edit: %v\n", err)
 		return exitInternal
 	}
 	defer closeFn()
 	res, err := eng.EditDiagram(ctx, o.tenant, authoringActor(), workflow.DiagramEditSpec{DefinitionID: o.def, BaseVersion: o.version,
-		CodeHash: o.hash, CaseID: o.caseID, Edits: edits, Via: workflow.ViaCLI})
+		CodeHash: o.hash, CaseID: o.caseID, Edits: edits, Via: workflow.ViaCLI, IdempotencyKey: o.idemKey})
 	if err != nil {
 		return reportRefusal(stderr, "diagram edit", err)
 	}
