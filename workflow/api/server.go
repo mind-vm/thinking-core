@@ -86,6 +86,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/kill", s.admin(s.killVersion))
 	mux.HandleFunc("POST /v1/definitions/{id}/versions/{version}/unwatch", s.admin(s.unwatch))
 	mux.HandleFunc("POST /v1/definitions/{id}/migrations", s.admin(s.migrateInstances))
+	mux.HandleFunc("GET /v1/me", s.getMe)
+	// The literal path is more specific than the {id} patterns below it.
+	mux.HandleFunc("GET /v1/workflows", s.listWorkflows)
 	mux.HandleFunc("GET /v1/workflows/{id}/diagram", s.getDiagram)
 	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit-state", s.getFlowState)
 	mux.HandleFunc("GET /v1/workflows/instances/{id}/flowit", s.streamFlowit)

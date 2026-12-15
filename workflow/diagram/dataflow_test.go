@@ -367,6 +367,9 @@ func checkDataflow(t testing.TB, code string) {
 }
 
 func FuzzDataflow(f *testing.F) {
+	for _, code := range nonASCIISeeds {
+		f.Add(code)
+	}
 	for _, code := range seedScripts(f) {
 		f.Add(code)
 	}

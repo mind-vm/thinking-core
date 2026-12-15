@@ -107,7 +107,7 @@ func (b *builder) scanEdits(body *ast.BlockStatement) {
 				continue
 			}
 			s.tops[name] = &topDecl{kind: kind, init: bd.Initializer, count: 1}
-			s.declEnd[name] = b.offset(st.Idx1())
+			s.declEnd[name] = b.offset(b.end(st))
 		}
 	}
 	walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
@@ -236,7 +236,7 @@ func (b *builder) approvalEdit(n *Node, st ast.Statement) {
 		b.refuse(n, editAddApproval, BlockedPlacement, reasonPlacement(why), enPlacement(why))
 		return
 	}
-	site := &insertSite{start: b.offset(st.Idx0()), end: b.stmtEnd(st.Idx1())}
+	site := &insertSite{start: b.offset(st.Idx0()), end: b.stmtEnd(b.end(st))}
 	site.afterEnd = site.end
 	if n.Type == kindApproval {
 		b.dataOf(site, st)
@@ -298,8 +298,8 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 		return b.literalNumber(x), true
 	case *ast.UnaryExpression:
 		if _, isNum := x.Operand.(*ast.NumberLiteral); isNum && (x.Operator == token.MINUS || x.Operator == token.PLUS) && !x.Postfix {
-			return number{text: b.text(x.Idx0(), x.Idx1()), line: b.pos(x.Idx0()).Line,
-				block: &blocked{BlockedLiteralForm, reasonLiteralForm(b.text(x.Idx0(), x.Idx1())), enLiteralForm(b.text(x.Idx0(), x.Idx1()))}}, true
+			return number{text: b.text(x.Idx0(), b.end(x)), line: b.pos(x.Idx0()).Line,
+				block: &blocked{BlockedLiteralForm, reasonLiteralForm(b.text(x.Idx0(), b.end(x))), enLiteralForm(b.text(x.Idx0(), b.end(x)))}}, true
 		}
 	case *ast.Identifier:
 		name := x.Name.String()
@@ -316,7 +316,7 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 			if _, isNum := i.Operand.(*ast.NumberLiteral); !isNum || i.Postfix || (i.Operator != token.MINUS && i.Operator != token.PLUS) {
 				return number{}, false
 			}
-			t := b.text(i.Idx0(), i.Idx1())
+			t := b.text(i.Idx0(), b.end(i))
 			lit = &number{text: t, line: b.pos(i.Idx0()).Line, block: &blocked{BlockedLiteralForm, reasonLiteralForm(t), enLiteralForm(t)}}
 		default:
 			return number{}, false
@@ -331,7 +331,7 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 }
 
 func (b *builder) literalNumber(x *ast.NumberLiteral) number {
-	n := number{text: x.Literal, line: b.pos(x.Idx0()).Line, start: b.offset(x.Idx0()), end: b.offset(x.Idx1())}
+	n := number{text: x.Literal, line: b.pos(x.Idx0()).Line, start: b.offset(x.Idx0()), end: b.offset(b.end(x))}
 	switch v := x.Value.(type) {
 	case int64:
 		n.value, n.known = float64(v), true
@@ -518,7 +518,7 @@ func (b *builder) deadlineParts(e ast.Expression) (val, def string, lit ast.Expr
 	target := e
 	if bin, ok := e.(*ast.BinaryExpression); ok && bin.Operator == token.COALESCE {
 		target = bin.Right
-		def = strings.Join(strings.Fields(b.text(bin.Left.Idx0(), bin.Left.Idx1())), " ")
+		def = strings.Join(strings.Fields(b.text(bin.Left.Idx0(), b.end(bin.Left))), " ")
 	}
 	arg, ok := msCall(target)
 	if !ok {
@@ -574,7 +574,7 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 		v["blocked"], v["reason"] = cblock.code, cblock.reason
 		b.siteOf(n).blockedEN[editSetDeadline] = cblock.en
 	} else {
-		b.siteOf(n).dl = &deadlineSite{text: byteSpan{b.offset(lit.Idx0()) + 1, b.offset(lit.Idx1()) - 1}, value: val, field: field, def: def}
+		b.siteOf(n).dl = &deadlineSite{text: byteSpan{b.offset(lit.Idx0()) + 1, b.offset(b.end(lit)) - 1}, value: val, field: field, def: def}
 	}
 	b.addEdit(n, editSetDeadline, v)
 }

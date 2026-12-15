@@ -11,6 +11,9 @@ import (
 // consistent with itself, and must not panic (Generate recovers, so a panic
 // shows as an error and fails here).
 func FuzzGenerate(f *testing.F) {
+	for _, code := range nonASCIISeeds {
+		f.Add(code)
+	}
 	for _, code := range seedScripts(f) {
 		f.Add(code)
 	}
