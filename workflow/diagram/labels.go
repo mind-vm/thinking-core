@@ -2,7 +2,10 @@ package diagram
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Every word a customer reads that the code does not supply lives here, in
@@ -111,3 +114,113 @@ func joinLines(lines []int) string {
 	}
 	return sb.String()
 }
+
+// The same refusals in English, for a caller of Apply that asked for an edit
+// the diagram marked as a near miss. Each says what to do next.
+
+func enSharedConstant(name string, lines []int) string {
+	return fmt.Sprintf("Constant %s is read on lines %s, so changing it here would change all of them. Ask the assistant to change the workflow code instead.", name, joinLines(lines))
+}
+
+func enReassignable(name string) string {
+	return fmt.Sprintf("%s is declared with let or var and can change while the workflow runs, so it is not a fixed threshold. Ask the assistant to change the workflow code instead.", name)
+}
+
+func enLiteralForm(text string) string {
+	return fmt.Sprintf("The number %s is hexadecimal, an exponent, negative or a BigInt; only plain decimal numbers can be edited. Ask the assistant to change the workflow code instead.", text)
+}
+
+func enBadValue(text string) string {
+	return fmt.Sprintf("The number %s is too large to edit from the diagram. Ask the assistant to change the workflow code instead.", text)
+}
+
+const (
+	enOptions        = "The options of this call hold spreads, computed or repeated keys, so it is not clear which deadline applies. Ask the assistant to change the workflow code instead."
+	enTemplateString = "The duration is written as a template or with escape characters; only a plain ms(\"2d\") can be edited. Ask the assistant to change the workflow code instead."
+	enNotAComparison = "The condition is not a single comparison with >, >=, < or <= against one number (it uses &&, ||, ! or equality, or both sides are fixed numbers). Ask the assistant to change the workflow code instead."
+	enNumberDeadline = "The deadline is a raw number of milliseconds. Ask the assistant to write it as ms(\"...\") first."
+	enNoDeadline     = "This step has no deadline; adding one changes what happens when time runs out. Ask the assistant to add it."
+)
+
+var enWhere = map[string]string{
+	whereLoop:     "inside a loop",
+	whereSwitch:   "inside a switch",
+	whereUnbraced: "inside an if without braces",
+	whereCatch:    "inside a catch or finally block",
+	whereLabelled: "behind a label",
+	whereThunk:    "inside a parallel branch (all/race)",
+	whereOther:    "at a place the diagram cannot locate safely",
+}
+
+func enPlacement(where string) string {
+	w := enWhere[where]
+	if w == "" {
+		w = "at a place the diagram cannot locate safely"
+	}
+	return fmt.Sprintf("An approval cannot be inserted next to this step: it sits %s. Pick a step in the main flow, or ask the assistant to change the workflow code.", w)
+}
+
+// ---- what an edit says about itself ----
+
+const labelThreshold = "Schwelle"
+
+// labelRejected is the question the new approval's if asks; it is a when()
+// label, so it is what the customer reads on the rejecting way out.
+func labelRejected(role string) string { return "nicht freigegeben durch " + role }
+
+// approvalStepLabel is the step line of an inserted approval: who now
+// approves, and next to what.
+func approvalStepLabel(position, role, anchor string) string {
+	rel := "nach"
+	if position == positionBefore {
+		rel = "vor"
+	}
+	return fmt.Sprintf("Freigabe durch %s %s %s", role, rel, anchor)
+}
+
+// anchorName is what a customer calls the step an approval was put next to.
+func anchorName(n *Node) string {
+	for _, k := range []string{"role", "agent", "function"} {
+		if s, _ := n.Data[k].(string); s != "" {
+			return s
+		}
+	}
+	s, _ := n.Data["label"].(string)
+	return s
+}
+
+// formatGerman writes a number the way a German reader groups it.
+func formatGerman(v float64) string {
+	return style{group: " ", dec: ","}.write(v)
+}
+
+// deadlineLabel names the time limit an edit changed. A limit written as
+// `input.mahnfrist ?? ms("30d")` is the default of a value the caller may
+// pass, and says so: changing it does not change a deadline a caller sets.
+func deadlineLabel(n *Node, dl *deadlineSite) string {
+	if dl.def != "" {
+		name := dl.def
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
+		if name == "" || !simpleName.MatchString(name) {
+			return "Frist (Standard)"
+		}
+		r, size := utf8.DecodeRuneInString(name)
+		return string(unicode.ToUpper(r)) + name[size:] + " (Standard)"
+	}
+	switch dl.field {
+	case "ttl":
+		role, _ := n.Data["role"].(string)
+		return "Frist der Freigabe durch " + role
+	case "duration":
+		return "Wartezeit"
+	}
+	if n.Type == kindFork {
+		return "Frist der parallelen Schritte"
+	}
+	sig, _ := n.Data["signal"].(string)
+	return "Frist für das Signal „" + sig + "“"
+}
+
+var simpleName = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)

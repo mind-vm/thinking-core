@@ -50,7 +50,9 @@ var msGrammar = regexp.MustCompile(`^\d+(\.\d+)?(ms|s|m|h|d)$`)
 // the same bound, so the diagram never offers a number it would then refuse.
 const maxThreshold = 1e15
 
-type blocked struct{ code, reason string }
+// blocked is a refusal: reason is what the customer reads in the diagram (German),
+// en what a caller of Apply reads when it asks for the edit anyway.
+type blocked struct{ code, reason, en string }
 
 // topDecl is a name the script declares at the top level of the workflow body.
 type topDecl struct {
@@ -71,11 +73,18 @@ type editScan struct {
 	// comparison reads, and refusing too much is the safe direction.
 	uses  map[string][]int
 	place map[ast.Statement]string
+	// bound counts every place a name is bound anywhere in the script, and
+	// declEnd is where a top-level const's statement ends. An approval that
+	// borrows another's data may only name what means the same thing at the
+	// new place.
+	bound   map[string]int
+	declEnd map[string]int
 }
 
 func (b *builder) scanEdits(body *ast.BlockStatement) {
-	s := &editScan{tops: map[string]*topDecl{}, uses: map[string][]int{}, place: map[ast.Statement]string{}}
+	s := &editScan{tops: map[string]*topDecl{}, uses: map[string][]int{}, place: map[ast.Statement]string{}, bound: map[string]int{}, declEnd: map[string]int{}}
 	b.scan = s
+	b.g.scan = s
 	declIdent := map[*ast.Identifier]bool{}
 	for _, st := range body.List {
 		var list []*ast.Binding
@@ -98,9 +107,33 @@ func (b *builder) scanEdits(body *ast.BlockStatement) {
 				continue
 			}
 			s.tops[name] = &topDecl{kind: kind, init: bd.Initializer, count: 1}
+			s.declEnd[name] = b.offset(st.Idx1())
 		}
 	}
 	walkAST(reflect.ValueOf(body), func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Binding:
+			patternNames(reflect.ValueOf(x.Target), func(name string) { s.bound[name]++ })
+		case *ast.CatchStatement:
+			patternNames(reflect.ValueOf(x.Parameter), func(name string) { s.bound[name]++ })
+		case *ast.ForDeclaration:
+			patternNames(reflect.ValueOf(x.Target), func(name string) { s.bound[name]++ })
+		case *ast.FunctionLiteral:
+			if x.Name != nil {
+				s.bound[x.Name.Name.String()]++
+			}
+			if x.ParameterList != nil {
+				patternNames(reflect.ValueOf(x.ParameterList.Rest), func(name string) { s.bound[name]++ })
+			}
+		case *ast.ArrowFunctionLiteral:
+			if x.ParameterList != nil {
+				patternNames(reflect.ValueOf(x.ParameterList.Rest), func(name string) { s.bound[name]++ })
+			}
+		case *ast.ClassLiteral:
+			if x.Name != nil {
+				s.bound[x.Name.Name.String()]++
+			}
+		}
 		switch x := n.(type) {
 		case *ast.Identifier:
 			if !declIdent[x] {
@@ -200,9 +233,21 @@ func (b *builder) approvalEdit(n *Node, st ast.Statement) {
 		why = whereOther
 	}
 	if why != "" {
-		b.addEdit(n, editAddApproval, blockedEdit(BlockedPlacement, reasonPlacement(why)))
+		b.refuse(n, editAddApproval, BlockedPlacement, reasonPlacement(why), enPlacement(why))
 		return
 	}
+	site := &insertSite{start: b.offset(st.Idx0()), end: b.stmtEnd(st.Idx1())}
+	site.afterEnd = site.end
+	_, site.exprStmt = st.(*ast.ExpressionStatement)
+	if !site.exprStmt {
+		_, isLex := st.(*ast.LexicalDeclaration)
+		_, isVar := st.(*ast.VariableStatement)
+		site.exprStmt = isLex || isVar
+	}
+	if n.Type == kindApproval {
+		b.dataOf(site, st)
+	}
+	b.siteOf(n).ins = site
 	b.addEdit(n, editAddApproval, map[string]any{"positions": []string{positionBefore, positionAfter}})
 }
 
@@ -211,12 +256,16 @@ func (b *builder) approvalEdit(n *Node, st ast.Statement) {
 func (b *builder) thunkEdit(n *Node) {
 	switch n.Type {
 	case kindAgent, kindApproval, kindEffect, kindWait:
-		b.addEdit(n, editAddApproval, blockedEdit(BlockedPlacement, reasonPlacement(whereThunk)))
+		b.refuse(n, editAddApproval, BlockedPlacement, reasonPlacement(whereThunk), enPlacement(whereThunk))
 	}
 }
 
-func blockedEdit(code, reason string) map[string]any {
-	return map[string]any{"blocked": code, "reason": reason}
+// refuse offers op on n as a near miss. The English message is kept beside the
+// node for Apply: the diagram says why in the customer's words, and a caller
+// that asks for the edit anyway is told what to do next in English.
+func (b *builder) refuse(n *Node, op, code, reason, en string) {
+	b.addEdit(n, op, map[string]any{"blocked": code, "reason": reason})
+	b.siteOf(n).blockedEN[op] = en
 }
 
 func (b *builder) addEdit(n *Node, op string, v map[string]any) {
@@ -236,6 +285,8 @@ type number struct {
 	value float64
 	cname string // the const it was read through, if any
 	line  int
+	// start and end are the bytes of the literal token.
+	start, end int
 	// known is set when value is the number the script really has, also for a
 	// spelling the diagram will not rewrite: a review compares values, and a
 	// blocked node whose value moved is still a changed control.
@@ -254,7 +305,7 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 	case *ast.UnaryExpression:
 		if _, isNum := x.Operand.(*ast.NumberLiteral); isNum && (x.Operator == token.MINUS || x.Operator == token.PLUS) && !x.Postfix {
 			return number{text: b.text(x.Idx0(), x.Idx1()), line: b.pos(x.Idx0()).Line,
-				block: &blocked{BlockedLiteralForm, reasonLiteralForm(b.text(x.Idx0(), x.Idx1()))}}, true
+				block: &blocked{BlockedLiteralForm, reasonLiteralForm(b.text(x.Idx0(), x.Idx1())), enLiteralForm(b.text(x.Idx0(), x.Idx1()))}}, true
 		}
 	case *ast.Identifier:
 		name := x.Name.String()
@@ -272,7 +323,7 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 				return number{}, false
 			}
 			t := b.text(i.Idx0(), i.Idx1())
-			lit = &number{text: t, line: b.pos(i.Idx0()).Line, block: &blocked{BlockedLiteralForm, reasonLiteralForm(t)}}
+			lit = &number{text: t, line: b.pos(i.Idx0()).Line, block: &blocked{BlockedLiteralForm, reasonLiteralForm(t), enLiteralForm(t)}}
 		default:
 			return number{}, false
 		}
@@ -286,7 +337,7 @@ func (b *builder) numeric(e ast.Expression) (num number, ok bool) {
 }
 
 func (b *builder) literalNumber(x *ast.NumberLiteral) number {
-	n := number{text: x.Literal, line: b.pos(x.Idx0()).Line}
+	n := number{text: x.Literal, line: b.pos(x.Idx0()).Line, start: b.offset(x.Idx0()), end: b.offset(x.Idx1())}
 	switch v := x.Value.(type) {
 	case int64:
 		n.value, n.known = float64(v), true
@@ -294,16 +345,16 @@ func (b *builder) literalNumber(x *ast.NumberLiteral) number {
 		n.value, n.known = v, !math.IsInf(v, 0) && !math.IsNaN(v)
 	}
 	if !plainDecimal.MatchString(x.Literal) {
-		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal)}
+		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal), enLiteralForm(x.Literal)}
 		return n
 	}
 	v, err := strconv.ParseFloat(x.Literal, 64)
 	if err != nil {
-		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal)}
+		n.block = &blocked{BlockedLiteralForm, reasonLiteralForm(x.Literal), enLiteralForm(x.Literal)}
 		return n
 	}
 	if math.IsInf(v, 0) || math.Abs(v) > maxThreshold {
-		n.block = &blocked{BlockedBadValue, reasonBadValue(x.Literal)}
+		n.block = &blocked{BlockedBadValue, reasonBadValue(x.Literal), enBadValue(x.Literal)}
 		n.known = false
 		return n
 	}
@@ -317,13 +368,13 @@ func (b *builder) literalNumber(x *ast.NumberLiteral) number {
 // would change the other without showing it.
 func (b *builder) constBlock(name string, d *topDecl) *blocked {
 	if d.kind != "const" {
-		return &blocked{BlockedReassignable, reasonReassignable(name)}
+		return &blocked{BlockedReassignable, reasonReassignable(name), enReassignable(name)}
 	}
 	uses := b.scan.uses[name]
 	if d.count != 1 || len(uses) != 1 {
 		lines := append([]int(nil), uses...)
 		sort.Ints(lines)
-		return &blocked{BlockedSharedConstant, reasonSharedConstant(name, dedupe(lines))}
+		return &blocked{BlockedSharedConstant, reasonSharedConstant(name, dedupe(lines)), enSharedConstant(name, dedupe(lines))}
 	}
 	return nil
 }
@@ -360,11 +411,11 @@ func isEquality(op token.Token) bool {
 // comparison against one number. A condition that is not (&&, ||, !, equality)
 // but still compares a number gets a near miss: otherwise a customer looking
 // at "über Limit" would never learn why it has no pencil.
-func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
+func (b *builder) thresholdEdit(n *Node, label, cond ast.Expression) {
 	bin, ok := cond.(*ast.BinaryExpression)
 	if !ok || !(isRelational(bin.Operator) || isEquality(bin.Operator)) {
 		if b.comparesNumber(cond) {
-			b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
+			b.refuse(n, editSetThreshold, BlockedNotAComparison, reasonNotAComparison, enNotAComparison)
 		}
 		return
 	}
@@ -382,7 +433,7 @@ func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
 		case isReassignable(r) && !isReassignable(l):
 			rok = false
 		default:
-			b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
+			b.refuse(n, editSetThreshold, BlockedNotAComparison, reasonNotAComparison, enNotAComparison)
 			return
 		}
 	}
@@ -393,7 +444,7 @@ func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
 	if isEquality(bin.Operator) {
 		// An equality is a match, not a limit: raising it moves nothing the
 		// customer would call a threshold.
-		b.addEdit(n, editSetThreshold, blockedEdit(BlockedNotAComparison, reasonNotAComparison))
+		b.refuse(n, editSetThreshold, BlockedNotAComparison, reasonNotAComparison, enNotAComparison)
 		return
 	}
 	v := map[string]any{"op": bin.Operator.String(), "line": num.line}
@@ -405,6 +456,11 @@ func (b *builder) thresholdEdit(n *Node, cond ast.Expression) {
 	}
 	if num.block != nil {
 		v["blocked"], v["reason"] = num.block.code, num.block.reason
+		b.siteOf(n).blockedEN[editSetThreshold] = num.block.en
+	} else if num.known {
+		if lv, ok := litString(label); ok {
+			b.thresholdSiteOf(n, num, bin.Operator.String(), lv, label)
+		}
 	}
 	b.addEdit(n, editSetThreshold, v)
 }
@@ -456,7 +512,7 @@ func plainString(e ast.Expression) (string, bool) {
 // deadlineParts reads `ms("x")` or `<expr> ?? ms("x")`. shape is true when the
 // expression has one of those forms, even if the duration text cannot be
 // edited (plain is then false).
-func (b *builder) deadlineParts(e ast.Expression) (val, def string, shape, plain bool) {
+func (b *builder) deadlineParts(e ast.Expression) (val, def string, lit ast.Expression, shape, plain bool) {
 	target := e
 	if bin, ok := e.(*ast.BinaryExpression); ok && bin.Operator == token.COALESCE {
 		target = bin.Right
@@ -464,10 +520,10 @@ func (b *builder) deadlineParts(e ast.Expression) (val, def string, shape, plain
 	}
 	arg, ok := msCall(target)
 	if !ok {
-		return "", "", false, false
+		return "", "", nil, false, false
 	}
 	val, plain = plainString(arg)
-	return val, def, true, plain
+	return val, def, arg, true, plain
 }
 
 // deadlineEdit offers set_deadline on the option text of a node. e is nil when
@@ -475,7 +531,7 @@ func (b *builder) deadlineParts(e ast.Expression) (val, def string, shape, plain
 // it is not an edit of a value.
 func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 	if e == nil {
-		b.addEdit(n, editSetDeadline, blockedEdit(BlockedNoDeadline, reasonNoDeadline))
+		b.refuse(n, editSetDeadline, BlockedNoDeadline, reasonNoDeadline, enNoDeadline)
 		return
 	}
 	use := e
@@ -491,15 +547,15 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 		cblock = b.constBlock(cname, d)
 	}
 	if _, ok := use.(*ast.NumberLiteral); ok {
-		b.addEdit(n, editSetDeadline, blockedEdit(BlockedNumberDeadline, reasonNumberDeadline))
+		b.refuse(n, editSetDeadline, BlockedNumberDeadline, reasonNumberDeadline, enNumberDeadline)
 		return
 	}
-	val, def, shape, plain := b.deadlineParts(use)
+	val, def, lit, shape, plain := b.deadlineParts(use)
 	if !shape {
 		return
 	}
 	if !plain {
-		b.addEdit(n, editSetDeadline, blockedEdit(BlockedLiteralForm, reasonTemplateString))
+		b.refuse(n, editSetDeadline, BlockedLiteralForm, reasonTemplateString, enTemplateString)
 		return
 	}
 	if !msGrammar.MatchString(val) {
@@ -514,6 +570,9 @@ func (b *builder) deadlineEdit(n *Node, field string, e ast.Expression) {
 	}
 	if cblock != nil {
 		v["blocked"], v["reason"] = cblock.code, cblock.reason
+		b.siteOf(n).blockedEN[editSetDeadline] = cblock.en
+	} else {
+		b.siteOf(n).dl = &deadlineSite{text: byteSpan{b.offset(lit.Idx0()) + 1, b.offset(lit.Idx1()) - 1}, value: val, field: field, def: def}
 	}
 	b.addEdit(n, editSetDeadline, v)
 }
@@ -564,7 +623,7 @@ func (b *builder) optionDeadline(n *Node, c *ast.CallExpression, i int, key stri
 	e, present, unreadable := b.optionExpr(c, i, key)
 	switch {
 	case unreadable:
-		b.addEdit(n, editSetDeadline, blockedEdit(BlockedOptions, reasonOptions))
+		b.refuse(n, editSetDeadline, BlockedOptions, reasonOptions, enOptions)
 	case present:
 		b.deadlineEdit(n, key, e)
 	}

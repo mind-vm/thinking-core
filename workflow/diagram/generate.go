@@ -45,7 +45,7 @@ func Generate(code string, o Options) (g *Graph, err error) {
 		return nil, err
 	}
 	b := &builder{
-		g:    &Graph{Branches: map[string][]Arm{}},
+		g:    &Graph{Branches: map[string][]Arm{}, sites: map[string]*editSite{}, starts: map[string]int{}},
 		prog: prog, src: prog.File.Source(), base: prog.File.Base(), opt: o,
 		ids: map[string]int{}, ords: map[string]int{}, byID: map[string]*Node{}, local: map[string]bool{},
 	}
@@ -299,6 +299,7 @@ func (b *builder) newNode(kind, name, label string, from, to file.Idx, data map[
 	n := &Node{ID: b.nodeID(kind, name), Type: kind, Data: data, Layout: &Layout{Order: b.order}}
 	b.g.Nodes = append(b.g.Nodes, n)
 	b.byID[n.ID] = n
+	b.g.starts[n.ID] = b.offset(from)
 	if kind != kindCode || data["function"] != nil {
 		b.sig++
 	}
@@ -393,6 +394,8 @@ func (b *builder) restore(s snapshot) {
 	for _, n := range b.g.Nodes[s.nodes:] {
 		delete(b.byID, n.ID)
 		delete(b.g.Branches, n.ID)
+		delete(b.g.sites, n.ID)
+		delete(b.g.starts, n.ID)
 	}
 	b.g.Nodes, b.g.Edges = b.g.Nodes[:s.nodes], b.g.Edges[:s.edges]
 	b.g.anchors, b.g.codes, b.g.Warnings = b.g.anchors[:s.anchors], b.g.codes[:s.codes], b.g.Warnings[:s.warns]
@@ -861,7 +864,7 @@ func (b *builder) ifStmt(s *ast.IfStatement) {
 	n := b.newNode(kindBranch, label, label, b.ifStart(s), s.Test.Idx1(), map[string]any{"kind": "if"})
 	b.codeSpan(s.Test.Idx0(), s.Test.Idx1(), n)
 	if ok {
-		b.thresholdEdit(n, cond)
+		b.thresholdEdit(n, whenCall(s.Test).ArgumentList[0], cond)
 	}
 	b.g.Branches[n.ID] = []Arm{{Handle: "when:" + label, Label: label}, {Handle: "else"}}
 	if c := whenCall(s.Test); c != nil {
@@ -919,6 +922,17 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 		return false
 	}
 	n.Data["when"] = label
+	if site := b.g.sites[n.ID]; site != nil && site.ins != nil {
+		// "After" a folded approval is after its if: the pair is one box.
+		site.ins.afterEnd = b.stmtEnd(ifs.Idx1())
+		rejecting := ifs.Consequent
+		if handle == "approved" {
+			rejecting = ifs.Alternate
+		}
+		if rejecting != nil {
+			site.ins.rejectText = b.rejectReturn(rejecting)
+		}
+	}
 	b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
 	// when(label, ok) is true on the approved way out, when(label, !ok) on
 	// the rejected one.

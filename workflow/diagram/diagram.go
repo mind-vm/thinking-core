@@ -126,6 +126,13 @@ type Graph struct {
 	Branches map[string][]Arm
 	Warnings []string
 
+	// sites and starts are what Apply splices by: where each offered edit's
+	// value sits, and where each node starts, both in bytes of the author's
+	// code.
+	sites  map[string]*editSite
+	starts map[string]int
+	scan   *editScan
+
 	anchors []anchor
 	whens   []when
 	opaque  []span
