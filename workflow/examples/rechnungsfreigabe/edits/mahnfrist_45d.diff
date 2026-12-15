@@ -1,0 +1,11 @@
+--- a/rechnungsfreigabe
++++ b/rechnungsfreigabe
+@@ -47,7 +47,7 @@
+ // Abfrage: Kommt die Zahlung, geht es sofort weiter; kommt sie nicht, liefert
+ // signal() nach Ablauf null, und die Erinnerung geht hinaus.
+ stage("zahlung");
+-const zahlung = signal("zahlungseingang", { timeout: input.mahnfrist ?? ms("30d") });
++const zahlung = signal("zahlungseingang", { timeout: input.mahnfrist ?? ms("45d") });
+ if (when("bezahlt", zahlung)) {
+   return { status: "bezahlt", rechnung: rechnung.id };
+ }
