@@ -425,13 +425,13 @@ Als Grenzen bewusst angenommen (ADR-0037, „What it cannot do“):
   bleibt nach einer Änderung auf 15 000 stehen und kommt als Warnung zurück.
   Ein Kriterium in Worten kann nur ein Mensch gegen die Vorlage lesen.
 
-Aus dem Live-Lauf, ohne Auswirkung auf das Verhalten:
+Aus dem Live-Lauf, ohne Auswirkung auf das Verhalten (die ersten drei sind in v0.12.1 behoben):
 
-- **Zeitformate:** `withdrawn[].at` in UTC (`…Z`), `edits[].at` mit Offset
+- **Zeitformate (behoben in v0.12.1):** `withdrawn[].at` in UTC (`…Z`), `edits[].at` mit Offset
   (`+01:00`) in derselben Vorlage.
-- **`next` bei einem Fall ohne Vorgänger-Fall** sagt „confirms the criteria“,
+- **`next` bei einem Fall ohne Vorgänger-Fall (behoben in v0.12.1)** sagt „confirms the criteria“,
   obwohl noch keine Kriterien da sind.
-- **Die Vorlage von `email_nur_aus_agent`** nennt „approval by approver: “ mit
+- **Die Vorlage von `email_nur_aus_agent` (behoben in v0.12.1: leere Antwort heißt jetzt „no answer, the run waits“)** nennt „approval by approver: “ mit
   leerem Namen. Das gab es vor 2.9 schon und gehört nicht zu dieser Phase.
 - **Das Beispiel hat keinen Cron-Auslöser.** Die Übernahme der Auslöser wurde
   mit einer eigenen Version 3 gezeigt; eine Prüfung am Leitbeispiel selbst

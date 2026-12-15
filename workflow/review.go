@@ -370,6 +370,10 @@ func (e *Engine) reviewProbes(ctx context.Context, tenantID string, agents map[s
 				return nil, err
 			}
 			rp.Simulation, rp.Runs, rp.Required, rp.Verdict, rp.FinishedAt = rec.ID, rec.Runs, rec.Probe.Required, rec.Probe.Verdict, rec.FinishedAt
+			if rp.FinishedAt != nil {
+				t := rp.FinishedAt.UTC()
+				rp.FinishedAt = &t
+			}
 			if rec.Passed != nil {
 				rp.Passed = *rec.Passed
 			}

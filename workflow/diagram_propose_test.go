@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
@@ -489,5 +490,51 @@ func TestPublish_AnOpenerWithoutEditsGetsTheirOwnRefusal(t *testing.T) {
 	_, err := f.eng.PublishProposal(ctx, tid, rootActor, p.ID)
 	if !errors.Is(err, ErrForbidden) || !strings.HasSuffix(err.Error(), "a principal that opened this diagram case does not publish it; ask another publisher") {
 		t.Errorf("opener: %v", err)
+	}
+}
+
+func TestCaseAndReviewTimesAreUTC(t *testing.T) {
+	f := newDiagramFlow(t)
+	ctx, tid, cid := context.Background(), f.tenant.ID, f.res.Case.ID
+	// pgx returns timestamptz in time.Local, a zone distinct from UTC even on
+	// a UTC host, so comparing the location catches the unnormalized value.
+	wc, err := f.eng.WithdrawScenarios(ctx, tid, editor, cid, []string{"gross"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.ConfirmCriteria(ctx, tid, publisherActor, cid, wc.CriteriaHash); err != nil {
+		t.Fatal(err)
+	}
+	p := f.checked(f.proposeEdit())
+	rv, err := f.eng.Review(ctx, tid, publisherActor, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rv.Edits) == 0 || len(rv.Withdrawn) == 0 {
+		t.Fatalf("edits %d withdrawn %d", len(rv.Edits), len(rv.Withdrawn))
+	}
+	zone := func(name string, at time.Time) {
+		if at.Location() != time.UTC {
+			t.Errorf("%s is in zone %s, want UTC", name, at.Location())
+		}
+	}
+	zone("edits[0].at", rv.Edits[0].At)
+	zone("withdrawn[0].at", rv.Withdrawn[0].At)
+	c, err := f.eng.Case(ctx, tid, publisherActor, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone("case.created_at", c.CreatedAt)
+	zone("case.updated_at", c.UpdatedAt)
+	zone("case.confirmed_at", *c.ConfirmedAt)
+	zone("withdrawn.at", c.Withdrawn[0].At)
+	zone("proposal.created_at", rv.Proposal.CreatedAt)
+	if rv.Proposal.CheckedAt == nil {
+		t.Fatal("the checked proposal has no checked_at")
+	}
+	zone("proposal.checked_at", *rv.Proposal.CheckedAt)
+	zone("edit.created_at", f.res.Edit.CreatedAt)
+	for _, ev := range rv.Timeline {
+		zone("timeline "+ev.Kind, ev.At)
 	}
 }

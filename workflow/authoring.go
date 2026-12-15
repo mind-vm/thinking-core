@@ -289,6 +289,13 @@ func scanCase(row pgx.Row) (Case, error) {
 	if err != nil {
 		return Case{}, fmt.Errorf("workflow: read case: %w", err)
 	}
+	// pgx hands timestamptz back in the server's local zone; the views must
+	// read the same whichever zone the database or host runs in.
+	c.CreatedAt, c.UpdatedAt = c.CreatedAt.UTC(), c.UpdatedAt.UTC()
+	if c.ConfirmedAt != nil {
+		t := c.ConfirmedAt.UTC()
+		c.ConfirmedAt = &t
+	}
 	c.Criteria, c.Scenarios, c.Withdrawn = []CaseCriterion{}, []CaseScenario{}, []WithdrawnScenario{}
 	for _, f := range []struct {
 		src string
