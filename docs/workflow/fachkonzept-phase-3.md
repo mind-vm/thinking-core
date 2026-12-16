@@ -199,15 +199,15 @@ Zahlen entsprechen dem PR-Schnitt in thinking-core.
 
 | Phase | Inhalt | Voraussetzung |
 | --- | --- | --- |
-| **3.0 Fachkonzept und ADRs** (PR0) | Dieses Dokument, [ADR-0038](../adr/0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md), [ADR-0039](../adr/0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md), Berichtigung in ADR-0029 | 2.9 |
-| **3.1 Datenfluss-Analyse** (PR1) | `workflow/diagram/dataflow.go`: Erzeuger, Verbraucher, Ausdrucksbaum nach den Regeln aus Abschnitt 3, mit Gegenproben (`let`, doppelte Bindung, Hilfsfunktion) | 3.0 |
-| **3.2 Blueprint-Sicht** (PR2) | `blueprint.go`, Pins, Inline-Felder aus `data.edits`, Invariante „Exec-Teil = FlowJSON“ über Korpus und Fuzz, Schema-Test, Golden nur zusätzlich; Diagramm-Golden unverändert | 3.1 |
-| **3.3 Engine, HTTP, CLI** (PR3) | `Engine.Blueprint`, `CaseBlueprint`, `?format=blueprint`, `workflow diagram --format blueprint`, README | 3.2 |
-| **3.4 Lesewege** (PR4) | `GET /v1/me`, `GET /v1/workflows` | 3.0 |
+| **3.0 Fachkonzept und ADRs** (PR0; **erledigt**, #177) | Dieses Dokument, [ADR-0038](../adr/0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md), [ADR-0039](../adr/0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md), Berichtigung in ADR-0029 | 2.9 |
+| **3.1 Datenfluss-Analyse** (PR1; **erledigt**, #178) | `workflow/diagram/dataflow.go`: Erzeuger, Verbraucher, Ausdrucksbaum nach den Regeln aus Abschnitt 3, mit Gegenproben (`let`, doppelte Bindung, Hilfsfunktion) | 3.0 |
+| **3.2 Blueprint-Sicht** (PR2; **erledigt**, #179) | `blueprint.go`, Pins, Inline-Felder aus `data.edits`, Invariante „Exec-Teil = FlowJSON“ über Korpus und Fuzz, Schema-Test, Golden nur zusätzlich; Diagramm-Golden unverändert | 3.1 |
+| **3.3 Engine, HTTP, CLI** (PR3; **erledigt**, #182; `workflow/v0.13.0`) | `Engine.Blueprint`, `CaseBlueprint`, `?format=blueprint`, `workflow diagram --format blueprint`, README | 3.2 |
+| **3.4 Lesewege** (PR4; **erledigt**, #180; `workflow/v0.13.0`) | `GET /v1/me`, `GET /v1/workflows` | 3.0 |
 | **3.5 Oberfläche: Auslieferung und Ansicht** (PR5) | `workflow/ui`, `serve --ui`, vendortes Flowit 0.7.0, CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
 | **3.6 Oberfläche: Bearbeiten und Fall** (PR6) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
-| **3.7 Bericht und Release** (PR7) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.13.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
-| **Flowit Etappe 6** (P55 bis P60, parallel zu 3.0 bis 3.4) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
+| **3.7 Bericht und Release** (PR7) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
+| **Flowit Etappe 6** (P55 bis P60; P55 Plan **erledigt**, Flowit #81) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
 
 Abhängigkeiten: 3.1 bis 3.3 und 3.4 sind unabhängig von Flowit und laufen parallel zu P55 bis P59. Erst 3.5 braucht
 das veröffentlichte Flowit 0.7.0. Vor dem Tag von `workflow/v0.13.0` wird `workflow/` mit `GOWORK=off` gebaut.
@@ -236,6 +236,36 @@ Nicht lesen, sondern ausführen (AGENTS.md, „Verify by running it“):
 Entschieden am 15.12.2026 (Product Owner): zwei ADRs statt einem (D1 und D7 sind unabhängig voneinander änderbar),
 `/ui` standardmäßig aus, Playwright lokal erlaubt, Flowit 0.7.0 als Minor.
 
-## Abweichungen und Entscheidungen (Stand Phase 3.0)
+## Abweichungen und Entscheidungen (Stand Phase 3.4)
 
-Noch keine. Dieser Abschnitt wird mit dem Bau gefüllt.
+Der Zwischenstand mit allen Befunden steht im
+[Bericht](bericht-phase-3-zwischenstand.md).
+
+- **ADR-Status „Exploring“ statt „Proposed“:** den Status „Proposed“ kennt der
+  ADR-Test nicht. ADR-0038 und ADR-0039 gehen mit 3.7 auf „Working“.
+- **Ein Wert, den das Skript ändern kann, hat keinen Draht** (3.1). Über
+  „einmal mit `const` gebunden“ hinaus nimmt jede Schreibstelle den Draht weg:
+  Zuweisung an ein Feld, `++`/`--`, `delete`, `Object.assign` und Verwandte,
+  eine nicht erlaubte Methode, Übergabe an eine Funktion des Skripts, und all
+  das auch über Aliase (`const t = k.items`, `{x: k}`, Rückgabewerte von
+  Funktionen, Funktionen in Objekten). Lesende Aliase behalten den Draht.
+- **Daten einer Freigabe haben den Namensraum `a:data.<feld>`** (3.1), damit
+  ein Feld `role` oder `ttl` nicht auf den Options-Pins landet. Unbenannte
+  Eigenschaften heißen `a:#0`, `a:#1`; `.` und `#` in Schlüsseln werden kodiert.
+- **Ids der Datenknoten** sind `#<Verbraucher>#<Pin ohne a:>` (3.2), weil ohne
+  das zweite `#` das Argument eines ersten `notify` die Id eines zweiten hätte.
+- **Fristen über eine Konstante** (`const FRIST = ms("2d")`) werden ein Knoten
+  `#const:FRIST` mit eigenem Feld (3.2). Ein Feld sitzt nie auf einem
+  verbundenen Pin; der Grund einer Sperre steht dann im Tooltip.
+- **Rahmen (`parentId`) fehlen noch** in der Sicht. Sie brauchen Flowit FL-95
+  und kommen ohne neue `blueprint_version` dazu.
+- **Die Blueprint-Sicht hat einen eigenen Cache** (3.3), und der
+  Cache-Schlüssel kodiert die Pack-Liste als JSON: Packs `["x|blueprint"]`
+  kollidierten vorher mit `["x"]`.
+- **Die Fall-Route antwortet 400 auf ein anderes Format** als flowjson oder
+  blueprint (3.3); vorher ignorierte sie den Parameter.
+- **`GET /v1/me` und `GET /v1/workflows` brauchen keine Rolle** (3.4), wie die
+  Diagramm-Route; ein Lese-Recht wäre eine eigene Entscheidung für beide.
+- **Release-Nummer:** Die Fehlerkorrektur der Knoten-Enden (#181) musste
+  schnell hinaus, und Releases werden auf `main` getaggt. Deshalb trägt der
+  Zwischenstand `workflow/v0.13.0`; das Ende von Phase 3 wird `v0.14.0`.
