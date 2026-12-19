@@ -49,6 +49,7 @@ func (s *Server) authoringRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/authoring/cases/{id}/criteria/confirm", publisher(s.confirmCriteria))
 	mux.HandleFunc("POST /v1/authoring/cases/{id}/scenarios", author(s.submitScenarios))
 	mux.HandleFunc("POST /v1/authoring/cases/{id}/proposals", author(s.propose))
+	mux.HandleFunc("GET /v1/authoring/cases/{id}/proposals", reader(s.listProposals))
 	mux.HandleFunc("POST /v1/authoring/cases/{id}/close", reader(s.closeCase))
 	mux.HandleFunc("GET /v1/proposals/{id}", reader(s.getProposal))
 	mux.HandleFunc("POST /v1/proposals/{id}/publish", publisher(s.publishProposal))
@@ -273,6 +274,30 @@ func (s *Server) closeCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
+}
+
+// listProposals lists a case's proposals, newest revision first, so the
+// browser editor can lead from a case to its Vorlage (ADR-0039).
+func (s *Server) listProposals(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathAgent(w, r)
+	if !ok {
+		return
+	}
+	// The case first: an id that is not the tenant's case is a 404, as on
+	// every other case route, and not an empty list.
+	if _, err := s.eng.Case(r.Context(), tenantOf(r), actorOf(r), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	list, err := s.eng.Proposals(r.Context(), tenantOf(r), actorOf(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if list == nil {
+		list = []workflow.Proposal{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proposals": list})
 }
 
 func (s *Server) getProposal(w http.ResponseWriter, r *http.Request) {

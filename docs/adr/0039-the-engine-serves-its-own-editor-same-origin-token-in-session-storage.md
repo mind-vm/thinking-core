@@ -3,7 +3,7 @@
 - **Status:** Exploring
 - **Confidence:** Low — reasoned about; nothing is built, and the CSP, the vendored bundle and the stream over `fetch` are untried
 - **Decided:** 2026-12-15
-- **Last reviewed:** 2026-12-15
+- **Last reviewed:** 2026-12-19
 - **Consumers:** an operator running `workflow serve --ui`, the customers and
   authors who use the browser editor, and the Playwright suite under
   `workflow/ui/e2e`
@@ -93,3 +93,8 @@ CORS, and the token handling is the part that would change.
   [Phase 3](../workflow/fachkonzept-phase-3.md). Status is Exploring (the
   vocabulary has no "Proposed"; this record is a proposal until the build
   ships). It moves to Working when the editor is built and run live.
+- 2026-12-19 — Built (Phase 3.5 and 3.6 in one PR). Until Flowit 0.7.0 is
+  released, the vendored copy is Flowit `main` after P57; `SOURCE` names the
+  commit. The page also works without a secure context (no
+  `crypto.randomUUID` needed), but a token crosses plain HTTP there: beyond
+  localhost the editor belongs behind TLS. Status stays Exploring until 3.7.

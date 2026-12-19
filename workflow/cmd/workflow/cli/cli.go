@@ -28,6 +28,7 @@ import (
 	"github.com/mind-vm/thinking-core/workflow/internal/memwatch"
 	"github.com/mind-vm/thinking-core/workflow/mcpserver"
 	"github.com/mind-vm/thinking-core/workflow/migrate"
+	"github.com/mind-vm/thinking-core/workflow/ui"
 )
 
 // Options is what a build of the command adds to the stock one.
@@ -490,6 +491,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 	authoringPacks := fs.String("authoring-packs", "", authoringPacksUsage)
 	memLimit := fs.Uint64("memory-limit", 0, "bytes of memory the worker may use before it exits (roles all, worker); 0 reads the container's cgroup limit")
 	mcpHTTP := fs.Bool("mcp", os.Getenv(EnvMCPHTTP) == "1", "also serve the MCP tools at /v1/mcp, one principal per bearer token (roles all, server; $"+EnvMCPHTTP+"=1)")
+	uiOn := fs.Bool("ui", os.Getenv(EnvUI) == "1", "also serve the browser editor at /ui/ (roles all, server; $"+EnvUI+"=1)")
 	mcpOrigins := fs.String("mcp-allowed-origins", "", "comma separated origins (scheme://host[:port]) admitted when a request carries an Origin header: same-origin pages and non-browser clients; any other Origin is refused and there is no CORS, so cross-origin browser pages are not supported")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -504,6 +506,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		work = true
 	default:
 		return fmt.Errorf("--role must be all, server or worker, not %q", *role)
+	}
+	if *uiOn && !serveAPI {
+		return errors.New("--ui mounts on the API listener: use --role all or server")
 	}
 	if *mcpHTTP && !serveAPI {
 		return errors.New("--mcp mounts on the API listener: use --role all or server")
@@ -587,6 +592,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 			stopHub()
 			<-hubDone
 			return err
+		}
+		if *uiOn {
+			handler = ui.Mount(handler)
+			log.Info("browser editor", "path", ui.Prefix)
 		}
 		httpSrv = &http.Server{
 			Handler:           handler,

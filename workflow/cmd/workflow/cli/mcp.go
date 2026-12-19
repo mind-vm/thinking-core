@@ -23,6 +23,9 @@ import (
 // --token flag: argv is visible to every user of the machine in ps.
 const EnvMCPToken = "WORKFLOW_MCP_TOKEN"
 
+// EnvUI turns on `serve --ui`, the browser editor at /ui/ (ADR-0039).
+const EnvUI = "WORKFLOW_UI"
+
 // EnvMCPHTTP turns on `serve --mcp`.
 const EnvMCPHTTP = "WORKFLOW_MCP_HTTP"
 

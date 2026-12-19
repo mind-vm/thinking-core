@@ -219,6 +219,18 @@ func TestAuthoringOverHTTP(t *testing.T) {
 		t.Fatalf("empty list = %d %+v: want [] and not null", code, list)
 	}
 
+	// No proposal yet is an empty list, not null; a token without author or
+	// publisher may not list them.
+	var none struct {
+		Proposals []authProposal `json:"proposals"`
+	}
+	if code := e.call(e.pat, "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, &none); code != 200 || none.Proposals == nil || len(none.Proposals) != 0 {
+		t.Fatalf("list before any proposal = %d %+v: want []", code, none)
+	}
+	if code := e.call(e.principal("fin", "finance"), "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, nil); code != 403 {
+		t.Errorf("finance listing proposals = %d, want 403", code)
+	}
+
 	// The second writer rule shows as 403 for the scenario writer.
 	draft := map[string]any{"kind": "workflow", "code": authDraftCode, "agents": []string{"klassifizieren"}}
 	if code := e.call(e.bob, "POST", "/v1/authoring/cases/"+c.ID+"/proposals", map[string]any{"draft": draft}, nil); code != 403 {
@@ -234,6 +246,18 @@ func TestAuthoringOverHTTP(t *testing.T) {
 	}
 	if got := e.waitChecked(p.ID); got.Status != "ready" {
 		t.Fatalf("proposal is %s", got.Status)
+	}
+
+	// The case's proposals, for the browser editor (ADR-0039).
+	var props struct {
+		Proposals []authProposal `json:"proposals"`
+	}
+	if code := e.call(e.pat, "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, &props); code != 200 ||
+		len(props.Proposals) != 1 || props.Proposals[0].ID != p.ID || props.Proposals[0].ProposedBy != "alice" {
+		t.Fatalf("list proposals = %d %+v", code, props)
+	}
+	if code := e.call(e.tokenB, "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, nil); code != 404 {
+		t.Errorf("tenant B listing tenant A's proposals = %d, want 404", code)
 	}
 
 	// The Vorlage.
@@ -351,6 +375,8 @@ func TestAuthoringDeclineAndStatuses(t *testing.T) {
 		{"decline unknown", e.pat, "POST", "/v1/proposals/" + ghost + "/decline", map[string]any{"reason": "x"}, 404},
 		{"close unknown", e.pat, "POST", "/v1/authoring/cases/" + ghost + "/close", nil, 404},
 		{"get unknown case", e.alice, "GET", "/v1/authoring/cases/" + ghost, nil, 404},
+		{"proposals of an unknown case", e.pat, "GET", "/v1/authoring/cases/" + ghost + "/proposals", nil, 404},
+		{"proposals of a not-uuid", e.pat, "GET", "/v1/authoring/cases/nope/proposals", nil, 404},
 		{"no token", "", "GET", cid, nil, 401},
 	} {
 		if got := e.call(tc.tok, tc.method, tc.path, tc.body, nil); got != tc.want {
