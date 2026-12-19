@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Workflow-Editor</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="vendor/flowit/flowit.css" />
+    <link rel="stylesheet" href="app.css" />
+    <script src="vendor/flowit/flowit.iife.js" defer></script>
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="#/">Workflow-Editor</a>
+      <nav id="crumbs" aria-label="Pfad"></nav>
+      <div id="who" class="who"></div>
+    </header>
+    <main id="main" tabindex="-1">
+      <p class="muted">Lädt …</p>
+    </main>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

@@ -43,6 +43,7 @@ beside it).
 | `migrate` | applies River's schema and this module's; idempotent, safe to run concurrently |
 | `serve --role=all\|server\|worker --listen :8080` | `all` is the default; `serve` migrates first unless `--migrate=false` |
 | `serve --mcp [--mcp-allowed-origins a,b]` | also serve the MCP tools at `/v1/mcp` for roles `all` and `server`, off by default (`WORKFLOW_MCP_HTTP=1`); one principal per bearer token, session bound to the token, tiers per session with `?tools=`; see [docs/cli/mcp.md](../docs/cli/mcp.md) |
+| `serve --ui` | also serve the browser editor at `/ui/` for roles `all` and `server`, off by default (`WORKFLOW_UI=1`); static files under a strict CSP, sign-in with a pasted bearer token kept in `sessionStorage`; see [ui/README.md](ui/README.md) and ADR-0039 |
 | `tenant create --name N` | creates a tenant; the token goes to stdout once and only its hash is stored |
 | `tenant shadow-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's shadow runs may spend on a real model each month; unset, every shadow run is refused |
 | `tenant probe-budget --tenant ID (--micros N \| --clear)` | sets what the tenant's server-side model probes may spend each month, apart from the shadow budget; unset, every probe is refused |
@@ -448,6 +449,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/authoring/cases/{id}/criteria` | `{criteria: [text]}` appends; after the confirmation they are marked `added_after_freeze`; `201`. Role `author`. `Idempotency-Key` makes a retry add once |
 | `POST /v1/authoring/cases/{id}/criteria/confirm` | `{hash}`, the `criteria_hash` the person read; `200`; `409` when the criteria changed since. Role `publisher`, never together with `author`; not the one who opened the case |
 | `POST /v1/authoring/cases/{id}/scenarios` | `{scenario_yaml}` (one) or `{scenarios: [{...}]}`; `201`. Role `author`; `409` until the criteria are confirmed; `Idempotency-Key` as above |
+| `GET /v1/authoring/cases/{id}/proposals` | `{proposals: [...]}`, newest revision first (at most 500); role `author` or `publisher`, or the tenant token |
 | `POST /v1/authoring/cases/{id}/proposals` | `{draft: {kind, code, agents, packs, ...}}`; `201`, status `checking`: the engine runs scenarios, coverage and counter-tests itself. Role `author`, and not one who wrote a scenario of the case (`403`). `Idempotency-Key` makes a retry the same proposal |
 | `GET /v1/proposals/{id}[?format=mermaid]` | the Vorlage a person reads: criteria with outcome, scenarios as stories, diff, widened rights, diagram, coverage, counter-tests; `format=mermaid` is the draft's diagram as text. Role `author` or `publisher` |
 | `POST /v1/proposals/{id}/publish` | the next version of the definition, in one transaction with the case closing; `200`. Role `publisher`, never together with `author`, and not the proposer; `409` unless `ready`, or when the base version moved (the proposal becomes `stale`) |

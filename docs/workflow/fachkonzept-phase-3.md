@@ -204,8 +204,8 @@ Zahlen entsprechen dem PR-Schnitt in thinking-core.
 | **3.2 Blueprint-Sicht** (PR2; **erledigt**, #179) | `blueprint.go`, Pins, Inline-Felder aus `data.edits`, Invariante „Exec-Teil = FlowJSON“ über Korpus und Fuzz, Schema-Test, Golden nur zusätzlich; Diagramm-Golden unverändert | 3.1 |
 | **3.3 Engine, HTTP, CLI** (PR3; **erledigt**, #182; `workflow/v0.13.0`) | `Engine.Blueprint`, `CaseBlueprint`, `?format=blueprint`, `workflow diagram --format blueprint`, README | 3.2 |
 | **3.4 Lesewege** (PR4; **erledigt**, #180; `workflow/v0.13.0`) | `GET /v1/me`, `GET /v1/workflows` | 3.0 |
-| **3.5 Oberfläche: Auslieferung und Ansicht** (PR5) | `workflow/ui`, `serve --ui`, vendortes Flowit 0.7.0, CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
-| **3.6 Oberfläche: Bearbeiten und Fall** (PR6) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
+| **3.5 Oberfläche: Auslieferung und Ansicht** (PR5; mit 3.6 in einem PR) | `workflow/ui`, `serve --ui`, vendortes Flowit 0.7.0, CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
+| **3.6 Oberfläche: Bearbeiten und Fall** (PR6; mit 3.5 in einem PR) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
 | **3.7 Bericht und Release** (PR7) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
 | **Flowit Etappe 6** (P55 bis P60; P55 Plan **erledigt**, Flowit #81) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
 
@@ -269,3 +269,32 @@ Der Zwischenstand mit allen Befunden steht im
 - **Release-Nummer:** Die Fehlerkorrektur der Knoten-Enden (#181) musste
   schnell hinaus, und Releases werden auf `main` getaggt. Deshalb trägt der
   Zwischenstand `workflow/v0.13.0`; das Ende von Phase 3 wird `v0.14.0`.
+
+## Abweichungen und Entscheidungen (Stand Phase 3.6)
+
+- **3.5 und 3.6 in einem PR.** Ansicht und Bearbeiten teilen sich Anmeldung,
+  Blueprint und Fall-Leiste; getrennt hätte 3.5 eine Oberfläche ohne ihren
+  Zweck ausgeliefert.
+- **Flowit ist ein Stand von `main`, kein Release.** Vendort ist `main` nach
+  P57 (FL-92 bis FL-94, `SOURCE` nennt den Commit). Mit Flowit 0.7.0 (P60)
+  wird die Kopie ersetzt; erst dann gibt es Rahmen (FL-95) und kompakte Knoten
+  (FL-96).
+- **Neuer Leseweg `GET /v1/authoring/cases/{id}/proposals`.** Der Fall führt
+  zu seinen Vorlagen; die Engine hatte `Proposals`, aber keine Route. Rollen
+  wie beim Lesen eines Falls, unbekannter Fall 404.
+- **Edits landen immer in einem neuen Fall.** Ein offener Fall desselben
+  Workflows wird verlinkt, aber nicht weitergeführt; weitere Änderungen am
+  Entwurf gehen im Fall selbst.
+- **Noch nicht gebaut:** Freigabe einfügen (`add_approval`) aus der
+  Oberfläche, die Stelle im Quelltext beim Klick auf Knoten oder Pin,
+  Wiederverbinden des Live-Stroms mit der letzten Ereignis-Id und die Meldung
+  einer abgelehnten Änderung am Feld selbst (sie steht in der Liste
+  ausstehender Änderungen).
+- **Lesbarer Ausschnitt statt Gesamtbild.** Der Blueprint der
+  Rechnungsfreigabe ist breit; `fitView` allein machte ihn unlesbar. Der Editor
+  zoomt auf mindestens 0,7 und richtet die Vorlage auf die geänderten Knoten
+  aus. Mit Rahmen untereinander (FL-95) wird das Gesamtbild wieder sinnvoll.
+- **Demo und Browser-Tests:** `workflow/ui/demo/setup.sh` legt die Daten an,
+  `workflow/ui/e2e` prüft mit drei Personen gegen die echte Datenbank: Schwelle
+  15 000 blockiert mit drei Rückschritten, Mahnfrist 45d wird bereit und
+  veröffentlicht, Felder nur für Autoren bedienbar, keine CSP-Verstöße.

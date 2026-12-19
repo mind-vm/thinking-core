@@ -1,0 +1,6 @@
+repository: github.com/mind-vm/flowit
+version: 0.7.0-pre (main after P57, #83; not a release)
+commit: 5f024fa20cc4b4db5f71908c32a1c5593e66fbbb
+files: dist/flowit.iife.js, dist/flowit.css (npm run build), LICENSE
+integrity: the two entries of dist/integrity.json of that build; ui_test.go checks every file against them
+update: rebuild Flowit at the new commit or tag, copy the same files, replace this file
