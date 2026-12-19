@@ -1,7 +1,7 @@
 # ADR-0039: The engine serves its own editor, same origin, token in session storage
 
-- **Status:** Exploring
-- **Confidence:** Low — reasoned about; nothing is built, and the CSP, the vendored bundle and the stream over `fetch` are untried
+- **Status:** Working
+- **Confidence:** Medium — built and run in the browser with three people against a real database, every page without a CSP violation; the vendored Flowit is not a release yet, and nobody outside the team has used it
 - **Decided:** 2026-12-15
 - **Last reviewed:** 2026-12-19
 - **Consumers:** an operator running `workflow serve --ui`, the customers and
@@ -98,3 +98,8 @@ CORS, and the token handling is the part that would change.
   commit. The page also works without a secure context (no
   `crypto.randomUUID` needed), but a token crosses plain HTTP there: beyond
   localhost the editor belongs behind TLS. Status stays Exploring until 3.7.
+- 2026-12-19 — Released with `workflow/v0.14.0`. Status Working, confidence
+  Medium. The bundle is Flowit `main` at 5f024fa (after P57) and not the
+  release 0.7.0 this record named: the fields the editor relies on
+  (`readonly`, `hint`, `initial`, `valuesInReadonly`) are all in it, and the
+  checksums pin it. It is replaced when 0.7.0 is released.

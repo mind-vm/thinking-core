@@ -204,13 +204,13 @@ Zahlen entsprechen dem PR-Schnitt in thinking-core.
 | **3.2 Blueprint-Sicht** (PR2; **erledigt**, #179) | `blueprint.go`, Pins, Inline-Felder aus `data.edits`, Invariante „Exec-Teil = FlowJSON“ über Korpus und Fuzz, Schema-Test, Golden nur zusätzlich; Diagramm-Golden unverändert | 3.1 |
 | **3.3 Engine, HTTP, CLI** (PR3; **erledigt**, #182; `workflow/v0.13.0`) | `Engine.Blueprint`, `CaseBlueprint`, `?format=blueprint`, `workflow diagram --format blueprint`, README | 3.2 |
 | **3.4 Lesewege** (PR4; **erledigt**, #180; `workflow/v0.13.0`) | `GET /v1/me`, `GET /v1/workflows` | 3.0 |
-| **3.5 Oberfläche: Auslieferung und Ansicht** (PR5; mit 3.6 in einem PR) | `workflow/ui`, `serve --ui`, vendortes Flowit 0.7.0, CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
-| **3.6 Oberfläche: Bearbeiten und Fall** (PR6; mit 3.5 in einem PR) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
-| **3.7 Bericht und Release** (PR7) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
-| **Flowit Etappe 6** (P55 bis P60; P55 Plan **erledigt**, Flowit #81) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
+| **3.5 Oberfläche: Auslieferung und Ansicht** (PR5; **erledigt** mit 3.6, #184; `workflow/v0.14.0`) | `workflow/ui`, `serve --ui`, vendortes Flowit (`main` nach P57 statt 0.7.0), CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
+| **3.6 Oberfläche: Bearbeiten und Fall** (PR6; **erledigt** mit 3.5, #184; `workflow/v0.14.0`) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
+| **3.7 Bericht und Release** (PR7; **erledigt**, [Bericht](bericht-phase-3.md)) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
+| **Flowit Etappe 6** (P55 bis P60; P55 bis P57 **erledigt**, Flowit #81, #82, #83; P58 bis P60 offen) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
 
 Abhängigkeiten: 3.1 bis 3.3 und 3.4 sind unabhängig von Flowit und laufen parallel zu P55 bis P59. Erst 3.5 braucht
-das veröffentlichte Flowit 0.7.0. Vor dem Tag von `workflow/v0.13.0` wird `workflow/` mit `GOWORK=off` gebaut.
+das veröffentlichte Flowit 0.7.0. Vor jedem `workflow/`-Tag wird `workflow/` mit `GOWORK=off` gebaut.
 
 ## 9. Was beim Bau zuerst ausgeführt wird
 
@@ -239,7 +239,8 @@ Entschieden am 15.12.2026 (Product Owner): zwei ADRs statt einem (D1 und D7 sind
 ## Abweichungen und Entscheidungen (Stand Phase 3.4)
 
 Der Zwischenstand mit allen Befunden steht im
-[Bericht](bericht-phase-3-zwischenstand.md).
+[Bericht](bericht-phase-3-zwischenstand.md), der Abschluss im
+[Bericht Phase 3](bericht-phase-3.md).
 
 - **ADR-Status „Exploring“ statt „Proposed“:** den Status „Proposed“ kennt der
   ADR-Test nicht. ADR-0038 und ADR-0039 gehen mit 3.7 auf „Working“.
