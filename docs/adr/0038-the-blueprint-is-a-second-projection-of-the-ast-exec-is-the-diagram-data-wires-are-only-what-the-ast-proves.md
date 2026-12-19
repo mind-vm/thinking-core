@@ -1,9 +1,9 @@
 # ADR-0038: The Blueprint is a second projection of the AST; exec is the diagram, data wires are only what the AST proves
 
-- **Status:** Exploring
-- **Confidence:** Low — reasoned about and prototyped with regular expressions on the lead example; the AST analysis, the pins and the invariant are not built
+- **Status:** Working
+- **Confidence:** Medium — built (data-flow analysis, Blueprint projection, engine, HTTP, CLI, MCP) and used in the browser editor and its tests; not yet run by a customer
 - **Decided:** 2026-12-15
-- **Last reviewed:** 2026-12-15
+- **Last reviewed:** 2026-12-19
 - **Consumers:** a new `diagram.BlueprintOf` and its HTTP, engine and CLI
   surfaces (`?format=blueprint`), the browser editor of
   [ADR-0039](0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md),
@@ -104,3 +104,9 @@ already one with `diagram_version`.
   [Phase 3](../workflow/fachkonzept-phase-3.md). Status is Exploring (the
   vocabulary has no "Proposed"; this record is a proposal until the build
   ships). It moves to Working when the view is built and run live.
+- 2026-12-19 — Built and released with `workflow/v0.14.0` (Phase 3.1 to 3.6,
+  #178, #179, #182, #184). Status Working, confidence Medium. What changed
+  during the build: a value the script writes, directly or through an alias,
+  loses its wire (the review of #178 needed four rounds for that); a deadline
+  through a constant becomes a node `#const:NAME` with its own field; frames
+  (`parentId`) are still missing until Flowit FL-95.

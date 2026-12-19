@@ -2,6 +2,7 @@
 
 Stand: 16.12.2026. Releases: `workflow/v0.12.1` und `workflow/v0.13.0`.
 Flowit: Plan Etappe 6 gemergt (Flowit #81).
+Abschluss der Phase: [Bericht Phase 3](bericht-phase-3.md).
 
 ## Kurz
 

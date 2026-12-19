@@ -154,8 +154,8 @@ it bears on.
 | [0035](0035-the-engine-is-reachable-as-an-mcp-server-publishing-is-not-a-tool.md) | The engine is reachable as an MCP server; publishing is not a tool | Working | Medium |
 | [0036](0036-a-model-probe-runs-a-scenario-n-times-on-the-real-model-against-its-own-budget.md) | A model probe runs a scenario N times on the real model, against its own budget | Working | Medium |
 | [0037](0037-a-diagram-edit-is-a-typed-source-change-that-enters-the-authoring-loop-as-a-case-of-its-own.md) | A diagram edit is a typed source change that enters the authoring loop as a case of its own | Working | Medium |
-| [0038](0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md) | The Blueprint is a second projection of the AST; exec is the diagram, data wires are only what the AST proves | Exploring | Low |
-| [0039](0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md) | The engine serves its own editor, same origin, token in session storage | Exploring | Low |
+| [0038](0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md) | The Blueprint is a second projection of the AST; exec is the diagram, data wires are only what the AST proves | Working | Medium |
+| [0039](0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md) | The engine serves its own editor, same origin, token in session storage | Working | Medium |
 
 ## Lineage
 
