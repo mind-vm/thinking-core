@@ -21,14 +21,14 @@
 # (der Stand in der Datenbank bleibt). Für eine frische Demo: eine leere
 # Datenbank und $STATE löschen.
 #
-# Umgebung: WORKFLOW_DATABASE_URL (Pflicht), LISTEN (Default :8080),
+# Umgebung: WORKFLOW_DATABASE_URL (Pflicht), LISTEN (Default 127.0.0.1:8080),
 # STATE (Default ui/demo/.state), OPENAI_API_KEY (für echte Agent-Läufe; ohne
 # Schlüssel startet der Server mit einem Platzhalter, die Demo der Änderungen
 # braucht kein Modell).
 set -euo pipefail
 
 : "${WORKFLOW_DATABASE_URL:?WORKFLOW_DATABASE_URL fehlt}"
-LISTEN=${LISTEN:-:8080}
+LISTEN=${LISTEN:-127.0.0.1:8080} # die Tokens gehen im Klartext über HTTP: nur lokal
 STATE=${STATE:-ui/demo/.state}
 EX=examples/rechnungsfreigabe
 PORT=${LISTEN##*:}
@@ -51,13 +51,26 @@ echo "== Schema"
 "$BIN" migrate
 
 echo "== Mandant und Personen"
-eval "$("$BIN" tenant create --name demo | sed 's/^/TENANT_/')"
-principal() { "$BIN" principal create --tenant "$TENANT_id" --name "$1" --roles "$2" | sed -n 's/^token=//p'; }
+# Erst in eine Variable: so bricht set -e ab, wenn der Befehl scheitert.
+OUT=$("$BIN" tenant create --name demo)
+TENANT_id=$(sed -n 's/^id=//p' <<<"$OUT")
+TENANT_token=$(sed -n 's/^token=//p' <<<"$OUT")
+[ -n "$TENANT_id" ] && [ -n "$TENANT_token" ] || { echo "tenant create gab keine id und keinen token aus" >&2; exit 1; }
+principal() {
+	local out tok
+	out=$("$BIN" principal create --tenant "$TENANT_id" --name "$1" --roles "$2")
+	tok=$(sed -n 's/^token=//p' <<<"$out")
+	[ -n "$tok" ] || { echo "principal $1: kein token" >&2; exit 1; }
+	printf '%s' "$tok"
+}
 ANNA=$(principal anna author)
 BEN=$(principal ben author)
 PETRA=$(principal petra publisher)
 FIONA=$(principal fiona finance)
-cat > "$STATE/tokens.env" <<EOF
+# Die Datei entsteht nur für den Eigentümer lesbar und kommt erst nach dem
+# Veröffentlichen an ihren Platz: ihr Dasein heißt „fertig eingerichtet“.
+TOKENS_TMP=$STATE/tokens.env.partial
+(umask 077 && cat > "$TOKENS_TMP") <<EOF
 TENANT_ID=$TENANT_id
 TENANT_TOKEN=$TENANT_token
 ANNA=$ANNA
@@ -65,7 +78,6 @@ BEN=$BEN
 PETRA=$PETRA
 FIONA=$FIONA
 EOF
-chmod 600 "$STATE/tokens.env"
 
 echo "== Version 1"
 "$BIN" definition put --tenant "$TENANT_id" --file $EX/klassifizieren.json
@@ -80,10 +92,13 @@ for _ in $(seq 1 100); do
 	curl -fsS "$BASE/healthz" >/dev/null 2>&1 && break
 	sleep 0.2
 done
+curl -fsS "$BASE/healthz" >/dev/null || { echo "der Server antwortet nicht auf $BASE" >&2; exit 1; }
 
 call() { # call TOKEN METHOD PATH [BODY]
-	curl -fsS -X "$2" "$BASE$3" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
-		-H "Idempotency-Key: demo-$(date +%s%N)" ${4:+--data-binary "$4"}
+	# Zufall statt Uhr: date +%N gibt es nicht überall, und ein Schlüssel zweimal
+	# mit anderem Inhalt lehnt die Engine ab.
+	curl -sS --fail-with-body -X "$2" "$BASE$3" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+		-H "Idempotency-Key: demo-$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')" ${4:+--data-binary "$4"}
 }
 
 echo "== Fall für Version 2: Kriterien, Szenarien, Vorschlag"
@@ -117,6 +132,7 @@ if [ "$STATUS" != ready ]; then
 	exit 1
 fi
 call "$PETRA" POST "/v1/proposals/$P_ID/publish" '{}' >/dev/null
+mv "$TOKENS_TMP" "$STATE/tokens.env"
 
 cat <<EOF
 

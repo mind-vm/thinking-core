@@ -150,3 +150,72 @@ test('Mahnfrist geändert: bereit, petra veröffentlicht die nächste Version', 
   await ben.clean();
   await petra.clean();
 });
+
+test('Szenarien zurückziehen, Rollen am Fall: anna zieht zurück, schlägt nicht vor; ben schließt', async ({ browser }) => {
+  const ben = await person(browser, 'ben');
+  const anna = await person(browser, 'anna');
+  const petra = await person(browser, 'petra');
+  await openWorkflow(ben.page);
+  await control(ben.page, ...LIMIT).fill('20000');
+  await ben.page.getByTestId('submit').click();
+  await expect(ben.page).toHaveURL(/#\/case\//);
+  const caseUrl = ben.page.url();
+  // ben hat eröffnet: kein Bestätigen (er ist author), Vorschlagen erst nach der Bestätigung.
+  await expect(ben.page.getByTestId('confirm')).toHaveCount(0);
+  await expect(ben.page.getByTestId('propose')).toBeDisabled();
+
+  // anna trägt die acht übernommenen Szenarien.
+  await anna.page.goto(caseUrl);
+  const scen = anna.page.getByTestId('scenarios');
+  await expect(scen.locator('li')).toHaveCount(8);
+  await expect(scen.locator('li').first()).not.toContainText('(ohne Namen)');
+  await expect(anna.page.getByTestId('propose')).toHaveCount(0);
+  await expect(anna.page.getByTestId('why-not')).toContainText('schlägt nicht vor');
+  await expect(anna.page.getByRole('button', { name: 'Fall schließen' })).toHaveCount(0);
+  await scen.locator('li', { hasText: 'ueber_limit_abgelehnt' }).getByRole('button', { name: 'Zurückziehen' }).click();
+  await expect(scen.locator('li')).toHaveCount(7);
+  await expect(scen).toContainText('Zurückgezogen: ueber_limit_abgelehnt (anna)');
+
+  // petra hat weder eröffnet noch zurückgezogen: sie bestätigt; danach kein Zurückziehen mehr.
+  await petra.page.goto(caseUrl);
+  await petra.page.getByTestId('confirm').click();
+  await expect(petra.page.getByText('bestätigt', { exact: true })).toBeVisible();
+  await anna.page.reload();
+  await expect(anna.page.getByTestId('scenarios').getByRole('button', { name: 'Zurückziehen' })).toHaveCount(0);
+
+  // Die Übersicht verlinkt offene Fälle; ben schließt seinen.
+  await ben.page.goto('/ui/#/');
+  await expect(ben.page.getByTestId('cases').locator('tr', { hasText: '20 000' })).toHaveCount(1);
+  await ben.page.goto(caseUrl);
+  ben.page.once('dialog', (d) => d.accept());
+  await ben.page.getByRole('button', { name: 'Fall schließen' }).click();
+  await expect(ben.page.getByText('geschlossen', { exact: true })).toBeVisible();
+  await ben.clean();
+  await anna.clean();
+  await petra.clean();
+});
+
+test('Instanz: Stand und Live-Strom', async ({ browser }) => {
+  const ben = await person(browser, 'ben');
+  const start = await ben.page.evaluate(async (tok) => {
+    const r = await fetch('/v1/agents', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ definition: 'rechnungsfreigabe', input: { auftrag: 'Test GmbH bestellt für 4200 EUR' } }),
+    });
+    return r.json();
+  }, tokens.TENANT_TOKEN);
+  try {
+    await ben.page.getByLabel('Instanz-ID').fill(start.id);
+    await ben.page.getByRole('button', { name: 'Öffnen' }).click();
+    await expect(ben.page.locator('body[data-ready="1"]')).toHaveCount(1);
+    await expect(ben.page.getByTestId('run-log')).toContainText('run.start');
+    await expect(ben.page.locator('.flowit-node[data-id="/agent:klassifizieren"]')).toHaveAttribute('data-flowit-status', /running|done|error/);
+  } finally {
+    await ben.page.evaluate(
+      async ([tok, id]) => fetch(`/v1/agents/${id}/kill`, { method: 'POST', headers: { Authorization: `Bearer ${tok}` } }),
+      [tokens.TENANT_TOKEN, start.id],
+    );
+  }
+  await ben.clean();
+});

@@ -10,6 +10,10 @@ workflow serve --ui          # oder WORKFLOW_UI=1; nur Rollen all und server
 # http://localhost:8080/ui/
 ```
 
+Der Token geht mit jedem Aufruf mit. Außerhalb von localhost gehört der
+Editor deshalb hinter TLS (ein Reverse-Proxy genügt), sonst liest ihn jeder im
+Netz mit.
+
 ## Bedienung
 
 - **Anmelden** mit einem Token aus `workflow principal create` (oder dem

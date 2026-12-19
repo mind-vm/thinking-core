@@ -80,7 +80,11 @@ function token() {
 async function api(path, opts = {}) {
   const headers = { Authorization: `Bearer ${token()}` };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (opts.idem) headers['Idempotency-Key'] = opts.idem;
+  // Ein Schlüssel je beabsichtigter Aktion (Pfad und Inhalt), bis sie gelingt:
+  // geht eine Antwort verloren, nachdem der Server festgeschrieben hat, wird der
+  // zweite Klick dieselbe Aktion und kein zweiter Fall.
+  const action = opts.idem ? `${path} ${JSON.stringify(opts.body ?? null)}` : '';
+  if (opts.idem) headers['Idempotency-Key'] = keyFor(action);
   const res = await fetch(path, {
     method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'),
     headers,
@@ -98,15 +102,38 @@ async function api(path, opts = {}) {
     logout('Der Token wurde abgelehnt. Bitte erneut anmelden.');
     throw new ApiError(401, body);
   }
-  if (!res.ok) throw new ApiError(res.status, body);
+  if (!res.ok) {
+    // Eine Ablehnung hat nichts geschrieben: der nächste Versuch darf neu sein.
+    if (opts.idem && res.status < 500) idemKeys.delete(action);
+    throw new ApiError(res.status, body);
+  }
+  if (opts.idem) idemKeys.delete(action);
   return body;
 }
 
 const has = (role) => !!me && (me.roles.includes(role) || me.admin);
 const isTenantToken = () => !!me && me.admin;
+// Wer schreibt, entscheidet nicht: die Engine weist einen Principal mit author
+// und publisher beim Bestätigen, Veröffentlichen und Ablehnen ab.
+const decider = () => !!me && !me.admin && me.roles.includes('publisher') && !me.roles.includes('author');
+const writer = () => !!me && !me.admin && me.roles.includes('author');
 
-function idem() {
-  return crypto.randomUUID();
+const idemKeys = new Map();
+function keyFor(action) {
+  let k = idemKeys.get(action);
+  if (!k) {
+    k = newKey();
+    idemKeys.set(action, k);
+  }
+  return k;
+}
+
+// randomUUID gibt es nur im sicheren Kontext (https oder localhost); über
+// http://<Rechner>:8080 fehlt es, getRandomValues nicht.
+function newKey() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 function failMessage(e) {
@@ -149,7 +176,7 @@ function loginView(note) {
     id: 'token',
     autocomplete: 'off',
     spellcheck: 'false',
-    placeholder: 'Token eines Principals (token=…)',
+    placeholder: 'Token eines Principals',
     'aria-label': 'Token',
   });
   const err = el('p', { class: 'notice bad', hidden: true, role: 'alert' });
@@ -159,7 +186,7 @@ function loginView(note) {
       class: 'card login',
       onsubmit: async (ev) => {
         ev.preventDefault();
-        const t = input.value.trim();
+        const t = input.value.trim().replace(/^token=/, '');
         if (!t) return;
         sessionStorage.setItem(TOKEN_KEY, t);
         try {
@@ -409,7 +436,7 @@ async function homeView() {
               el('td', {}, el('a', { href: `#/wf/${encodeURIComponent(w.id)}` }, w.id), w.description ? el('div', { class: 'muted small' }, w.description) : null),
               el('td', {}, `v${w.version}`),
               el('td', {}, fmtTime(w.published_at)),
-              el('td', {}, w.open_case ? el('a', { href: `#/case/${encodeURIComponent(w.open_case)}` }, 'öffnen') : '—'),
+              el('td', {}, w.open_case ? el('a', { href: '#/cases' }, 'ja') : '—'),
             ),
           )
         : [el('tr', {}, el('td', { colspan: 4, class: 'muted' }, 'Noch kein Workflow veröffentlicht.'))]),
@@ -477,7 +504,7 @@ async function workflowView(id, version) {
           code_hash: env.meta.code_hash,
           edits: edits.map(({ op, node, value }) => ({ op, node, value })),
         },
-        idem: idem(),
+        idem: true,
       });
       toast(nextText(res.next) || 'Änderung eingereicht.');
       location.hash = `#/case/${encodeURIComponent(res.case.id)}`;
@@ -510,7 +537,7 @@ async function workflowView(id, version) {
           el('h1', {}, id),
           el('p', { class: 'muted small' }, `Version ${env.meta.version}`, wf?.description ? ` · ${wf.description}` : ''),
           wf?.open_case
-            ? el('p', { class: 'notice' }, 'Es gibt einen offenen Fall: ', el('a', { href: `#/case/${encodeURIComponent(wf.open_case)}` }, 'zum Fall'), '. Eine Änderung hier eröffnet einen eigenen Fall.')
+            ? el('p', { class: 'notice' }, 'Zu diesem Workflow gibt es offene Fälle (', el('a', { href: '#/cases' }, 'Übersicht'), '). Eine Änderung hier eröffnet einen eigenen Fall.')
             : null,
           warningsOf(env),
         ),
@@ -562,7 +589,12 @@ async function caseView(id) {
   const reload = () => route();
 
   const actions = el('div', { class: 'row' });
-  if (open && c.status === 'criteria' && has('publisher') && !isTenantToken()) {
+  const reasons = el('ul', { class: 'plain muted small', 'data-testid': 'why-not' });
+  const why = (text) => reasons.append(el('li', {}, text));
+  const wroteScenario = (c.scenarios ?? []).some((s) => s.by === me.name);
+  const shaped = c.opened_by === me.name || (c.withdrawn ?? []).some((w) => w.by === me.name);
+  if (open && c.status === 'criteria' && decider() && shaped) why('Bestätigen: Wer den Fall eröffnet oder Szenarien zurückgezogen hat, bestätigt nicht.');
+  if (open && c.status === 'criteria' && decider() && !shaped) {
     actions.append(
       el(
         'button',
@@ -573,7 +605,7 @@ async function caseView(id) {
           onclick: async (ev) => {
             ev.target.disabled = true;
             try {
-              await api(`/v1/authoring/cases/${encodeURIComponent(id)}/criteria/confirm`, { body: { hash: c.criteria_hash }, idem: idem() });
+              await api(`/v1/authoring/cases/${encodeURIComponent(id)}/criteria/confirm`, { body: { hash: c.criteria_hash }, idem: true });
               toast('Kriterien bestätigt.');
               reload();
             } catch (e) {
@@ -587,7 +619,8 @@ async function caseView(id) {
     );
   }
   let draftHash = '';
-  if (open && diagramCase && has('author') && !isTenantToken()) {
+  if (open && diagramCase && writer() && wroteScenario) why('Vorschlagen: Wer Szenarien des Falls geschrieben hat, schlägt nicht vor.');
+  if (open && diagramCase && writer() && !wroteScenario) {
     actions.append(
       el(
         'button',
@@ -595,12 +628,12 @@ async function caseView(id) {
           type: 'button',
           class: c.status === 'confirmed' ? 'primary' : '',
           'data-testid': 'propose',
-          disabled: c.status !== 'confirmed',
+          disabled: true, // erst wenn der Entwurf geladen ist (code_hash)
           title: c.status !== 'confirmed' ? 'Erst nach der Bestätigung der Kriterien' : undefined,
           onclick: async (ev) => {
             ev.target.disabled = true;
             try {
-              const p = await api(`/v1/authoring/cases/${encodeURIComponent(id)}/edits/propose`, { body: { code_hash: draftHash }, idem: idem() });
+              const p = await api(`/v1/authoring/cases/${encodeURIComponent(id)}/edits/propose`, { body: { code_hash: draftHash }, idem: true });
               toast('Vorschlag eingereicht, die Engine prüft.');
               location.hash = `#/proposal/${encodeURIComponent(p.id)}`;
             } catch (e) {
@@ -613,7 +646,7 @@ async function caseView(id) {
       ),
     );
   }
-  if (open && (has('author') || has('publisher')) && !isTenantToken()) {
+  if (open && !isTenantToken() && (me.roles.includes('publisher') || c.opened_by === me.name)) {
     actions.append(
       el(
         'button',
@@ -624,7 +657,7 @@ async function caseView(id) {
             if (!confirm('Fall schließen? Der Entwurf wird verworfen.')) return;
             ev.target.disabled = true;
             try {
-              await api(`/v1/authoring/cases/${encodeURIComponent(id)}/close`, { body: {}, idem: idem() });
+              await api(`/v1/authoring/cases/${encodeURIComponent(id)}/close`, { body: {}, idem: true });
               toast('Fall geschlossen.');
               reload();
             } catch (e) {
@@ -645,6 +678,7 @@ async function caseView(id) {
       intentBlock(c.intent, `Fall ${id.slice(0, 8)}`),
       el('p', { class: 'row small' }, caseStatus(c), el('span', { class: 'muted' }, `Basis v${c.base_version} · eröffnet von ${c.opened_by}`), c.confirmed_by ? el('span', { class: 'muted' }, `· bestätigt von ${c.confirmed_by}`) : null),
       actions,
+      reasons,
     ),
   );
 
@@ -664,7 +698,9 @@ async function caseView(id) {
   );
 
   const scen = c.scenarios ?? [];
-  const withdrawn = new Set(c.withdrawn ?? []);
+  const withdrawn = c.withdrawn ?? [];
+  // Zurückziehen nimmt die Engine nur für übernommene Szenarien, solange die Kriterien offen sind.
+  const canWithdraw = open && c.status === 'criteria' && writer();
   side.append(
     el(
       'section',
@@ -675,12 +711,12 @@ async function caseView(id) {
             'ul',
             { class: 'plain' },
             scen.map((s) => {
-              const name = scenarioName(s.scenario);
+              const name = s.scenario?.name ?? '(ohne Namen)';
               return el(
                 'li',
                 { class: 'change' },
                 el('span', {}, name, el('span', { class: 'muted small' }, ` · ${s.by}${s.carried ? ', übernommen' : ''}`)),
-                open && has('author') && !isTenantToken() && !withdrawn.has(name)
+                canWithdraw && s.carried
                   ? el(
                       'button',
                       {
@@ -689,7 +725,7 @@ async function caseView(id) {
                         onclick: async (ev) => {
                           ev.target.disabled = true;
                           try {
-                            await api(`/v1/authoring/cases/${encodeURIComponent(id)}/scenarios/withdraw`, { body: { names: [name] }, idem: idem() });
+                            await api(`/v1/authoring/cases/${encodeURIComponent(id)}/scenarios/withdraw`, { body: { names: [name] }, idem: true });
                             toast(`Szenario „${name}“ zurückgezogen.`);
                             reload();
                           } catch (e) {
@@ -700,13 +736,14 @@ async function caseView(id) {
                       },
                       'Zurückziehen',
                     )
-                  : withdrawn.has(name)
-                    ? pill('zurückgezogen', 'warn')
-                    : null,
+                  : null,
               );
             }),
           )
         : el('p', { class: 'muted' }, 'Noch keine Szenarien.'),
+      withdrawn.length
+        ? el('p', { class: 'small' }, 'Zurückgezogen: ', withdrawn.map((w) => `${w.name} (${w.by})`).join(', '))
+        : null,
     ),
   );
 
@@ -735,6 +772,8 @@ async function caseView(id) {
 
   const env = await api(`/v1/authoring/cases/${encodeURIComponent(id)}/diagram?format=blueprint`);
   draftHash = env.meta.code_hash;
+  const proposeBtn = actions.querySelector('[data-testid="propose"]');
+  if (proposeBtn && c.status === 'confirmed') proposeBtn.disabled = false;
   const editable = open && has('author') && !isTenantToken();
   const changesBox = el('div', {});
   const apply = el('button', { type: 'button', class: 'primary', disabled: true, 'data-testid': 'apply' }, 'Im Fall übernehmen');
@@ -750,7 +789,7 @@ async function caseView(id) {
     try {
       const res = await api(`/v1/authoring/cases/${encodeURIComponent(id)}/edits`, {
         body: { code_hash: draftHash, edits: edits.map(({ op, node, value }) => ({ op, node, value })) },
-        idem: idem(),
+        idem: true,
       });
       toast(nextText(res.next) || 'Änderung übernommen.');
       if (res.proposal) location.hash = `#/proposal/${encodeURIComponent(res.proposal.id)}`;
@@ -786,11 +825,6 @@ function intentBlock(text, fallback) {
   return [el('h1', {}, lines[0].replace(/:$/, '')), items.length ? el('ul', { class: 'intent' }, items.map((l) => el('li', {}, l))) : null];
 }
 
-function scenarioName(yaml) {
-  const m = /^name:\s*(.+)$/m.exec(String(yaml ?? ''));
-  return m ? m[1].trim().replace(/^["']|["']$/g, '') : '(ohne Namen)';
-}
-
 function proposalPill(s) {
   const map = {
     checking: ['wird geprüft', 'info'],
@@ -824,7 +858,8 @@ async function proposalView(id) {
   }
 
   const actions = el('div', { class: 'row' });
-  if (p.status === 'ready' && has('publisher') && !isTenantToken()) {
+  const proposer = p.proposed_by === me.name;
+  if (p.status === 'ready' && decider() && !proposer) {
     actions.append(
       el(
         'button',
@@ -835,7 +870,7 @@ async function proposalView(id) {
           onclick: async (ev) => {
             ev.target.disabled = true;
             try {
-              const out = await api(`/v1/proposals/${encodeURIComponent(id)}/publish`, { body: {}, idem: idem() });
+              const out = await api(`/v1/proposals/${encodeURIComponent(id)}/publish`, { body: {}, idem: true });
               toast(`Veröffentlicht als Version ${out?.published_version ?? out?.version ?? ''}.`);
               route();
             } catch (e) {
@@ -848,7 +883,7 @@ async function proposalView(id) {
       ),
     );
   }
-  if ((p.status === 'ready' || p.status === 'blocked') && has('publisher') && !isTenantToken()) {
+  if ((p.status === 'ready' || p.status === 'blocked') && decider()) {
     const reason = el('input', { placeholder: 'Grund', 'aria-label': 'Grund der Ablehnung' });
     actions.append(
       reason,
@@ -866,7 +901,7 @@ async function proposalView(id) {
             }
             ev.target.disabled = true;
             try {
-              await api(`/v1/proposals/${encodeURIComponent(id)}/decline`, { body: { reason: reason.value.trim() }, idem: idem() });
+              await api(`/v1/proposals/${encodeURIComponent(id)}/decline`, { body: { reason: reason.value.trim() }, idem: true });
               toast('Vorschlag abgelehnt.');
               route();
             } catch (e) {
@@ -894,6 +929,17 @@ async function proposalView(id) {
   ];
   const added = r.changes?.added ?? [];
   const removed = r.changes?.removed ?? [];
+  const relabeled = r.changes?.relabeled ?? [];
+  // Was ein Publisher vor dem Knopf sehen muss: mehr Rechte, eine andere
+  // Richtlinie, Szenarien, die nicht mehr urteilen, laufende Instanzen.
+  const risks = [
+    ...(r.widened ?? []).map((w) => el('li', { class: 'notice bad small' }, `Erweitert: ${w}`)),
+    r.policy_changed ? el('li', { class: 'notice bad small' }, 'Die Richtlinie (Policy) des Workflows ändert sich.') : null,
+    ...(r.withdrawn ?? []).map((w) => el('li', { class: 'notice small' }, `Zurückgezogenes Szenario: ${w.name} (von ${w.by})`)),
+    r.edits_not_in_draft ? el('li', { class: 'notice small' }, 'Die Änderungen im Diagramm stecken nicht in diesem Entwurf: er wurde von Hand geschrieben.') : null,
+    r.live_instances ? el('li', { class: 'notice small' }, `${r.live_instances} Instanz(en) laufen noch auf der veröffentlichten Version.`) : null,
+    ...(r.probes ?? []).map((pr) => el('li', { class: `notice small ${pr.verdict === 'passed' ? 'ok' : 'bad'}` }, `Probe ${pr.agent}@${pr.version}: ${pr.passed}/${pr.runs} (nötig ${pr.required}), ${pr.verdict}`)),
+  ].filter(Boolean);
 
   const side = el(
       'aside',
@@ -905,12 +951,15 @@ async function proposalView(id) {
         el('p', { class: 'row small' }, proposalPill(p.status), el('span', { class: 'muted' }, `Revision ${p.revision} · vorgeschlagen von ${p.proposed_by} · Basis v${p.base_version}`), p.published_version ? pill(`v${p.published_version}`, 'ok') : null),
         p.status === 'checking' ? el('p', { class: 'notice' }, 'Die Engine spielt die Szenarien durch und prüft Abdeckung und Mutanten. Die Seite aktualisiert sich.') : null,
         actions,
-        p.status === 'ready' && has('publisher') && p.proposed_by === me?.name ? el('p', { class: 'muted small' }, 'Wer vorschlägt, veröffentlicht nicht: das macht eine zweite Person.') : null,
+        p.status === 'ready' && !decider() ? el('p', { class: 'muted small' }, 'Veröffentlichen kann nur eine Person mit der Rolle publisher (ohne author), die nicht vorgeschlagen hat.') : null,
       ),
+      risks.length
+        ? el('section', { class: 'card', 'data-testid': 'risks' }, el('h2', {}, 'Vor dem Veröffentlichen lesen'), el('ul', { class: 'plain' }, risks))
+        : null,
       blockers.length
         ? el('section', { class: 'card', 'data-testid': 'blockers' }, el('h2', {}, 'Was blockiert'), el('ul', { class: 'plain' }, blockers.map((b) => el('li', { class: 'notice bad small' }, typeof b === 'string' ? b : b.message ?? b.text ?? JSON.stringify(b)))))
         : null,
-      changed.length || added.length || removed.length
+      changed.length || added.length || removed.length || relabeled.length
         ? el(
             'section',
             { class: 'card', 'data-testid': 'fields' },
@@ -920,6 +969,7 @@ async function proposalView(id) {
               : null,
             added.length ? el('p', { class: 'small' }, 'Neu: ', added.map((n) => n.label ?? n.id).join(', ')) : null,
             removed.length ? el('p', { class: 'small' }, 'Entfällt: ', removed.map((n) => n.label ?? n.id).join(', ')) : null,
+            relabeled.length ? el('p', { class: 'small' }, 'Umbenannt: ', relabeled.map((n) => `${n.was} → ${n.now}`).join(', ')) : null,
           )
         : null,
       el(
@@ -997,6 +1047,12 @@ async function proposalView(id) {
       // Ohne Entwurf bleibt es bei der Liste.
     }
   }
+  // Der Entwurf des Falls kann nach weiteren Änderungen ein anderer sein als
+  // der vorgeschlagene; dann zeigt das Diagramm nicht, was veröffentlicht würde.
+  if (env && env.meta.code_hash !== p.code_hash) {
+    side.append(el('p', { class: 'notice small' }, 'Der Entwurf des Falls hat sich seit diesem Vorschlag geändert; das Diagramm wird deshalb nicht gezeigt.'));
+    env = null;
+  }
   if (!env) {
     main.replaceChildren(el('div', { class: 'side' }, side));
     document.body.dataset.ready = '1';
@@ -1047,7 +1103,14 @@ async function instanceView(id) {
 
   const ctl = new AbortController();
   cleanups.push(() => ctl.abort());
+  let starts = 0;
   streamRun(id, ctl.signal, (m) => {
+    // Ein zweiter Start ist ein neuer Lauf, nach einer Migration auf einem
+    // anderen Diagramm: neu laden statt Status auf fremde Knoten legen.
+    if (m.type === 'run.start' && ++starts > 1) {
+      route();
+      return;
+    }
     if (m.type === 'node.status') flow.setNodeStatus(m.id, m.status, m.message ? { message: m.message } : undefined);
     else if (m.type === 'edge.status') flow.setEdgeStatus(m.id, m.status ?? null);
     else if (m.type === 'run.end' || m.type === 'run.error') {
@@ -1119,9 +1182,8 @@ async function route() {
       return;
     }
   }
-  const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  const [kind, id, extra] = parts;
   try {
+    const [kind, id, extra] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
     if (kind === 'wf' && id) await workflowView(id, extra);
     else if (kind === 'case' && id) await caseView(id);
     else if (kind === 'proposal' && id) await proposalView(id);

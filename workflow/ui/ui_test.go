@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -76,12 +77,27 @@ func TestRefusesWhatIsNotARead(t *testing.T) {
 
 func TestRedirectsAndHidesDirectories(t *testing.T) {
 	rec := serve(t, http.MethodGet, "/ui")
-	if rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "/ui/" {
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/ui/" {
 		t.Errorf("GET /ui = %d -> %q", rec.Code, rec.Header().Get("Location"))
 	}
 	for _, path := range []string{"/ui/vendor/", "/ui/vendor/flowit/"} {
 		if rec := serve(t, http.MethodGet, path); rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404 (no listing)", path, rec.Code)
+		}
+	}
+	// Without the slash the file server redirects to the directory, which is
+	// then a 404: never a listing.
+	for _, path := range []string{"/ui/vendor", "/ui/vendor/flowit"} {
+		rec := serve(t, http.MethodGet, path)
+		if rec.Code == http.StatusOK {
+			t.Errorf("GET %s = 200, want a redirect or 404", path)
+		}
+		if loc := rec.Header().Get("Location"); loc != "" {
+			ref, _ := url.Parse(loc)
+			loc = (&url.URL{Path: path}).ResolveReference(ref).Path
+			if rec := serve(t, http.MethodGet, loc); rec.Code != http.StatusNotFound {
+				t.Errorf("GET %s -> %s = %d, want 404", path, loc, rec.Code)
+			}
 		}
 	}
 	if rec := serve(t, http.MethodGet, "/ui/nope.js"); rec.Code != http.StatusNotFound {
@@ -124,7 +140,10 @@ func TestVendoredFlowitMatchesItsIntegrity(t *testing.T) {
 // editor's own code builds the DOM from text only and evaluates nothing; the
 // CSP forbids inline script, this keeps the code from needing it.
 func TestEditorCodeBuildsNoHTMLAndEvaluatesNothing(t *testing.T) {
-	banned := regexp.MustCompile(`\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function\b|setTimeout\(\s*['"\x60]|setInterval\(\s*['"\x60]`)
+	banned := regexp.MustCompile(`\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function\b|setTimeout\(\s*['"\x60]|setInterval\(\s*['"\x60]` +
+		// Script by other doors: an event handler or a URL as an attribute,
+		// navigation by assignment, a script element, a dynamic import.
+		`|setAttribute\(\s*['"\x60](?:on|href|src|action|formaction)|location(?:\.href)?\s*=[^=]|createElement\(\s*['"\x60]script|\bimport\s*\(`)
 	err := fs.WalkDir(Files(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasPrefix(path, "vendor/") {
 			return err

@@ -290,6 +290,19 @@ Der Zwischenstand mit allen Befunden steht im
   Wiederverbinden des Live-Stroms mit der letzten Ereignis-Id und die Meldung
   einer abgelehnten Änderung am Feld selbst (sie steht in der Liste
   ausstehender Änderungen).
+- **Mit dem Mandanten-Token nur lesen.** Abschnitt 4 ließ ändern mit einem
+  Hinweis zu. Die Oberfläche zeigt mit diesem Token keine schreibenden Knöpfe:
+  Wer so ändert, ist niemand Bestimmtes, und die Regeln „wer schreibt,
+  entscheidet nicht“ greifen für ihn nicht. Die API erlaubt es weiter.
+- **Knöpfe nach den Regeln der Engine.** Bestätigen nur `publisher` ohne
+  `author`, der den Fall weder eröffnet noch Szenarien zurückgezogen hat;
+  Vorschlagen nur, wer keine Szenarien des Falls geschrieben hat (sonst steht
+  der Grund darunter); Schließen nur `publisher` oder wer eröffnet hat;
+  Zurückziehen nur übernommene Szenarien, solange die Kriterien offen sind.
+  Dass jemand im Diagramm geändert hat, steht nicht im Fall; dann antwortet
+  die Engine mit 403 und die Oberfläche zeigt die Meldung.
+- **Ein Idempotenz-Schlüssel je Aktion**, bis sie gelingt: Ein zweiter Klick
+  nach einer verlorenen Antwort wird dieselbe Aktion und kein zweiter Fall.
 - **Lesbarer Ausschnitt statt Gesamtbild.** Der Blueprint der
   Rechnungsfreigabe ist breit; `fitView` allein machte ihn unlesbar. Der Editor
   zoomt auf mindestens 0,7 und richtet die Vorlage auf die geänderten Knoten

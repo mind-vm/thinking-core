@@ -219,6 +219,18 @@ func TestAuthoringOverHTTP(t *testing.T) {
 		t.Fatalf("empty list = %d %+v: want [] and not null", code, list)
 	}
 
+	// No proposal yet is an empty list, not null; a token without author or
+	// publisher may not list them.
+	var none struct {
+		Proposals []authProposal `json:"proposals"`
+	}
+	if code := e.call(e.pat, "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, &none); code != 200 || none.Proposals == nil || len(none.Proposals) != 0 {
+		t.Fatalf("list before any proposal = %d %+v: want []", code, none)
+	}
+	if code := e.call(e.principal("fin", "finance"), "GET", "/v1/authoring/cases/"+c.ID+"/proposals", nil, nil); code != 403 {
+		t.Errorf("finance listing proposals = %d, want 403", code)
+	}
+
 	// The second writer rule shows as 403 for the scenario writer.
 	draft := map[string]any{"kind": "workflow", "code": authDraftCode, "agents": []string{"klassifizieren"}}
 	if code := e.call(e.bob, "POST", "/v1/authoring/cases/"+c.ID+"/proposals", map[string]any{"draft": draft}, nil); code != 403 {

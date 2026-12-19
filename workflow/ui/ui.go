@@ -62,7 +62,9 @@ func Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == strings.TrimSuffix(Prefix, "/") {
-			http.Redirect(w, r, Prefix, http.StatusMovedPermanently)
+			// Not permanent: an operator may turn --ui off again, and a
+			// browser would keep a 301 for a path that then belongs to the API.
+			http.Redirect(w, r, Prefix, http.StatusFound)
 			return
 		}
 		// A directory listing would show the vendored tree to anyone; the
