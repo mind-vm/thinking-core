@@ -21,7 +21,7 @@ func TestSchemaCopyIsFlowits(t *testing.T) {
 	if s.ID != "https://raw.githubusercontent.com/mind-vm/flowit/main/schema/flowit.schema.json" || s.Title != "FlowJSON" {
 		t.Fatalf("not Flowit's schema: %+v", s)
 	}
-	if !strings.HasPrefix(string(readFile(t, "testdata/SOURCE")), "flowit@a804ac8") {
+	if !strings.HasPrefix(string(readFile(t, "testdata/SOURCE")), "flowit@v0.7.0") {
 		t.Fatal("testdata/SOURCE must name the Flowit commit the copy is from")
 	}
 }

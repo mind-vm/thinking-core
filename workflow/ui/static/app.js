@@ -257,7 +257,10 @@ async function mountBlueprint(host, envelope, { editable, onChange, focus } = {}
     readonly: true,
     plugins: [
       blueprint({ pinTypes, reroute: false, valuesInReadonly: !!editable }),
-      P.layout.layout({ direction: 'LR', allowReadonly: true }),
+      // Jeder Abschnitt ist ein Rahmen (type comment), seine Nodes zeigen per
+      // parentId darauf: Rahmen untereinander, darin der Ablauf von links nach rechts.
+      P.comment.comment(),
+      P.layout.layout({ direction: 'LR', frameFlow: 'TB', allowReadonly: true }),
       P.controls.controls({ position: 'bottom-left', showLock: false }),
       P.minimap.minimap(),
       P.status.status(),
@@ -280,9 +283,11 @@ async function mountBlueprint(host, envelope, { editable, onChange, focus } = {}
 const READABLE = 0.7;
 function frame(flow, focus, host) {
   const ids = new Set(focus ?? []);
+  // Rahmen (type comment) haben weder Bindung noch eine Id aus dem Diagramm;
+  // sie fallen hier heraus, auch wenn eine Änderung sie einmal nennen sollte.
   const hit = flow
     .getNodes()
-    .filter((n) => ids.has(n.id) || Object.values(n.data?.bind ?? {}).some((b) => ids.has(b.node)))
+    .filter((n) => n.type !== 'comment' && (ids.has(n.id) || Object.values(n.data?.bind ?? {}).some((b) => ids.has(b.node))))
     .map((n) => n.id);
   if (hit.length) {
     flow.fitView({ nodes: hit, maxZoom: 0.9, padding: 0.35 });
@@ -290,11 +295,13 @@ function frame(flow, focus, host) {
   }
   flow.fitView({ padding: 0.08 });
   const v = flow.getViewport();
-  if (v.zoom >= READABLE) return;
-  // Linker Rand bleibt, wo fitView ihn hingesetzt hat; vertikal um die Mitte zoomen.
-  const h = host.clientHeight || 600;
-  const k = READABLE / v.zoom;
-  flow.setViewport({ x: 32, y: h / 2 - (h / 2 - v.y) * k, zoom: READABLE });
+  if (v.zoom >= READABLE || !host) return;
+  // Die Rahmen stehen untereinander: Der Ablauf beginnt oben links, dort
+  // setzt die lesbare Ansicht an.
+  const nodes = flow.getNodes();
+  const left = Math.min(...nodes.map((n) => n.position.x));
+  const top = Math.min(...nodes.map((n) => n.position.y));
+  flow.setViewport({ x: 32 - left * READABLE, y: 32 - top * READABLE, zoom: READABLE });
 }
 
 /** Die typisierten Edits, die sich aus geänderten Feldern ergeben. */

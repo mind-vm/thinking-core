@@ -110,3 +110,28 @@ already one with `diagram_version`.
   loses its wire (the review of #178 needed four rounds for that); a deadline
   through a constant becomes a node `#const:NAME` with its own field; frames
   (`parentId`) are still missing until Flowit FL-95.
+- 2026-12-20 — Frames (Flowit FL-95, released in 0.7.0). Each stage is a
+  node `{id: "<stage>/frame", type: "comment", position: {0,0}, data: {title,
+  color}, zIndex: -1}`, all of them before every other node (Flowit draws
+  later nodes on top) and in the order of the code. No width or height: the
+  layout sizes a frame to its members. The id cannot be a flow id: a flow id's
+  one unescaped `/` is followed by `<kind>:`, and `frame` has no `:`; a data
+  id starts with `#`. Every flow node of a stage, the stage node included,
+  has `parentId` on its frame. A data node gets the frame of the one stage
+  everything it feeds lies in, followed through the data wires (an operator
+  feeds its one host, a constant or variable every reader); a value read in
+  two stages and `#input` get none, since inside one frame they would pull
+  the other stage's wire across it. Nodes before the first `stage()` have
+  none. The frame's colour comes from Flowit's comment palette by position.
+  `blueprint_version` stays 1: no pin id, data id or `data.bind` changes, and
+  every blueprint node serializes byte for byte as before (the golden diff is
+  the frames and `parentId` only). A consumer that reads only `type:
+  "blueprint"` nodes is unaffected; one that treats every node as a blueprint
+  node would see four nodes without pins. The only consumers are this
+  engine's editor, which loads the comment plugin with the frames, and the
+  Go tests; the CLI and MCP pass the document through. The Flowit copy before
+  (`main` at 5f024fa) knows neither `parentId` nor `frameFlow`; it is replaced
+  by the release 0.7.0 in the same change, so no served page pairs the new
+  document with the old bundle. The schema copy in `diagram/testdata` is that
+  of 0.7.0 too, and the patch that added the pin and field keys of 0.7 to the
+  old copy is gone.

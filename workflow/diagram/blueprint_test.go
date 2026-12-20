@@ -3,6 +3,7 @@ package diagram
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,35 +62,14 @@ func hasBPEdge(bp *Blueprint, id string) bool {
 
 // ---- schema ----
 
-// blueprintSchema is the copy of Flowit's schema plus the keys Flowit 0.7 adds
-// to a pin (description) and a field (readonly, hint, initial; src is ours,
-// the editor ignores what it does not know). The copy is of 0.6.2 and its
-// pins and fields are closed; the two lists are what the Blueprint depends on
-// that is not yet released, and the test below fails once the copy has them,
-// as the cue to delete this patch.
+// blueprintSchema is the copy of Flowit's schema (0.7.0) as it is: pins are
+// closed, so a key the Blueprint invents on a pin fails; fields are open, so
+// our src on a field passes, as the editor ignores what it does not know.
 func blueprintSchema(t testing.TB) *jsonschema.Schema {
 	t.Helper()
 	var doc map[string]any
 	if err := json.Unmarshal(readFile(t, "testdata/flowit.schema.json"), &doc); err != nil {
 		t.Fatal(err)
-	}
-	defs := doc["$defs"].(map[string]any)
-	pin := defs["BlueprintPin"].(map[string]any)["properties"].(map[string]any)
-	field := defs["BlueprintField"].(map[string]any)["properties"].(map[string]any)
-	for k, v := range map[string]any{"description": map[string]any{"type": "string"}} {
-		if _, ok := pin[k]; ok {
-			t.Fatalf("Flowit's schema has pin.%s now: drop the patch in blueprintSchema", k)
-		}
-		pin[k] = v
-	}
-	for k, v := range map[string]any{
-		"readonly": map[string]any{"type": "boolean"}, "hint": map[string]any{"type": "string"},
-		"initial": map[string]any{}, "src": map[string]any{"type": "object"},
-	} {
-		if _, ok := field[k]; ok && k != "src" {
-			t.Fatalf("Flowit's schema has field.%s now: drop the patch in blueprintSchema", k)
-		}
-		field[k] = v
 	}
 	raw, _ := json.Marshal(doc)
 	d, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -135,15 +115,23 @@ func TestBlueprintValidatesAgainstFlowit(t *testing.T) {
 // test above proves nothing about pins.
 func TestBlueprintSchemaRejectsBrokenNodes(t *testing.T) {
 	raw, _ := json.Marshal(leadBlueprint(t))
-	mutate := func(f func(n map[string]any)) []byte {
+	// The first node of a type: the frames come first, then the blueprint nodes.
+	mutateType := func(typ string, f func(n map[string]any)) []byte {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		f(m["nodes"].([]any)[0].(map[string]any))
-		b, _ := json.Marshal(m)
-		return b
+		for _, n := range m["nodes"].([]any) {
+			if n := n.(map[string]any); n["type"] == typ {
+				f(n)
+				b, _ := json.Marshal(m)
+				return b
+			}
+		}
+		t.Fatalf("no node of type %s", typ)
+		return nil
 	}
+	mutate := func(f func(n map[string]any)) []byte { return mutateType("blueprint", f) }
 	cases := map[string][]byte{
 		"pin without dataType": mutate(func(n map[string]any) {
 			delete(n["data"].(map[string]any)["pins"].([]any)[0].(map[string]any), "dataType")
@@ -156,6 +144,9 @@ func TestBlueprintSchemaRejectsBrokenNodes(t *testing.T) {
 		}),
 		"no title":   mutate(func(n map[string]any) { delete(n["data"].(map[string]any), "title") }),
 		"bad colour": mutate(func(n map[string]any) { n["data"].(map[string]any)["color"] = "mauve" }),
+		"bad frame colour": mutateType(FrameType, func(n map[string]any) {
+			n["data"].(map[string]any)["color"] = "secondary"
+		}),
 	}
 	for name, b := range cases {
 		if validateBlueprintRaw(t, b) == nil {
@@ -724,5 +715,119 @@ func TestBlueprintWithoutEditsDropsRefusalHints(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// ---- frames, written out by hand ----
+
+// The lead example's frames and their members, from workflow.js: four stages,
+// in the order of the code; the agent before the first stage and the input
+// belong to none; LIMIT and text are read in one stage each, so they sit in
+// it.
+func TestBlueprintFramesLead(t *testing.T) {
+	bp := leadBlueprint(t)
+	var frames []string
+	members := map[string][]string{}
+	types := map[string]string{}
+	for i, n := range bp.Nodes {
+		types[n.ID] = n.Type
+		if n.Type == FrameType {
+			if i != len(frames) {
+				t.Errorf("frame %s at %d, not before the other nodes", n.ID, i)
+			}
+			frames = append(frames, n.ID+"="+n.Data.Title)
+			continue
+		}
+		members[n.ParentID] = append(members[n.ParentID], n.ID)
+	}
+	if want := []string{"prüfung/frame=prüfung", "rechnung/frame=rechnung", "versand/frame=versand", "zahlung/frame=zahlung"}; !slices.Equal(frames, want) {
+		t.Fatalf("frames %v, want %v", frames, want)
+	}
+	want := map[string][]string{
+		"": {"/agent:klassifizieren", "#input"},
+		"prüfung/frame": {"prüfung/stage:prüfung", "prüfung/branch:über Limit", "prüfung/approval:finance", "prüfung/end:1",
+			"#prüfung/branch:über Limit#cond", "#const:LIMIT"},
+		"rechnung/frame": {"rechnung/stage:rechnung", "rechnung/code:createInvoice", "rechnung/fork:1", "rechnung/agent:anschreiben", "rechnung/join:1"},
+		"versand/frame":  {"versand/stage:versand", "versand/effect:notify", "#versand/effect:notify#1", "#var:text"},
+		"zahlung/frame": {"zahlung/stage:zahlung", "zahlung/wait:signal zahlungseingang", "zahlung/branch:bezahlt", "zahlung/end:1",
+			"zahlung/effect:notify", "zahlung/end:2", "#zahlung/wait:signal zahlungseingang#timeout", "#zahlung/effect:notify#1", "#zahlung/effect:notify#2"},
+	}
+	for parent, ids := range want {
+		if got := members[parent]; !slices.Equal(got, ids) {
+			t.Errorf("members of %q:\n got %v\nwant %v", parent, got, ids)
+		}
+	}
+	for parent := range members {
+		if parent != "" && types[parent] != FrameType {
+			t.Errorf("parentId %q names no frame", parent)
+		}
+	}
+}
+
+// A value read in two stages belongs to neither: in one frame it would pull
+// the other stage's wire across the frame. What one stage alone reads (the
+// comparisons) stays in it.
+func TestBlueprintFramesSharedValue(t *testing.T) {
+	code := `
+const LIMIT = 100;
+let text = "hallo";
+const k = agent("klassifizieren", { auftrag: input.auftrag });
+stage("a");
+if (when("groß", k.betrag > LIMIT)) {
+  notify("x", "groß", text);
+}
+stage("b");
+if (when("klein", k.betrag < LIMIT)) {
+  notify("x", "klein", text);
+}
+`
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	frames := 0
+	for _, n := range bp.Nodes {
+		if n.Type == FrameType {
+			frames++
+		}
+		if strings.HasPrefix(n.ID, "#") {
+			got[n.ID] = n.ParentID
+		}
+	}
+	if frames != 2 {
+		t.Errorf("%d frames, want 2", frames)
+	}
+	for id, want := range map[string]string{"#const:LIMIT": "", "#var:text": "", "#input": "",
+		"#a/branch:groß#cond": "a/frame", "#b/branch:klein#cond": "b/frame"} {
+		if p, ok := got[id]; !ok || p != want {
+			t.Errorf("%s: parentId %q (present %v), want %q; all: %v", id, p, ok, want, got)
+		}
+	}
+}
+
+// A frame serializes as Flowit's comment data and nothing else; a blueprint
+// node keeps every key it had.
+func TestBlueprintFrameJSON(t *testing.T) {
+	raw, err := json.Marshal(leadBlueprint(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Nodes []map[string]json.RawMessage `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(doc.Nodes[0]["data"]); got != `{"title":"prüfung","color":"blue"}` {
+		t.Errorf("frame data %s", got)
+	}
+	if string(doc.Nodes[0]["zIndex"]) != "-1" || len(doc.Nodes[0]) != 5 {
+		t.Errorf("frame keys %v", doc.Nodes[0])
+	}
+	var d map[string]any
+	_ = json.Unmarshal(doc.Nodes[5]["data"], &d)
+	if _, ok := d["pins"]; !ok || d["kind"] != "stage" || string(doc.Nodes[5]["parentId"]) != `"prüfung/frame"` {
+		t.Errorf("stage node %v", doc.Nodes[5])
 	}
 }

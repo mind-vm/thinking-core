@@ -10,6 +10,58 @@
     "version": 1,
     "nodes": [
       {
+        "id": "prüfung/frame",
+        "type": "comment",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "title": "prüfung",
+          "color": "blue"
+        },
+        "zIndex": -1
+      },
+      {
+        "id": "rechnung/frame",
+        "type": "comment",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "title": "rechnung",
+          "color": "green"
+        },
+        "zIndex": -1
+      },
+      {
+        "id": "versand/frame",
+        "type": "comment",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "title": "versand",
+          "color": "orange"
+        },
+        "zIndex": -1
+      },
+      {
+        "id": "zahlung/frame",
+        "type": "comment",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "data": {
+          "title": "zahlung",
+          "color": "purple"
+        },
+        "zIndex": -1
+      },
+      {
         "id": "/agent:klassifizieren",
         "type": "blueprint",
         "position": {
@@ -125,7 +177,8 @@
         "layout": {
           "rank": 1,
           "order": 0
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "prüfung/branch:über Limit",
@@ -177,7 +230,8 @@
         "layout": {
           "rank": 2,
           "order": 0
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "prüfung/approval:finance",
@@ -282,7 +336,8 @@
         "layout": {
           "rank": 3,
           "order": 0
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "prüfung/end:1",
@@ -324,7 +379,8 @@
         "layout": {
           "rank": 4,
           "order": 1
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "rechnung/stage:rechnung",
@@ -362,7 +418,8 @@
         "layout": {
           "rank": 4,
           "order": 0
-        }
+        },
+        "parentId": "rechnung/frame"
       },
       {
         "id": "rechnung/code:createInvoice",
@@ -418,7 +475,8 @@
         "layout": {
           "rank": 5,
           "order": 0
-        }
+        },
+        "parentId": "rechnung/frame"
       },
       {
         "id": "rechnung/fork:1",
@@ -485,7 +543,8 @@
         "layout": {
           "rank": 6,
           "order": 0
-        }
+        },
+        "parentId": "rechnung/frame"
       },
       {
         "id": "rechnung/agent:anschreiben",
@@ -544,7 +603,8 @@
         "layout": {
           "rank": 7,
           "order": 0
-        }
+        },
+        "parentId": "rechnung/frame"
       },
       {
         "id": "rechnung/join:1",
@@ -587,7 +647,8 @@
         "layout": {
           "rank": 8,
           "order": 0
-        }
+        },
+        "parentId": "rechnung/frame"
       },
       {
         "id": "versand/stage:versand",
@@ -625,7 +686,8 @@
         "layout": {
           "rank": 9,
           "order": 0
-        }
+        },
+        "parentId": "versand/frame"
       },
       {
         "id": "versand/effect:notify",
@@ -692,7 +754,8 @@
         "layout": {
           "rank": 10,
           "order": 0
-        }
+        },
+        "parentId": "versand/frame"
       },
       {
         "id": "zahlung/stage:zahlung",
@@ -730,7 +793,8 @@
         "layout": {
           "rank": 11,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "zahlung/wait:signal zahlungseingang",
@@ -790,7 +854,8 @@
         "layout": {
           "rank": 12,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "zahlung/branch:bezahlt",
@@ -842,7 +907,8 @@
         "layout": {
           "rank": 13,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "zahlung/end:1",
@@ -891,7 +957,8 @@
         "layout": {
           "rank": 14,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "zahlung/effect:notify",
@@ -958,7 +1025,8 @@
         "layout": {
           "rank": 14,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "zahlung/end:2",
@@ -1007,7 +1075,8 @@
         "layout": {
           "rank": 15,
           "order": 0
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "#input",
@@ -1078,7 +1147,8 @@
             "end_col": 41
           },
           "ref": "prüfung/branch:über Limit"
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "#const:LIMIT",
@@ -1136,7 +1206,8 @@
           },
           "ref": "prüfung/branch:über Limit",
           "description": "Konstante im Code: 10000"
-        }
+        },
+        "parentId": "prüfung/frame"
       },
       {
         "id": "#versand/effect:notify#1",
@@ -1172,7 +1243,8 @@
             "end_col": 42
           },
           "ref": "versand/effect:notify"
-        }
+        },
+        "parentId": "versand/frame"
       },
       {
         "id": "#var:text",
@@ -1196,7 +1268,8 @@
           "kind": "variable",
           "ref": "versand/effect:notify",
           "description": "wird in Zeile 35 und 38 gesetzt; Herkunft im Diagramm nicht eindeutig"
-        }
+        },
+        "parentId": "versand/frame"
       },
       {
         "id": "#zahlung/wait:signal zahlungseingang#timeout",
@@ -1261,7 +1334,8 @@
             "end_col": 82
           },
           "ref": "zahlung/wait:signal zahlungseingang"
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "#zahlung/effect:notify#1",
@@ -1297,7 +1371,8 @@
             "end_col": 52
           },
           "ref": "zahlung/effect:notify"
-        }
+        },
+        "parentId": "zahlung/frame"
       },
       {
         "id": "#zahlung/effect:notify#2",
@@ -1333,7 +1408,8 @@
             "end_col": 104
           },
           "ref": "zahlung/effect:notify"
-        }
+        },
+        "parentId": "zahlung/frame"
       }
     ],
     "edges": [

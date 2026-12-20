@@ -20,6 +20,10 @@ Netz mit.
   Mandanten-Token, dann nur lesen). Der Token bleibt im Tab
   (`sessionStorage`). „Abmelden“ löscht ihn, und eine Antwort 401 führt zurück
   zur Anmeldung.
+- **Diagramm:** Jeder Abschnitt (`stage()`) ist ein Rahmen; die Rahmen stehen
+  untereinander, darin läuft der Ablauf von links nach rechts. Die Eingabe und
+  Werte, die mehrere Abschnitte lesen, stehen außerhalb der Rahmen. Rahmen
+  lassen sich weder ziehen noch umbenennen.
 - **Workflows:** Die Startseite listet die veröffentlichten Workflows, die
   offenen Fälle und ein Feld für eine Instanz-ID (Live-Stand).
 - **Ändern** (Rolle `author`): Bedienbar sind nur Felder, die eine Bindung
