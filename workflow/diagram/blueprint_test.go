@@ -806,6 +806,43 @@ if (when("klein", k.betrag < LIMIT)) {
 	}
 }
 
+// A stage name that comes back has one frame holding both parts (ADR-0038,
+// revision 2026-12-20).
+func TestBlueprintFramesRepeatedStage(t *testing.T) {
+	code := `
+stage("a");
+notify("x", "eins", "1");
+stage("b");
+notify("x", "zwei", "2");
+stage("a");
+notify("x", "drei", "3");
+`
+	bp, err := BlueprintOf(code, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := map[string]bool{}
+	members := map[string]int{}
+	for _, n := range bp.Nodes {
+		if n.Type == FrameType {
+			frames[n.ID] = true
+			continue
+		}
+		if n.Data.Stage != "" {
+			members[n.ParentID]++
+			if n.ParentID != FrameID(n.Data.Stage) {
+				t.Errorf("%s: parentId %q, want %q", n.ID, n.ParentID, FrameID(n.Data.Stage))
+			}
+		}
+	}
+	if len(frames) != 2 || !frames["a/frame"] || !frames["b/frame"] {
+		t.Errorf("frames %v, want a/frame and b/frame", frames)
+	}
+	if members["a/frame"] <= members["b/frame"] {
+		t.Errorf("members %v: both parts of a belong to a/frame", members)
+	}
+}
+
 // A frame serializes as Flowit's comment data and nothing else; a blueprint
 // node keeps every key it had.
 func TestBlueprintFrameJSON(t *testing.T) {
@@ -825,9 +862,15 @@ func TestBlueprintFrameJSON(t *testing.T) {
 	if string(doc.Nodes[0]["zIndex"]) != "-1" || len(doc.Nodes[0]) != 5 {
 		t.Errorf("frame keys %v", doc.Nodes[0])
 	}
+	var stage map[string]json.RawMessage
+	for _, n := range doc.Nodes {
+		if string(n["id"]) == `"prüfung/stage:prüfung"` {
+			stage = n
+		}
+	}
 	var d map[string]any
-	_ = json.Unmarshal(doc.Nodes[5]["data"], &d)
-	if _, ok := d["pins"]; !ok || d["kind"] != "stage" || string(doc.Nodes[5]["parentId"]) != `"prüfung/frame"` {
-		t.Errorf("stage node %v", doc.Nodes[5])
+	_ = json.Unmarshal(stage["data"], &d)
+	if _, ok := d["pins"]; !ok || d["kind"] != "stage" || string(stage["parentId"]) != `"prüfung/frame"` {
+		t.Errorf("stage node %v", stage)
 	}
 }

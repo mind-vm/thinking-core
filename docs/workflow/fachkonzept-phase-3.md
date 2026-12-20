@@ -207,7 +207,7 @@ Zahlen entsprechen dem PR-Schnitt in thinking-core.
 | **3.5 Oberfläche: Auslieferung und Ansicht** (PR5; **erledigt** mit 3.6, #184; `workflow/v0.14.0`) | `workflow/ui`, `serve --ui`, vendortes Flowit (`main` nach P57 statt 0.7.0), CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
 | **3.6 Oberfläche: Bearbeiten und Fall** (PR6; **erledigt** mit 3.5, #184; `workflow/v0.14.0`) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
 | **3.7 Bericht und Release** (PR7; **erledigt**, [Bericht](bericht-phase-3.md)) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
-| **Flowit Etappe 6** (P55 bis P60; **erledigt**, Flowit #81, #82, #83, #86, #87, Release `v0.7.0`; vendort mit den Rahmen in der Sicht) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
+| **Flowit Etappe 6** (P55 bis P60; **erledigt**, Flowit #81, #82, #83, #86, #87, #89, Release `v0.7.0`; vendort mit den Rahmen in der Sicht) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
 
 Abhängigkeiten: 3.1 bis 3.3 und 3.4 sind unabhängig von Flowit und laufen parallel zu P55 bis P59. Erst 3.5 braucht
 das veröffentlichte Flowit 0.7.0. Vor jedem `workflow/`-Tag wird `workflow/` mit `GOWORK=off` gebaut.

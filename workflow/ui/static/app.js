@@ -299,6 +299,7 @@ function frame(flow, focus, host) {
   // Die Rahmen stehen untereinander: Der Ablauf beginnt oben links, dort
   // setzt die lesbare Ansicht an.
   const nodes = flow.getNodes();
+  if (!nodes.length) return;
   const left = Math.min(...nodes.map((n) => n.position.x));
   const top = Math.min(...nodes.map((n) => n.position.y));
   flow.setViewport({ x: 32 - left * READABLE, y: 32 - top * READABLE, zoom: READABLE });

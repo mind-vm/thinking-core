@@ -70,7 +70,10 @@ Phase 3, decision D1.
 - **Edit structure.** A wire cannot be dragged and a node cannot be added; the
   only edits are the three of ADR-0037.
 - **Be stable for a consumer that stores pin ids across versions.** It is
-  stable within one `blueprint_version`, no longer.
+  stable within one `blueprint_version`, no longer. Within one version, pin
+  ids, data ids and `data.bind` do not change; new node types may be added
+  (the frames of 2026-12-20 were), so a reader checks `type` and reads only
+  `"blueprint"` nodes as blueprint nodes.
 
 ## Consequences
 
@@ -122,12 +125,17 @@ already one with `diagram_version`.
   feeds its one host, a constant or variable every reader); a value read in
   two stages and `#input` get none, since inside one frame they would pull
   the other stage's wire across it. Nodes before the first `stage()` have
-  none. The frame's colour comes from Flowit's comment palette by position.
+  none. The frame is one per stage *name*: a name that comes back later in
+  the code (`stage("a")`, `stage("b")`, `stage("a")`) has one frame holding
+  both parts, as the stage names one section of the process; the exec wire
+  from `b` then runs back into the frame above. The frame's colour comes from Flowit's comment palette by position.
   `blueprint_version` stays 1: no pin id, data id or `data.bind` changes, and
   every blueprint node serializes byte for byte as before (the golden diff is
   the frames and `parentId` only). A consumer that reads only `type:
   "blueprint"` nodes is unaffected; one that treats every node as a blueprint
-  node would see four nodes without pins. The only consumers are this
+  node would see one node without pins per stage. This is the one exception
+  to stability within a version named above: additive node types, and a
+  reader checks `type`. The only consumers are this
   engine's editor, which loads the comment plugin with the frames, and the
   Go tests; the CLI and MCP pass the document through. The Flowit copy before
   (`main` at 5f024fa) knows neither `parentId` nor `frameFlow`; it is replaced

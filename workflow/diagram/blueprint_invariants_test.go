@@ -207,8 +207,12 @@ func blueprintInvariants(g *Graph, bp *Blueprint) []string {
 // frameInvariants: one frame per stage, in the order of the code and before
 // every other node; each flow node in a stage is in its frame, a data node in
 // the frame of the one stage it feeds, the input and a node outside every
-// stage in none; no parentId names anything but a frame. Written from the
-// edges, not from frames(), so the two cannot share a mistake.
+// stage in none; no parentId names anything but a frame. Flow nodes are
+// checked against the Graph, not frames(). The rule for data nodes follows
+// the same data wires as frames() does, so it guards against regressions
+// rather than a shared mistake; the independent checks are the hand-written
+// tests (TestBlueprintFramesLead, ...SharedValue, ...RepeatedStage) and the
+// weaker property at the end: a data node in a frame feeds only that frame.
 func frameInvariants(g *Graph, bp *Blueprint) []string {
 	var bad []string
 	add := func(f string, a ...any) { bad = append(bad, fmt.Sprintf(f, a...)) }
@@ -292,6 +296,17 @@ func frameInvariants(g *Graph, bp *Blueprint) []string {
 		}
 		if n.ParentID != w {
 			add("%s: parentId %q, feeds stages %v, want %q", n.ID, n.ParentID, s, w)
+		}
+	}
+	// Independent of the prefix rule above: a data wire out of a framed data
+	// node ends in a node of the same frame.
+	for _, e := range bp.Edges {
+		src, dst := byID[e.Source], byID[e.Target]
+		if src == nil || dst == nil || !strings.HasPrefix(src.ID, "#") || src.ParentID == "" {
+			continue
+		}
+		if dst.ParentID != src.ParentID {
+			add("%s in %s feeds %s in %q", src.ID, src.ParentID, dst.ID, dst.ParentID)
 		}
 	}
 	return bad
