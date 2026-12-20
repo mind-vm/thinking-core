@@ -147,7 +147,10 @@
           },
           "additionalProperties": false
         },
-        "parentId": { "type": "string", "description": "Reserved for groups; currently ignored." },
+        "parentId": {
+          "type": "string",
+          "description": "Membership in a comment frame (node of type 'comment'): auto-layout arranges the node inside that frame. Positions stay absolute. Other parents are reserved for groups."
+        },
         "selected": {
           "type": "boolean",
           "description": "Local editor state. Not written by toJSON; ignored on load."
@@ -274,7 +277,7 @@
         "cyan",
         "secondary"
       ],
-      "description": "Header color of a blueprint node (a Tabler color name). Convention: events blue/red, flow control orange, data/math indigo/teal, I/O cyan/green."
+      "description": "Header color of a blueprint node (a Tabler color name; with 'compact' the border color). Convention: events blue/red, flow control orange, data/math indigo/teal, I/O cyan/green."
     },
     "BlueprintPin": {
       "type": "object",
@@ -303,17 +306,21 @@
           "type": "string",
           "description": "Text next to the pin. Usually empty for exec pins."
         },
+        "description": {
+          "type": "string",
+          "description": "Longer text for tooltip and screen readers: becomes 'title' (instead of 'label') and 'aria-description' of the pin. 'label' stays the visible text."
+        },
         "maxConnections": {
           "type": "integer",
           "minimum": 1,
-          "description": "Maximum number of edges at this pin. Defaults: exec outputs and data inputs allow 1, exec inputs and data outputs are unlimited."
+          "description": "Maximum number of edges at this pin. Defaults: exec outputs and data inputs allow 1, exec inputs and data outputs are unlimited. An exec output with several branches (fork) needs at least the number of branches, otherwise with replaceOnMax one new edge replaces all of them."
         }
       },
       "additionalProperties": false
     },
     "BlueprintField": {
       "type": "object",
-      "description": "An inline editor shown at an UNCONNECTED data input pin; it disappears while an edge is connected. Its value lives in BlueprintNodeData.values[pin].",
+      "description": "An inline editor shown at an UNCONNECTED data input pin; it disappears while an edge is connected. Its value lives in BlueprintNodeData.values[pin]. Other keys (host data such as a binding) are kept unchanged.",
       "required": ["pin", "kind"],
       "properties": {
         "pin": { "type": "string", "description": "Id of the input pin this field belongs to." },
@@ -325,21 +332,39 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "The choices for kind 'select'."
+        },
+        "readonly": {
+          "type": "boolean",
+          "description": "Always locked: the control is disabled, whatever the editor's readonly state. Give the reason in 'hint'."
+        },
+        "hint": {
+          "type": "string",
+          "description": "Explanation: 'title' on the field wrapper and 'aria-description' on the control."
+        },
+        "initial": {
+          "type": ["string", "number", "boolean", "null"],
+          "description": "Starting value: shown while values[pin] is missing. A value that differs (compared by field kind) marks the field as changed and counts it on the node (data-flowit-changed)."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": true
     },
     "BlueprintNodeData": {
       "type": "object",
-      "description": "Data of a node with type 'blueprint': a card with a colored header and typed pins.",
+      "description": "Data of a node with type 'blueprint': a card with typed pins, by default with a colored header (title, subtitle, icon); with 'compact' without a header.",
       "required": ["title", "pins"],
       "properties": {
-        "title": { "type": "string", "description": "Header title." },
-        "subtitle": { "type": "string", "description": "Small text under the title." },
+        "title": {
+          "type": "string",
+          "description": "Title: in the header, or large and centered between the pin columns with 'compact'."
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Small text under the title (not shown with 'compact')."
+        },
         "color": { "$ref": "#/$defs/BlueprintColor" },
         "icon": {
           "type": "string",
-          "description": "CSS classes of an icon, e.g. 'ti ti-bolt' (Tabler Icons, optional)."
+          "description": "CSS classes of an icon, e.g. 'ti ti-bolt' (Tabler Icons, optional; not shown with 'compact')."
         },
         "pins": {
           "type": "array",
@@ -355,13 +380,17 @@
           "type": "object",
           "description": "Current values of the inline fields; key = pin id.",
           "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+        },
+        "compact": {
+          "type": "boolean",
+          "description": "Draw the node without a header (typical for pure nodes: operators like '>', '??', 'NOT', constants): the title is large and centered between the input and output column, 'subtitle' and 'icon' are not shown, 'color' colors the border. Pins, fields, connection rules and cardinality stay the same. Default false."
         }
       },
       "additionalProperties": true
     },
     "CommentData": {
       "type": "object",
-      "description": "Data of a node with type 'comment': a titled colored frame drawn behind other nodes. Give the node 'width' and 'height' (default 320 x 200), 'zIndex' -1, and no edges. Moving the frame moves all nodes lying completely inside it.",
+      "description": "Data of a node with type 'comment': a titled colored frame drawn behind other nodes. Give the node 'width' and 'height' (default 320 x 200), 'zIndex' -1, and no edges. Moving the frame moves all nodes lying completely inside it; if any node in the document has a 'parentId' on a frame, it moves exactly the nodes whose 'parentId' is this frame.",
       "properties": {
         "title": { "type": "string", "description": "Title in the frame header." },
         "color": {

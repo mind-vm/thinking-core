@@ -103,3 +103,14 @@ CORS, and the token handling is the part that would change.
   release 0.7.0 this record named: the fields the editor relies on
   (`readonly`, `hint`, `initial`, `valuesInReadonly`) are all in it, and the
   checksums pin it. It is replaced when 0.7.0 is released.
+- 2026-12-20 — Frames, and the bundle is the release Flowit 0.7.0 (tag
+  `v0.7.0`, 6642ba7; `SOURCE` names both) instead of a `main` commit. The
+  editor loads the comment plugin and
+  lays out with `layout({direction: 'LR', frameFlow: 'TB', allowReadonly:
+  true})`: stages as frames one below the other, the flow inside left to
+  right. Frames are readonly like the rest of the graph (the editor's flow is
+  always readonly; the plugin then offers no drag, title edit, colour or
+  resize). Coverage, the live state and the focus on changed nodes name flow
+  ids only, so a frame is never marked or focused. Without changed nodes the
+  readable zoom (0.7) now starts top left, at the first frame, instead of in
+  the vertical middle of the flow.

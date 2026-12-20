@@ -3,6 +3,7 @@ package diagram
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func blueprintInvariants(g *Graph, bp *Blueprint) []string {
 			add("duplicate node %s", n.ID)
 		}
 		byID[n.ID] = n
-		if !strings.HasPrefix(n.ID, "#") {
+		if !strings.HasPrefix(n.ID, "#") && n.Type != FrameType {
 			flowIDs = append(flowIDs, n.ID)
 		}
 		seen := map[string]bool{}
@@ -198,6 +199,114 @@ func blueprintInvariants(g *Graph, bp *Blueprint) []string {
 		}
 		if strings.HasPrefix(n.ID, "#") && n.Data.Kind == "" {
 			add("%s: no kind", n.ID)
+		}
+	}
+	return append(bad, frameInvariants(g, bp)...)
+}
+
+// frameInvariants: one frame per stage, in the order of the code and before
+// every other node; each flow node in a stage is in its frame, a data node in
+// the frame of the one stage it feeds, the input and a node outside every
+// stage in none; no parentId names anything but a frame. Flow nodes are
+// checked against the Graph, not frames(). The rule for data nodes follows
+// the same data wires as frames() does, so it guards against regressions
+// rather than a shared mistake; the independent checks are the hand-written
+// tests (TestBlueprintFramesLead, ...SharedValue, ...RepeatedStage) and the
+// weaker property at the end: a data node in a frame feeds only that frame.
+func frameInvariants(g *Graph, bp *Blueprint) []string {
+	var bad []string
+	add := func(f string, a ...any) { bad = append(bad, fmt.Sprintf(f, a...)) }
+	var stages []string
+	for _, gn := range g.Nodes {
+		if st, _ := gn.Data["stage"].(string); st != "" && !slices.Contains(stages, st) {
+			stages = append(stages, st)
+		}
+	}
+	var frames []string
+	byID := map[string]*BPNode{}
+	for i := range bp.Nodes {
+		n := &bp.Nodes[i]
+		byID[n.ID] = n
+		if n.Type == FrameType {
+			if i != len(frames) {
+				add("frame %s at %d, after a node that is none", n.ID, i)
+			}
+			frames = append(frames, n.ID)
+			if n.ParentID != "" || len(n.Data.Pins) > 0 || n.Position != (Position{}) {
+				add("frame %s: parent, pins or position", n.ID)
+			}
+			if !slices.Contains(frameColors, n.Data.Color) {
+				add("frame %s: colour %q", n.ID, n.Data.Color)
+			}
+		}
+	}
+	var want []string
+	for _, st := range stages {
+		want = append(want, FrameID(st))
+	}
+	if !slices.Equal(frames, want) {
+		add("frames %v, stages say %v", frames, want)
+	}
+	for i := range bp.Nodes {
+		n := &bp.Nodes[i]
+		if n.ParentID != "" {
+			if p := byID[n.ParentID]; p == nil || p.Type != FrameType {
+				add("%s: parentId %s is no frame", n.ID, n.ParentID)
+			}
+		}
+	}
+	for _, gn := range g.Nodes {
+		st, _ := gn.Data["stage"].(string)
+		if n := byID[gn.ID]; n != nil {
+			if w := map[bool]string{true: FrameID(st), false: ""}[st != ""]; n.ParentID != w {
+				add("%s: parentId %q, want %q", n.ID, n.ParentID, w)
+			}
+		}
+	}
+	feeds := map[string][]string{}
+	for _, e := range bp.Edges {
+		if strings.HasPrefix(e.ID, "d:") {
+			feeds[e.Source] = append(feeds[e.Source], e.Target)
+		}
+	}
+	var reach func(id string, into map[string]bool)
+	reach = func(id string, into map[string]bool) {
+		if !strings.HasPrefix(id, "#") {
+			into[byID[id].Data.Stage] = true
+			return
+		}
+		for _, t := range feeds[id] {
+			reach(t, into)
+		}
+	}
+	for i := range bp.Nodes {
+		n := &bp.Nodes[i]
+		if !strings.HasPrefix(n.ID, "#") {
+			continue
+		}
+		s := map[string]bool{}
+		reach(n.ID, s)
+		w := ""
+		if n.Data.Kind != dataInput && len(s) == 1 {
+			for st := range s {
+				if st != "" {
+					w = FrameID(st)
+				}
+			}
+		}
+		if n.ParentID != w {
+			add("%s: parentId %q, feeds stages %v, want %q", n.ID, n.ParentID, s, w)
+		}
+	}
+	// Independent of the prefix rule above: a data wire out of a framed data
+	// node ends in a node of the same frame.
+	for _, e := range bp.Edges {
+		src, dst := byID[e.Source], byID[e.Target]
+		if src == nil || dst == nil || !strings.HasPrefix(src.ID, "#") || src.ParentID == "" {
+			continue
+		}
+		if dst.ParentID != src.ParentID {
+			add("%s in %s feeds %s in %q", src.ID, src.ParentID, dst.ID, dst.ParentID)
 		}
 	}
 	return bad

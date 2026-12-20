@@ -207,7 +207,7 @@ Zahlen entsprechen dem PR-Schnitt in thinking-core.
 | **3.5 Oberfläche: Auslieferung und Ansicht** (PR5; **erledigt** mit 3.6, #184; `workflow/v0.14.0`) | `workflow/ui`, `serve --ui`, vendortes Flowit (`main` nach P57 statt 0.7.0), CSP, Anmeldung, Ansicht und Live-Stand, Playwright lokal | 3.3, 3.4, **Flowit 0.7.0** |
 | **3.6 Oberfläche: Bearbeiten und Fall** (PR6; **erledigt** mit 3.5, #184; `workflow/v0.14.0`) | Felder zu Änderungen, Einreichen, Fall-Leiste bis zur Veröffentlichung, Browser-Test mit drei Personen gegen echte Datenbank | 3.5 |
 | **3.7 Bericht und Release** (PR7; **erledigt**, [Bericht](bericht-phase-3.md)) | `bericht-phase-3.md`, Abweichungen, ADR-0038 und 0039 auf `Working`, `workflow/v0.14.0` (neue Formate und Routen, `/ui` nur mit `--ui`; keine Migration, kein Core-Release) | 3.6 |
-| **Flowit Etappe 6** (P55 bis P60; P55 bis P57 **erledigt**, Flowit #81, #82, #83; P58 bis P60 offen) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
+| **Flowit Etappe 6** (P55 bis P60; **erledigt**, Flowit #81, #82, #83, #86, #87, #89, Release `v0.7.0`; vendort mit den Rahmen in der Sicht) | Abschnitt 5; Ergebnis Flowit **0.7.0** | – |
 
 Abhängigkeiten: 3.1 bis 3.3 und 3.4 sind unabhängig von Flowit und laufen parallel zu P55 bis P59. Erst 3.5 braucht
 das veröffentlichte Flowit 0.7.0. Vor jedem `workflow/`-Tag wird `workflow/` mit `GOWORK=off` gebaut.
@@ -307,8 +307,30 @@ Der Zwischenstand mit allen Befunden steht im
 - **Lesbarer Ausschnitt statt Gesamtbild.** Der Blueprint der
   Rechnungsfreigabe ist breit; `fitView` allein machte ihn unlesbar. Der Editor
   zoomt auf mindestens 0,7 und richtet die Vorlage auf die geänderten Knoten
-  aus. Mit Rahmen untereinander (FL-95) wird das Gesamtbild wieder sinnvoll.
+  aus. Mit Rahmen untereinander (FL-95) wird das Gesamtbild wieder sinnvoll
+  (gebaut mit Flowit 0.7.0, siehe unten).
 - **Demo und Browser-Tests:** `workflow/ui/demo/setup.sh` legt die Daten an,
   `workflow/ui/e2e` prüft mit drei Personen gegen die echte Datenbank: Schwelle
   15 000 blockiert mit drei Rückschritten, Mahnfrist 45d wird bereit und
   veröffentlicht, Felder nur für Autoren bedienbar, keine CSP-Verstöße.
+
+## Abweichungen und Entscheidungen (Rahmen, nach Phase 3.7)
+
+- **Rahmen kommen von der Engine.** Jeder Abschnitt ist im Blueprint ein
+  Knoten `<abschnitt>/frame` vom Typ `comment` (vor allen anderen, in der
+  Reihenfolge des Codes); seine Knoten zeigen per `parentId` darauf, der
+  Abschnittsknoten selbst auch. Die Flowit-Demo `frames.html` leitet das noch
+  aus Id-Präfixen ab; der Editor tut das nicht.
+- **Datenknoten** liegen im Rahmen des einen Abschnitts, in dem alles liegt,
+  was sie speisen. Ein Wert, den zwei Abschnitte lesen, und die **Eingabe**
+  stehen außerhalb jedes Rahmens (Abschnitt 3); Knoten vor dem ersten
+  `stage()` ebenso.
+- **Keine neue `blueprint_version`.** Pin-Ids, Datenknoten-Ids und
+  `data.bind` bleiben, jeder Blueprint-Knoten serialisiert wie vorher; dazu
+  kommen nur die Rahmen und `parentId` (ADR-0038, Revision 2026-12-20).
+- **Flowit 0.7.0 ist vendort** (Tag `v0.7.0`, 6642ba7), dazu die
+  Schema-Kopie desselben Tags. Der Editor ordnet mit `frameFlow: 'TB'` an:
+  Rahmen untereinander, darin der Ablauf von links nach rechts.
+- **Lesbarer Ausschnitt oben links.** Ohne geänderte Knoten setzt die
+  Ansicht mit Zoom 0,7 oben links an, beim ersten Rahmen; vorher stand sie
+  vertikal in der Mitte des breiten Ablaufs.

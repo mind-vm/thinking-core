@@ -118,13 +118,58 @@ type BPData struct {
 	Description string            `json:"description,omitempty"`
 }
 
-// BPNode is a node of the Blueprint.
+// BPNode is a node of the Blueprint: type "blueprint", or "comment" for the
+// frame of a stage (FrameType).
 type BPNode struct {
 	ID       string   `json:"id"`
 	Type     string   `json:"type"`
 	Position Position `json:"position"`
 	Data     BPData   `json:"data"`
 	Layout   *Layout  `json:"layout,omitempty"`
+	// ParentID is the frame the node belongs to. Flowit's layout arranges a
+	// node inside the comment frame it names (FL-95); a node outside every
+	// stage, and a value several stages read, has none.
+	ParentID string `json:"parentId,omitempty"`
+}
+
+// FrameType is the Flowit node type of a stage's frame.
+const FrameType = "comment"
+
+// frameData is all a frame carries: Flowit's comment plugin reads title and
+// color, and pins or a kind there would be a blueprint node's data on a node
+// that is none.
+type frameData struct {
+	Title string `json:"title"`
+	Color string `json:"color,omitempty"`
+}
+
+// MarshalJSON writes a frame's data as frameData, with zIndex -1 as Flowit's
+// schema asks of a frame (the comment plugin draws it behind anyway; the
+// document says so for every other reader, the SVG export included), and
+// every other node as the struct says. A frame has no width or height: the
+// layout sizes it to its members, and a made-up size would be a lie until it
+// runs. The encoder does not escape HTML so that the caller's encoder
+// decides it, as it did before this method existed: a blueprint node's bytes
+// stay what they were under either setting.
+func (n BPNode) MarshalJSON() ([]byte, error) {
+	type plain BPNode
+	var v any = plain(n)
+	if n.Type == FrameType {
+		v = struct {
+			ID       string    `json:"id"`
+			Type     string    `json:"type"`
+			Position Position  `json:"position"`
+			Data     frameData `json:"data"`
+			ZIndex   int       `json:"zIndex"`
+		}{n.ID, n.Type, n.Position, frameData{Title: n.Data.Title, Color: n.Data.Color}, -1}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // Blueprint is the document: FlowJSON version 1, loadable by Flowit's
@@ -291,6 +336,9 @@ func (b *bpBuild) build() *Blueprint {
 	if bp.Edges == nil {
 		bp.Edges = []Edge{}
 	}
+	// Frames first: Flowit draws a node over the ones before it, and a frame
+	// is the background of its stage.
+	bp.Nodes = append(bp.Nodes, b.frames()...)
 	for _, n := range b.flow {
 		bp.Nodes = append(bp.Nodes, *n)
 	}
@@ -303,6 +351,85 @@ func (b *bpBuild) build() *Blueprint {
 		bp.Warnings = append(bp.Warnings, w.text)
 	}
 	return bp
+}
+
+// ---- frames ----
+
+// frameColors are Flowit comment colours (its schema's enum; the stage node's
+// "secondary" is not one). By position, so two neighbouring stages never share
+// one; a frame's colour is not part of what a proposal compares.
+var frameColors = []string{"blue", "green", "orange", "purple", "teal", "red"}
+
+// FrameID is the id of the frame of a stage: "<stage>/frame". A flow id is
+// "<stage>/<kind>:<name>" with "/" and ":" escaped in the stage, so its one
+// unescaped "/" is followed by a ":" after the kind; "frame" has none, and a
+// data node starts with "#". So no flow or data id is a frame id.
+func FrameID(stage string) string { return escapeID(stage) + "/frame" }
+
+// frames makes one comment node per stage, in the order of the code, and sets
+// ParentID: a flow node belongs to the frame of its stage (the stage node too),
+// a data node to the frame of the one stage everything it feeds lies in. The
+// input belongs to the whole run and stays outside, as does a value read in
+// two stages: inside one frame it would pull the other stage's wire across.
+func (b *bpBuild) frames() []BPNode {
+	var out []BPNode
+	seen := map[string]bool{}
+	for _, n := range b.flow {
+		st := n.Data.Stage
+		if st == "" {
+			continue
+		}
+		n.ParentID = FrameID(st)
+		if seen[st] {
+			continue
+		}
+		seen[st] = true
+		out = append(out, BPNode{ID: FrameID(st), Type: FrameType,
+			Data: BPData{Title: st, Color: frameColors[len(out)%len(frameColors)]}})
+	}
+	// What a data node feeds, by the data wires out of it: a flow node is in
+	// its stage, a data node in the stages of what it feeds in turn.
+	feeds := map[string][]string{}
+	for _, e := range b.edges {
+		if strings.HasPrefix(e.ID, "d:") {
+			feeds[e.Source] = append(feeds[e.Source], e.Target)
+		}
+	}
+	memo := map[string]map[string]bool{}
+	var stagesOf func(id string) map[string]bool
+	stagesOf = func(id string) map[string]bool {
+		if s, ok := memo[id]; ok {
+			return s
+		}
+		memo[id] = nil // data wires have no cycle; this only stops a broken one
+		s := map[string]bool{}
+		if n := b.byID[id]; n != nil && !strings.HasPrefix(id, "#") {
+			s[n.Data.Stage] = true
+		} else {
+			for _, t := range feeds[id] {
+				for st := range stagesOf(t) {
+					s[st] = true
+				}
+			}
+		}
+		memo[id] = s
+		return s
+	}
+	for _, n := range b.extra {
+		if n.Data.Kind == dataInput {
+			continue
+		}
+		s := stagesOf(n.ID)
+		if len(s) != 1 {
+			continue
+		}
+		for st := range s {
+			if st != "" {
+				n.ParentID = FrameID(st)
+			}
+		}
+	}
+	return out
 }
 
 // ---- exec half ----
