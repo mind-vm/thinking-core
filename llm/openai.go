@@ -305,6 +305,9 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue // one malformed frame shouldn't kill the stream
 		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return CompletionResponse{}, chunk.Error
+		}
 		if len(chunk.Choices) > 0 {
 			choice := chunk.Choices[0]
 			if delta := choice.Delta.Content; delta != "" {
@@ -362,6 +365,9 @@ type streamOptions struct {
 }
 
 type chatStreamChunk struct {
+	// Error is set on the frame a gateway sends instead of a completion
+	// when it refuses a request it already answered with 200.
+	Error   *StreamError `json:"error"`
 	Choices []struct {
 		Delta        replyMessage `json:"delta"`
 		FinishReason string       `json:"finish_reason"`
@@ -444,6 +450,23 @@ func (u *usage) fill(out *CompletionResponse) {
 	if u.PromptTokensDetails != nil {
 		out.CachedTokens = u.PromptTokensDetails.CachedTokens
 	}
+}
+
+// StreamError is an error the upstream reported inside a stream that had
+// already started with HTTP 200 — the way several gateways refuse a request
+// for quota or billing. It is returned rather than read as an empty turn so
+// the message (often the only thing that says what to fix) reaches the user.
+type StreamError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"`
+}
+
+func (e *StreamError) Error() string {
+	if code := fmt.Sprint(e.Code); e.Code != nil && code != "" {
+		return fmt.Sprintf("upstream error (%s): %s", code, e.Message)
+	}
+	return "upstream error: " + e.Message
 }
 
 type apiError struct {

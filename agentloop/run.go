@@ -323,8 +323,11 @@ func staleCodeCorrection(finish string) string {
 }
 
 // toolCallRe recognises the native tool-call formats models are trained
-// on — Qwen/Hermes XML, and function-call JSON — capturing the name.
-var toolCallRe = regexp.MustCompile(`<function=([A-Za-z_$][\w$.]*)>|<tool_call>\s*\{\s*"name"\s*:\s*"([A-Za-z_$][\w$.]*)"|"(?:name|function)"\s*:\s*"([A-Za-z_$][\w$.]*)"\s*,\s*"(?:arguments|parameters)"`)
+// on — Qwen/Hermes XML, function-call JSON, and the invoke-element markup
+// (DeepSeek's DSML, `<invoke name="…">` in function_calls) — capturing the
+// name. The invoke form matches with any tag prefix because DSML puts a
+// full-width-bar marker inside the tag.
+var toolCallRe = regexp.MustCompile(`<function=([A-Za-z_$][\w$.]*)>|<tool_call>\s*\{\s*"name"\s*:\s*"([A-Za-z_$][\w$.]*)"|"(?:name|function)"\s*:\s*"([A-Za-z_$][\w$.]*)"\s*,\s*"(?:arguments|parameters)"|<[^<>]*\binvoke\s+name="([A-Za-z_$][\w$.]*)"`)
 
 // correctionFor is the correction for a reply with no script. A reply that
 // tried to make a native tool call is told so by name, because the model
