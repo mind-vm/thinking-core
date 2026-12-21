@@ -229,6 +229,15 @@ type Config struct {
 	// prose-as-final.
 	RequireScript bool
 
+	// ReplyAdapter rewrites a reply that carries no script but a native
+	// tool call (DeepSeek's DSML, Qwen's XML, Hermes JSON, GLM, Kimi) into
+	// the script that call means, before the loop looks for one. The run
+	// then stores and replays the rewritten reply; the original stays in the
+	// step's ToolArgs. Nil leaves such a reply to RequireScript or to
+	// prose-as-final. NativeToolCalls knows every family this package has an
+	// adapter for.
+	ReplyAdapter ReplyAdapter
+
 	// Protocol replaces TextEmissionSystemPrompt at the head of the
 	// composed system prompt, for an agent that states the reply contract
 	// in its own words. The sandbox API is still appended after it.

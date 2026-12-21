@@ -23,6 +23,10 @@ is kept verbatim) and large data never appears in the context window twice.
 
 - **`agentloop`** — the reasoning loop itself: `Loop.Run` drives the
   rehydrate → prompt → execute → thread cycle for one user message.
+  `Config.ReplyAdapter` (`agentloop.NativeToolCalls`) runs the call a model
+  meant when it falls back to its native tool-call markup (DeepSeek DSML,
+  Qwen XML, Hermes JSON, GLM, Kimi) instead of writing a script; the CLI
+  turns it on.
 - **`sandbox`** — the goja-based JS executor and its built-in packs:
   `require`, `http`, `fetch` + `htmlToMarkdown`, `markdown` (structured
   parsing), `ai`/`aiJSON`, `help`, and skill discovery. Every host function

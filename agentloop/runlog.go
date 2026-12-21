@@ -46,10 +46,15 @@ const noTextArrived = "(no text arrived)"
 // the prose and data blocks around the fence, and Act needs the blocks.
 // Keeping the key `thought_signatures` keeps signaturesFrom working on it.
 type assistantTurnArgs struct {
-	ThoughtSignatures []string    `json:"thought_signatures,omitempty"`
-	Reply             string      `json:"reply,omitempty"`
-	CallTokens        *CallTokens `json:"call_tokens,omitempty"`
-	Kind              string      `json:"kind,omitempty"`
+	ThoughtSignatures []string `json:"thought_signatures,omitempty"`
+	Reply             string   `json:"reply,omitempty"`
+	// AdaptedFrom is the reply as the model sent it, when Config.ReplyAdapter
+	// rewrote it into Reply. It is evidence for a trace and never reaches a
+	// prompt: replaying it would show the model its own markup as a turn
+	// that worked.
+	AdaptedFrom string      `json:"adapted_from,omitempty"`
+	CallTokens  *CallTokens `json:"call_tokens,omitempty"`
+	Kind        string      `json:"kind,omitempty"`
 	// Script is a program run's script, on its user step only.
 	Script string `json:"script,omitempty"`
 	// ClockMs and Seed pin what the script's Date and Math.random read, so

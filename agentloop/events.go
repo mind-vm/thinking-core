@@ -7,6 +7,9 @@ package agentloop
 //
 //	user              user turn persisted; Content = message
 //	execute_js        agent emitted a JS block; Content = the JS source
+//	reply_adapted     Config.ReplyAdapter rewrote a native tool call into
+//	                  the script that follows; Content = that script;
+//	                  Args = {"reply"}, the reply as the model sent it
 //	execute_js_result a JS block finished; Content = textual result
 //	sandbox_event     a primitive emitted observability; Args carries
 //	                  the underlying sandbox.Event fields

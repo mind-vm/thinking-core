@@ -299,6 +299,9 @@ type runEnv struct {
 	model     string
 	sb        *sandbox.Sandbox
 	sysPrompt string
+	// fns are the sandbox's declared functions, read from its prompt the
+	// first time a reply needs adapting.
+	fns Functions
 
 	// prior is the conversation before this run, as the model sees it.
 	prior []llm.Message
@@ -660,4 +663,18 @@ func newRunID() string {
 		panic(fmt.Sprintf("agentloop: no entropy for a run id: %v", err))
 	}
 	return "run_" + hex.EncodeToString(b[:])
+}
+
+// functions is the sandbox's declared functions with their parameter names,
+// for Config.ReplyAdapter. Read from the prompt the model was given, so an
+// adapted call uses exactly the signature the model saw.
+func (env *runEnv) functions() Functions {
+	if env.fns == nil {
+		prompt := ""
+		if env.sb != nil {
+			prompt = env.sb.SystemPrompt()
+		}
+		env.fns = FunctionsFromPrompt(prompt)
+	}
+	return env.fns
 }
