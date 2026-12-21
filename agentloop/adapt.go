@@ -78,9 +78,19 @@ func (InvokeCalls) Adapt(reply string, fns Functions) (string, bool) {
 	if len(ms) == 0 {
 		return reply, false
 	}
-	calls := make([]nativeCall, 0, len(ms))
+	lines := make([]string, 0, len(ms))
 	for _, m := range ms {
 		c := nativeCall{name: reply[m[2]:m[3]]}
+		if scriptTools[strings.ToLower(c.name)] {
+			// The model "called" a tool that runs JavaScript: its body (or
+			// its one parameter) is the script it meant.
+			code, ok := invokedScript(reply[m[4]:m[5]])
+			if !ok {
+				return reply, false
+			}
+			lines = append(lines, code)
+			continue
+		}
 		for _, p := range invokeParamRe.FindAllStringSubmatch(reply[m[4]:m[5]], -1) {
 			raw, attrs := p[3], p[2]
 			switch {
@@ -90,9 +100,39 @@ func (InvokeCalls) Adapt(reply string, fns Functions) (string, bool) {
 				c.args = append(c.args, jsonOrString(p[1], raw))
 			}
 		}
-		calls = append(calls, c)
+		lines = append(lines, renderCall(c, fns))
 	}
-	return rewrite(reply, ms[0][0], ms[len(ms)-1][1], invokeOpenRe, invokeCloseRe, render(calls, fns)), true
+	return rewrite(reply, ms[0][0], ms[len(ms)-1][1], invokeOpenRe, invokeCloseRe, strings.Join(lines, "\n")), true
+}
+
+// scriptTools are the tool names a model reaches for when it means "run this
+// JavaScript"; there is no such tool here, the script itself is the turn.
+var scriptTools = map[string]bool{
+	"javascript": true, "js": true, "execute_js": true, "execute_javascript": true,
+	"run_javascript": true, "run_js": true, "code": true, "script": true,
+}
+
+var strayTagRe = regexp.MustCompile(`</?[^<>]*\bparameter\b[^<>]*>`)
+
+var anyFenceRe = regexp.MustCompile("(?s)```[A-Za-z]*\\s*\n(.*?)\n```")
+
+// invokedScript is the script inside a script tool's invoke: a fenced block,
+// else the value of its single parameter, else its bare body. It must compile.
+func invokedScript(body string) (string, bool) {
+	code := ""
+	if m := anyFenceRe.FindStringSubmatch(body); m != nil {
+		code = m[1]
+	} else if ps := invokeParamRe.FindAllStringSubmatch(body, -1); len(ps) == 1 {
+		code = ps[0][3]
+	} else if len(ps) == 0 {
+		// A bare body; DeepSeek leaves a closing parameter tag in it.
+		code = strayTagRe.ReplaceAllString(body, "")
+	}
+	code = strings.TrimSpace(code)
+	if code == "" || sandbox.ValidateModuleCode("adapted", code) != nil {
+		return "", false
+	}
+	return code, true
 }
 
 // QwenXML reads `<function=name><parameter=p>value</parameter></function>`,
@@ -164,30 +204,46 @@ func (HermesJSON) Adapt(reply string, fns Functions) (string, bool) {
 	return rewrite(reply, ms[0][0], ms[len(ms)-1][1], nil, nil, render(calls, fns)), true
 }
 
-// GLMToolCall reads GLM's `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`,
-// and the variant GLM falls into inside the same tags: plain JavaScript, often
-// with a stray </arg_value> left in. That variant is taken as the script only
-// when it compiles and starts with a call, so a tag around prose is left alone.
+// GLMToolCall reads what GLM puts in <tool_call> tags. That is either its
+// template's `name<arg_key>k</arg_key><arg_value>v</arg_value>`, or
+// JavaScript in one or several tags: often several opening tags and a single
+// closing one, with stray </arg_value> and </think> mixed in, and sometimes
+// call syntax with named arguments (`exec(argv: ["ls"])`). A segment that is
+// one call is rendered like any adapted call; any other segment is taken as
+// written, but only when it compiles and starts with a call, so the tags
+// around prose are left alone.
 type GLMToolCall struct{}
 
 var (
 	glmKVRe    = regexp.MustCompile(`(?s)<arg_key>\s*(.*?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>`)
-	glmTagRe   = regexp.MustCompile(`</?arg_(?:key|value)>`)
+	glmTagRe   = regexp.MustCompile(`</?(?:arg_key|arg_value|tool_call|think)>`)
 	jsCallStRe = regexp.MustCompile(`^[A-Za-z_$][\w$.]*\s*\(`)
+	// `exec argv:["ls"]`: the template's name and one argument, its tags lost.
+	glmBareKVRe = regexp.MustCompile(`(?s)^([A-Za-z_$][\w$.]*)\s+([A-Za-z_$][\w$]*)\s*:\s*(.+?)\s*$`)
+	namedArgRe  = regexp.MustCompile(`(?s)^\s*([A-Za-z_$][\w$]*)\s*:\s*(.+?)\s*$`)
 )
+
+const toolOpen, toolClose = "<tool_call>", "</tool_call>"
 
 // Adapt implements ReplyAdapter.
 func (GLMToolCall) Adapt(reply string, fns Functions) (string, bool) {
-	ms := toolCallRe2.FindAllStringSubmatchIndex(reply, -1)
-	if len(ms) == 0 {
+	first := strings.Index(reply, toolOpen)
+	if first < 0 {
 		return reply, false
 	}
+	// A reply may stop before its closing tag (the model ran into its stop
+	// token); every segment still has to read as a call, so prose that
+	// merely mentions the tag is not taken.
+	end := len(reply)
+	body := reply[first+len(toolOpen):]
+	if last := strings.LastIndex(reply, toolClose); last > first {
+		end, body = last+len(toolClose), reply[first+len(toolOpen):last]
+	}
 	var lines []string
-	for _, m := range ms {
-		body := reply[m[2]:m[3]]
-		if name, _, found := strings.Cut(body, "<arg_key>"); found {
-			c := nativeCall{name: strings.TrimSpace(name)}
-			for _, p := range glmKVRe.FindAllStringSubmatch(body, -1) {
+	for _, seg := range strings.Split(body, toolOpen) {
+		if name, _, found := strings.Cut(seg, "<arg_key>"); found {
+			c := nativeCall{name: strings.TrimSpace(glmTagRe.ReplaceAllString(name, ""))}
+			for _, p := range glmKVRe.FindAllStringSubmatch(seg, -1) {
 				c.args = append(c.args, jsonOrString(p[1], strings.TrimSpace(p[2])))
 			}
 			if c.name == "" {
@@ -196,13 +252,135 @@ func (GLMToolCall) Adapt(reply string, fns Functions) (string, bool) {
 			lines = append(lines, renderCall(c, fns))
 			continue
 		}
-		js := strings.TrimSpace(glmTagRe.ReplaceAllString(body, ""))
-		if !jsCallStRe.MatchString(js) || sandbox.ValidateModuleCode("adapted", js) != nil {
+		js := strings.TrimSpace(glmTagRe.ReplaceAllString(seg, ""))
+		if js == "" {
+			continue
+		}
+		line, ok := glmStatement(js, fns)
+		if !ok {
 			return reply, false
 		}
-		lines = append(lines, js)
+		lines = append(lines, line)
 	}
-	return rewrite(reply, ms[0][0], ms[len(ms)-1][1], nil, nil, strings.Join(lines, "\n")), true
+	if len(lines) == 0 {
+		return reply, false
+	}
+	return rewrite(reply, first, end, nil, nil, strings.Join(lines, "\n")), true
+}
+
+// glmStatement turns one segment into a line of script: a single call is
+// rendered (logged, named arguments placed by signature), anything else is
+// kept as written. Either way the line must compile.
+func glmStatement(js string, fns Functions) (string, bool) {
+	if m := glmBareKVRe.FindStringSubmatch(js); m != nil {
+		line := renderCall(nativeCall{name: m[1], args: []nativeArg{{name: m[2], raw: m[3], isJSON: true}}}, fns)
+		return line, sandbox.ValidateModuleCode("adapted", line) == nil
+	}
+	if !jsCallStRe.MatchString(js) {
+		return "", false
+	}
+	line := js
+	if name, inner, ok := singleCall(js); ok {
+		c := nativeCall{name: name}
+		named := true
+		parts := splitTop(inner)
+		for _, part := range parts {
+			m := namedArgRe.FindStringSubmatch(part)
+			if m == nil {
+				named = false
+				break
+			}
+			c.args = append(c.args, nativeArg{name: m[1], raw: m[2], isJSON: true})
+		}
+		switch {
+		case named && len(parts) > 0:
+			line = renderCall(c, fns)
+		case name == "answer" || name == "log":
+			line = name + "(" + inner + ");"
+		default:
+			line = "log(" + name + "(" + inner + "));"
+		}
+	}
+	if sandbox.ValidateModuleCode("adapted", line) != nil {
+		return "", false
+	}
+	return line, true
+}
+
+// singleCall reports whether js is exactly one call, `name(args)` with at most
+// trailing semicolons, and returns the name and the text between the
+// parentheses.
+func singleCall(js string) (name, inner string, ok bool) {
+	open := strings.IndexByte(js, '(')
+	name = strings.TrimSpace(js[:open])
+	closeAt := matchParen(js, open)
+	if closeAt < 0 || strings.Trim(js[closeAt+1:], "; \t\n") != "" {
+		return "", "", false
+	}
+	return name, js[open+1 : closeAt], true
+}
+
+// matchParen returns the index of the parenthesis closing the one at open,
+// skipping string literals, or -1.
+func matchParen(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"', '\'', '`':
+			i = skipString(s, i)
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				if c == ')' {
+					return i
+				}
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+// splitTop splits s on the commas that are not inside brackets or strings.
+func splitTop(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'', '`':
+			i = skipString(s, i)
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}
+
+// skipString returns the index of the quote closing the string literal that
+// starts at i, honouring backslash escapes; the end of s if it never closes.
+func skipString(s string, i int) int {
+	q := s[i]
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case q:
+			return j
+		}
+	}
+	return len(s) - 1
 }
 
 // KimiToolCall reads Kimi's section markup:

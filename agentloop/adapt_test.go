@@ -14,6 +14,7 @@ var workspaceFns = agentloop.Functions{
 	"writeFile": {"path", "content"},
 	"editFile":  {"path", "find", "replace", "opts"},
 	"glob":      {"pattern"},
+	"listDir":   {"path"},
 	"exec":      {"argv", "opts"},
 }
 
@@ -53,6 +54,17 @@ func TestNativeToolCalls(t *testing.T) {
 		{"deepseek dsml",
 			"<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"exec\">\n<｜DSML｜ parameter name=\"argv\" string=\"false\">[\"ls\", \"-la\"]</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
 			"```javascript\nlog(exec([\"ls\", \"-la\"]));\n```"},
+		// deepseek-v4.1-flash-1214 via the CLI: it "calls" a tool named
+		// javascript and puts the script in a fence inside the invoke.
+		{"dsml invoke of a javascript tool runs its code",
+			"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"javascript\">\n```\nlog(readFile(\"go.mod\"));\nlog(readFile(\"rpn.go\"));\n```\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+			"```javascript\nlog(readFile(\"go.mod\"));\nlog(readFile(\"rpn.go\"));\n```"},
+		{"dsml javascript tool with a stray closing parameter tag",
+			"<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"javascript\">\nlog(glob(\"**/*\"));\nlog(readFile(\"slug.go\"));\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+			"```javascript\nlog(glob(\"**/*\"));\nlog(readFile(\"slug.go\"));\n```"},
+		{"invoke of a code tool with the script as a parameter",
+			"<function_calls><invoke name=\"execute_js\"><parameter name=\"code\">const r = exec([\"go\", \"test\"]);\nlog(r.code);</parameter></invoke></function_calls>",
+			"```javascript\nconst r = exec([\"go\", \"test\"]);\nlog(r.code);\n```"},
 		{"dsml string params and an option",
 			"<｜DSML｜ invoke name=\"readFile\"><｜DSML｜ parameter name=\"path\" string=\"true\">a.go</｜DSML｜ parameter><｜DSML｜ parameter name=\"limit\" string=\"false\">20</｜DSML｜ parameter></｜DSML｜ invoke>",
 			"```javascript\nlog(readFile(\"a.go\", {\"limit\": 20}));\n```"},
@@ -74,6 +86,24 @@ func TestNativeToolCalls(t *testing.T) {
 		{"glm javascript inside tool_call, stray closing tag",
 			"<tool_call>exec([\"ls\"]) && log(exec([\"find\",\".\",\"-name\",\"*.go\"]).stdout)</arg_value></tool_call>",
 			"```javascript\nexec([\"ls\"]) && log(exec([\"find\",\".\",\"-name\",\"*.go\"]).stdout)\n```"},
+		// The next three are glm-5.3-flash replies as the agentloop CLI got
+		// them from Melious (2026-12-21): several opening tags and one
+		// closing, </think> mixed in, and call syntax with named arguments.
+		{"glm several tool_call tags, one closing, a bare call is logged",
+			"<tool_call>listDir()<tool_call>glob(\"**/*.go\")</think><tool_call>exec([\"go\", \"test\", \"./...\"])</arg_value></tool_call>",
+			"```javascript\nlog(listDir());\nlog(glob(\"**/*.go\"));\nlog(exec([\"go\", \"test\", \"./...\"]));\n```"},
+		{"glm named arguments in call syntax, prose kept",
+			"</think>I'll start by exploring the project structure.<tool_call>exec(argv: [\"ls\", \"-la\"])</arg_value></tool_call><tool_call>glob(pattern: \"**/*.go\")</arg_value></tool_call>",
+			"</think>I'll start by exploring the project structure.\n\n```javascript\nlog(exec([\"ls\", \"-la\"]));\nlog(glob(\"**/*.go\"));\n```"},
+		{"glm statements with stray semicolons",
+			"<tool_call>exec([\"ls\"]) && listDir();;</think><tool_call>exec([\"go\", \"test\", \"./...\"]);</arg_value></tool_call>",
+			"```javascript\nexec([\"ls\"]) && listDir();;\nlog(exec([\"go\", \"test\", \"./...\"]));\n```"},
+		{"glm reply that stops before the closing tag",
+			"<tool_call>listDir()<tool_call>glob('**/*.go')",
+			"```javascript\nlog(listDir());\nlog(glob('**/*.go'));\n```"},
+		{"glm name and one key: value without parentheses",
+			"<tool_call>exec argv:[\"go\",\"test\",\"./...\"]</arg_value></tool_call>",
+			"```javascript\nlog(exec([\"go\",\"test\",\"./...\"]));\n```"},
 		{"kimi",
 			"<|tool_calls_section_begin|><|tool_call_begin|>functions.readFile:0<|tool_call_argument_begin|>{\"path\": \"main.go\"}<|tool_call_end|><|tool_calls_section_end|>",
 			"```javascript\nlog(readFile(\"main.go\"));\n```"},
