@@ -290,6 +290,36 @@ func TestRun_RequireScript_NamesTheToolCall(t *testing.T) {
 	}
 }
 
+// TestRun_RequireScript_NamesAnInvokeToolCall: DeepSeek falls back to its
+// DSML tool-call markup (`<｜DSML｜ invoke name="exec">`), seen from
+// deepseek-v4.1-flash on Melious in 2026-12. Told only "no script", it sent
+// the same markup again until the corrections ran out; the named correction
+// is what tells it the call never ran.
+func TestRun_RequireScript_NamesAnInvokeToolCall(t *testing.T) {
+	for _, reply := range []string{
+		"<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"exec\">\n<｜DSML｜ parameter name=\"argv\" string=\"false\">[\"ls\", \"-la\"]</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+		"<function_calls>\n<invoke name=\"exec\">\n<parameter name=\"argv\">[\"ls\"]</parameter>\n</invoke>\n</function_calls>",
+	} {
+		fake := newFakeLLM("fake",
+			llm.CompletionResponse{Content: reply},
+			llm.CompletionResponse{Content: "DONE\nok"},
+		)
+		sessions := newMemorySessions()
+		sessions.put("s1", agentloop.Session{ID: "s1"})
+		loop := agentloop.New(agentloop.Config{
+			LLM: fake, Sessions: sessions, Steps: newMemorySteps(),
+			SandboxBuilder: emptyBuilder{}, RequireScript: true,
+		})
+		if _, err := loop.Run(context.Background(), agentloop.RunRequest{SessionID: "s1", Message: "hi"}); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		msgs := fake.Calls()[1].Messages
+		if last := msgs[len(msgs)-1].Content; !strings.Contains(last, "tool call to `exec`") || !strings.Contains(last, "inside one ```javascript block") {
+			t.Errorf("correction for %q = %q", reply, last)
+		}
+	}
+}
+
 // TestRun_RequireScript_CorrectsACopiedPlaceholder: a reply that copies
 // the elided-script marker is not run as a no-op turn; the model is told
 // what it copied and asked for the next script.
