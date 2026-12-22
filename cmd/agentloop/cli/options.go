@@ -430,7 +430,13 @@ func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, ses
 		Policy: o.policy(),
 		// Open models fall back to their native tool-call markup; running
 		// the call they meant beats correcting them, which DeepSeek ignores.
-		ReplyAdapter:  agentloop.NativeToolCalls,
+		ReplyAdapter: agentloop.NativeToolCalls,
+		// A CLI run works in a workspace, so a reply with no script is a
+		// model describing work it has not done; accepted as the answer it
+		// reads as success. Correcting it costs a plain question one turn
+		// (the model wraps its answer in answer()), which is the cheaper
+		// mistake.
+		RequireScript: true,
 		Model:         o.model,
 		MaxIterations: o.maxSteps,
 		RunTimeout:    o.timeout,
