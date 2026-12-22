@@ -635,6 +635,11 @@ func (f *fakeLLM) Stream(ctx context.Context, req llm.CompletionRequest, onChunk
 	if err == nil && onChunk != nil && resp.Content != "" {
 		onChunk(resp.Content)
 	}
+	if err == nil && req.OnToolCall != nil {
+		for i, c := range resp.ToolCalls {
+			req.OnToolCall(llm.ToolCallDelta{Index: i, Name: c.Name, Arguments: c.Arguments})
+		}
+	}
 	return resp, err
 }
 

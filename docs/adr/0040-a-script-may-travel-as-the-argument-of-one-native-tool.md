@@ -79,9 +79,10 @@ stays out of the prompt, and small models that can use it.
 - Native calls fail in ways text cannot: a host could not parse gpt-oss's
   arguments and returned HTTP 400 in 4 of 24 gpt-oss runs. The client's existing
   fallback from `Stream` to `Complete` is one retry; after that the run fails.
-- Nothing streams. Script text arrives as argument deltas, which `onChunk` does
-  not carry, and prose cannot be told from a final answer until the reply ends.
-  A UI that shows code as it is written needs that added.
+- The reply does not stream: prose cannot be told from a final answer until the
+  reply ends. The script does, as `script_chunk` events, from the argument
+  deltas `llm.CompletionRequest.OnToolCall` reports. How live that is depends
+  on the host: on Melious, GLM's arrive in many pieces and DeepSeek's in one.
 
 ## Build order and gate
 
@@ -102,7 +103,7 @@ tasks, with the CLI's two guard rules on
 `tool` for them when `--channel` is not given. For GLM that rests on both rounds
 together (98 of 100 against 97); in the larger one alone it solved 74 of 76
 against 76. The data tasks ran only on the bench's own agent, not on the real
-loop. `--json-stream` and `serve` stay on text, because nothing streams on
+loop. `--json-stream` and `serve` stay on text, because the reply does not stream on
 `tool`; `--replay` follows the tape.
 
 ## What would change our mind

@@ -103,7 +103,7 @@ func (o *options) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&o.resume, "continue", false, "resume the most recently updated session")
 	fs.BoolVar(&o.ephemeral, "ephemeral", false, "keep this session in memory only — nothing is written to the database")
 	fs.BoolVar(&o.asJSON, "json", false, "emit newline-delimited JSON events on stdout")
-	fs.BoolVar(&o.jsonStream, "json-stream", false, "in --json mode, also emit response_chunk events")
+	fs.BoolVar(&o.jsonStream, "json-stream", false, "in --json mode, also emit response_chunk events (script_chunk with --channel tool)")
 	fs.BoolVar(&o.quiet, "quiet", false, "suppress the live activity stream on stderr")
 	fs.StringVar(&o.approve, "approve", "", "how to answer permission prompts: prompt, auto, or deny (default: prompt at a terminal, deny otherwise)")
 	fs.BoolVar(&o.noNetwork, "no-network", false, "remove fetch() and require('http') — the agent can read the workspace but cannot send it anywhere")
@@ -660,8 +660,8 @@ func (o *options) defaultChannel(client llm.Client) string {
 		}
 		return "text"
 	}
-	// The tool channel emits no response_chunk yet, and --json-stream asks
-	// for exactly those.
+	// The tool channel streams the script (script_chunk) but not the reply,
+	// and a consumer of --json-stream was promised response_chunk.
 	if o.jsonStream {
 		return "text"
 	}

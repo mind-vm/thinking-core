@@ -213,8 +213,8 @@ type Config struct {
 	// backend. Build one with redact.FromSecrets over the secret
 	// values your capabilities can return this session.
 	//
-	// One trade-off: setting this suppresses "response_chunk" events
-	// (live token-by-token streaming). A secret can split across two
+	// One trade-off: setting this suppresses "response_chunk" and
+	// "script_chunk" events (live token-by-token streaming). A secret can split across two
 	// chunk boundaries with neither chunk containing the whole value to
 	// match against, so per-chunk redaction can't be made safe — the
 	// complete, redacted text still arrives via the terminal "response"

@@ -417,16 +417,16 @@ func (p *Player) Remaining() int {
 }
 
 func (p *Player) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
-	return p.play(ctx, req, nil)
+	return p.play(ctx, req, nil, false)
 }
 
 // Stream delivers the recorded reply as one chunk: the tape keeps what the
 // model said, not how the network cut it up.
 func (p *Player) Stream(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
-	return p.play(ctx, req, onChunk)
+	return p.play(ctx, req, onChunk, true)
 }
 
-func (p *Player) play(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
+func (p *Player) play(ctx context.Context, req llm.CompletionRequest, onChunk func(string), streamed bool) (llm.CompletionResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return llm.CompletionResponse{}, err
 	}
@@ -443,6 +443,11 @@ func (p *Player) play(ctx context.Context, req llm.CompletionRequest, onChunk fu
 	resp := e.Response.completion()
 	if onChunk != nil && resp.Content != "" {
 		onChunk(resp.Content)
+	}
+	if req.OnToolCall != nil && streamed {
+		for i, c := range resp.ToolCalls {
+			req.OnToolCall(llm.ToolCallDelta{Index: i, Name: c.Name, Arguments: c.Arguments})
+		}
 	}
 	return resp, nil
 }

@@ -33,7 +33,7 @@ import (
 // camelCase throughout; translating once here is cheaper than a client that
 // has to know which half of a payload came from where.
 type Event struct {
-	Type    string         `json:"type" doc:"user, execute_js, execute_js_result, sandbox_event, data_update, compacted, budget_trimmed, response, response_chunk, input_request, warning, error, done"`
+	Type    string         `json:"type" doc:"user, execute_js, execute_js_result, sandbox_event, data_update, compacted, budget_trimmed, response, response_chunk, script_chunk, input_request, warning, error, done"`
 	Content string         `json:"content,omitempty"`
 	Tool    string         `json:"tool,omitempty"`
 	Args    map[string]any `json:"args,omitempty"`

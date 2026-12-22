@@ -338,3 +338,30 @@ func TestToolChannel_SecretsStayOutOfReplayedCalls(t *testing.T) {
 		t.Errorf("a secret went back to the model:\n%s", s)
 	}
 }
+
+// The script is shown as it is written and before it runs, and not at all
+// when a Redactor is set: a secret can be cut in two by a chunk.
+func TestToolChannel_StreamsTheScript(t *testing.T) {
+	for _, secret := range []string{"", "s3cret-value"} {
+		r := toolRig(llm.CompletionResponse{ToolCalls: call("a", `{"code":"answer('hi')"}`)})
+		if secret != "" {
+			r.cfg.Redactor = redact.FromSecrets(map[string]string{"KEY": secret})
+		}
+		var got []string
+		_, err := r.loop().Run(context.Background(), agentloop.RunRequest{SessionID: "s1", Message: "go", OnEvent: func(e agentloop.RunEvent) {
+			if e.Type == "script_chunk" || e.Type == "execute_js" {
+				got = append(got, e.Type+" "+e.Content)
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"script_chunk answer('hi')", "execute_js answer('hi')"}
+		if secret != "" {
+			want = want[1:]
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("secret %q: events %q, want %q", secret, got, want)
+		}
+	}
+}

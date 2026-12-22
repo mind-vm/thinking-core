@@ -505,7 +505,7 @@ of the two places that take it:
   the judge and store it in the run.
 
 **One trade-off in `Config.Redactor`:** setting it suppresses
-`"response_chunk"` events — live token-by-token streaming. A secret value
+`"response_chunk"` and `"script_chunk"` events — live token-by-token streaming. A secret value
 can split across two chunk boundaries with neither chunk containing the
 whole substring to redact against, so per-chunk redaction can't be made
 safe. The complete, redacted text still arrives via the terminal

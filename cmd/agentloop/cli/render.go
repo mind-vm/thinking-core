@@ -198,7 +198,7 @@ type jsonRenderer struct {
 	out    io.Writer
 	errOut io.Writer
 
-	// chunks includes response_chunk events. Off by default: the
+	// chunks includes response_chunk and script_chunk events. Off by default: the
 	// terminal "response" event carries the complete answer, chunks can
 	// outnumber every other event combined, and a run configured with a
 	// Redactor suppresses them entirely — so a consumer cannot depend on
@@ -207,7 +207,7 @@ type jsonRenderer struct {
 }
 
 func (j *jsonRenderer) event(evt agentloop.RunEvent) {
-	if evt.Type == "response_chunk" && !j.chunks {
+	if (evt.Type == "response_chunk" || evt.Type == "script_chunk") && !j.chunks {
 		return
 	}
 	j.write(evt, evt.Type)
