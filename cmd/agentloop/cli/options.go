@@ -187,6 +187,17 @@ func answerCheck(w *ext.ChangeWatch) func(context.Context, agentloop.AnswerCheck
 	return func(context.Context, agentloop.AnswerCheckInput) (string, error) { return w.Hint(), nil }
 }
 
+// proseCheck does the same for a run that ends in text, which on the tool
+// channel two in five do, and holds a text that announces more work.
+func proseCheck(w *ext.ChangeWatch, canExec bool) func(context.Context, agentloop.AnswerCheckInput) (string, error) {
+	return func(_ context.Context, in agentloop.AnswerCheckInput) (string, error) {
+		if hint := w.Hint(); hint != "" && canExec {
+			return hint, nil
+		}
+		return ext.UnfinishedHint(in.Answer), nil
+	}
+}
+
 // policy is the Policy for this invocation.
 //
 // The loop installs a zero-value DefaultPolicy when none is configured,
@@ -435,6 +446,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 		// Without exec there is no way to check, so asking for it is noise.
 		cfg.AnswerCheck = answerCheck(unchecked)
 	}
+	cfg.ProseCheck = proseCheck(unchecked, !o.noExec)
 	sess.loop = agentloop.New(cfg)
 	built = true
 	return sess, nil

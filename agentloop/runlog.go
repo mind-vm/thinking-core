@@ -29,6 +29,7 @@ const (
 	correctionEmpty     = "empty"
 	correctionNoScript  = "no_script"
 	correctionStaleCode = "stale_code"
+	correctionProse     = "prose_check"
 )
 
 // kindProgram marks a run whose script the host supplied (StepRequest.Script).
@@ -230,6 +231,8 @@ func viewRun(run []RunStep) runView {
 				v.emptyRetries++
 			case correctionNoScript, correctionStaleCode:
 				v.proseRetries++
+			case correctionProse:
+				v.answerCorrections++
 			}
 		case "execute_js_result":
 			a := decodeResultArgs(s.ToolArgs)

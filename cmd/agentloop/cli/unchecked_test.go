@@ -79,3 +79,27 @@ func TestAnExistingFileIsNotOverwrittenUnread(t *testing.T) {
 		t.Errorf("old.txt = %q: overwritten by a run that never read it", got)
 	}
 }
+
+// On the tool channel many runs end in text. The same two gaps are there: a
+// change nobody ran anything on, and a plan taken for an answer.
+func TestATextEndingIsCheckedToo(t *testing.T) {
+	w := &ext.ChangeWatch{}
+	check := proseCheck(w, true)
+	ask := func(text string) string {
+		hint, err := check(context.Background(), agentloop.AnswerCheckInput{Answer: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hint
+	}
+	if hint := ask("All done."); hint != "" {
+		t.Errorf("a finished run was held: %q", hint)
+	}
+	if hint := ask("Let's implement."); hint == "" {
+		t.Error("a plan was taken for the answer")
+	}
+	w.Wrote(context.Background(), "a.go")
+	if hint := ask("All done."); !strings.Contains(hint, "a.go") {
+		t.Errorf("hint = %q, want the unchecked file", hint)
+	}
+}

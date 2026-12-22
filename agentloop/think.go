@@ -291,6 +291,16 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 		if mustScript {
 			return l.failThink(ctx, env, ErrNoScript.Error(), ErrNoScript)
 		}
+		if hint := l.checkProse(ctx, env, view, replyText); hint != "" {
+			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "reply had no script and was not accepted as the answer", Args: map[string]any{"reply": replyText}})
+			if err := l.write(ctx, env, RunStep{
+				StepType: StepTypeCorrection, Content: proseCorrectionNotice + hint,
+				ToolArgs: l.turnArgs(correctionProse, replyText, sigs, spent),
+			}); err != nil {
+				return StepResult{Outcome: OutcomeContinue}, err
+			}
+			return cont, nil
+		}
 		// Model answered directly without a fence or a DONE marker. Treat
 		// the whole reply as the final response rather than looping
 		// pointlessly.
@@ -334,6 +344,45 @@ func (l *loop) failThink(ctx context.Context, env *runEnv, content string, err e
 // an accepted answer() share it. sigs are the thought signatures of the
 // reply text is, when text is the model's own reply rather than output a
 // script printed.
+// checkProse asks Config.ProseCheck about a final reply without a script and
+// returns the hint to send back, empty when the reply stands.
+func (l *loop) checkProse(ctx context.Context, env *runEnv, view runView, reply string) string {
+	if l.cfg.ProseCheck == nil {
+		return ""
+	}
+	hint, err := l.cfg.ProseCheck(ctx, AnswerCheckInput{Request: env.req, Answer: reply, State: env.state})
+	return l.judgeAnswer(env, view, view.iter+1, hint, err)
+}
+
+// judgeAnswer bounds what an answer check may do: it returns the hint when
+// the run is to go on, and otherwise reports what stays unresolved. used is how
+// many of MaxIterations are spent, the reply being judged included.
+func (l *loop) judgeAnswer(env *runEnv, view runView, used int, hint string, err error) string {
+	limit := l.cfg.MaxAnswerCorrections
+	if limit == 0 {
+		limit = 1
+	}
+	warn := ""
+	switch {
+	case err != nil:
+		// A broken checker must not make every run fail: the answer
+		// stands and the failure is surfaced instead.
+		warn = "answer check failed, answer accepted unchecked: " + redactErr(l.cfg.Redactor, err).Error()
+	case strings.TrimSpace(hint) == "":
+		return ""
+	case (limit > 0 && view.answerCorrections >= limit) || used >= l.cfg.MaxIterations:
+		// Out of corrections, or no turn left to act on the hint: accept,
+		// but do not drop what the app found.
+		warn = "answer accepted with an unresolved check: " + hint
+	default:
+		return hint
+	}
+	warn = l.cfg.Redactor.Apply(warn)
+	env.answerWarnings = append(env.answerWarnings, warn)
+	l.emit(env.req.OnEvent, RunEvent{Type: "warning", Content: warn})
+	return ""
+}
+
 func (l *loop) respond(ctx context.Context, env *runEnv, text string, sigs []string, spent CallTokens) (StepResult, error) {
 	if err := l.write(ctx, env, RunStep{
 		StepType:         "response",
