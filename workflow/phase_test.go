@@ -180,10 +180,14 @@ func TestSleepSchedulesTheWakeUp(t *testing.T) {
 		t.Fatalf("a sleeping agent must carry its wake-up and its suspension: %+v", sl)
 	}
 	var scheduled time.Time
+	// By its time and not by the state "scheduled", which lasts only as long
+	// as the sleep: a runner that stalls for that long never sees it, and the
+	// row keeps its time after the job ran.
 	eventually(t, "the wake-up job to be scheduled", wait, func() bool {
 		err := r.pool.QueryRow(context.Background(),
-			`SELECT scheduled_at FROM river_job WHERE kind = 'agent_phase' AND state = 'scheduled' AND args->>'agent_id' = $1`, ag.ID).Scan(&scheduled)
-		return err == nil
+			`SELECT scheduled_at FROM river_job WHERE kind = 'agent_phase' AND args->>'agent_id' = $1
+			 ORDER BY scheduled_at DESC LIMIT 1`, ag.ID).Scan(&scheduled)
+		return err == nil && scheduled.After(sl.WakeAt.Add(-500*time.Millisecond))
 	})
 	if d := scheduled.Sub(*sl.WakeAt); d < -time.Millisecond || d > time.Millisecond {
 		t.Fatalf("job scheduled at %s, agent wakes at %s", scheduled, sl.WakeAt)
