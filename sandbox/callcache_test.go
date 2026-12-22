@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -271,5 +272,47 @@ func TestCallRecordAnswers(t *testing.T) {
 	marker := CallRecord{Name: "v", Result: json.RawMessage("null")}
 	if !marker.Answers(Call{Name: "v", Class: Write, Sensitive: true, Args: []any{"whatever"}}) {
 		t.Error("a Sensitive Write's marker records no arguments, so only its name can differ")
+	}
+}
+
+// A call validates against the world before it runs, and running it changes
+// that world: an edit's text is gone once the edit is made. When a later
+// suspension re-runs the script, the call is answered from the cache, and
+// Validate must be able to tell, or it refuses the replay of an edit that
+// succeeded and the script never reaches the call it stopped at. The CLI met
+// this as two editFile calls in one script. Validate still runs on the
+// replay: a migration check relies on it reading what is true now.
+func TestValidateSeesAReplayedCall(t *testing.T) {
+	cache := NewMemoryCallCache()
+	s := New(SleepPack())
+	s.SetSession(Session{ID: "sess", Seq: 1})
+	s.SetReplayCache(cache)
+	var seen []bool
+	edited, runs := false, 0
+	s.Func(FuncSpec{
+		Name: "edit", Class: Write,
+		Validate: func(c Call) error {
+			seen = append(seen, c.Replayed())
+			if edited && !c.Replayed() {
+				return errors.New("edit: the file does not contain that text")
+			}
+			return nil
+		},
+		Handler: func(c Call) (any, error) {
+			runs++
+			edited = true
+			return 1, nil
+		},
+	})
+	for i := 0; i < 2; i++ {
+		if _, _, err := exec(s, `edit("a"); sleep(5000)`); !errors.As(err, new(*Suspension)) {
+			t.Fatalf("run %d: %v, want the script to reach sleep() again", i+1, err)
+		}
+	}
+	if runs != 1 {
+		t.Errorf("the edit ran %d times, want 1", runs)
+	}
+	if fmt.Sprint(seen) != "[false true]" {
+		t.Errorf("Validate saw Replayed() = %v, want [false true]", seen)
 	}
 }

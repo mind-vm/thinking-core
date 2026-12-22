@@ -568,3 +568,30 @@ func TestFetchPackFunctionsAreUntrusted(t *testing.T) {
 		}
 	}
 }
+
+// A Go map reaches goja as a wrapper that enumerates in Go's random map
+// order, so the same exec() result serialised twice came out in different
+// key orders. Every prompt that carries such a result then differs between
+// two runs of the same work: a replay parts from its tape there, and the
+// provider's prompt cache misses. The gate hands scripts plain objects with
+// sorted keys instead, at every depth.
+func TestHostResultsKeepAStableKeyOrder(t *testing.T) {
+	const want = `{"code":0,"nested":{"a":[{"x":1,"y":2}],"b":{"k":"v","z":true}},"stderr":"","stdout":"ok","timedOut":false}` + "\n" +
+		`code,nested,stderr,stdout,timedOut`
+	for i := 0; i < 20; i++ {
+		s := New()
+		s.Func(FuncSpec{Name: "r", Class: Read, Handler: func(c Call) (any, error) {
+			return map[string]any{
+				"stdout": "ok", "stderr": "", "code": 0, "timedOut": false,
+				"nested": map[string]any{"b": map[string]string{"z": "", "k": "v"}, "a": []any{map[string]any{"y": 2, "x": 1}}},
+			}, nil
+		}})
+		out, _, err := exec(s, `const v = r(); v.nested.b.z = true; log(JSON.stringify(v)); log(Object.keys(v).join(","))`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(out); got != want {
+			t.Fatalf("run %d:\n%s\nwant\n%s", i, got, want)
+		}
+	}
+}

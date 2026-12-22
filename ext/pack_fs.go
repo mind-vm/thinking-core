@@ -162,7 +162,7 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				Simulate:  w.simulateFor("writeFile"),
 				Class:     sandbox.Write,
 				Targets:   w.mutationTargets,
-				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateWrite(c.String(0)) },
+				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateWrite(c.String(0), c.Replayed()) },
 				Ask:       askToModify,
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
@@ -171,11 +171,13 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				},
 			},
 			{
-				Name:      "editFile",
-				Simulate:  w.simulateFor("editFile"),
-				Class:     sandbox.Write,
-				Targets:   w.mutationTargets,
-				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateEdit(c.String(0), c.String(1), c.Map(3)) },
+				Name:     "editFile",
+				Simulate: w.simulateFor("editFile"),
+				Class:    sandbox.Write,
+				Targets:  w.mutationTargets,
+				Validate: func(c sandbox.Call) error {
+					return w.runFor(c).validateEdit(c.String(0), c.String(1), c.Map(3), c.Replayed())
+				},
 				Ask:       askToModify,
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
