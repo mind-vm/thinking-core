@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -321,5 +322,33 @@ func TestRefusedExecDoesNotRun(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a refused command ran anyway")
+	}
+}
+
+// One yes is for one command as the person saw it. What else a call can set
+// about it changes what runs, so it is shown and asked about again.
+func TestAnExecGrantCoversExactlyWhatWasShown(t *testing.T) {
+	approver := &recordingApprover{answer: true}
+	sb, dir := execAt(t, ext.ExecOptions{}, sandbox.DefaultPolicy{}, approver)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, sb, `
+		exec(["true", "a", "b"]);
+		exec(["true", "a", "b"], {timeoutMs: 5000, env: {}, cwd: ""});
+		exec(["true", "a b"]);
+		exec(["true", "a", "b"], {cwd: "sub"});
+		exec(["true", "a", "b"], {env: {Z: "1", PATH: "/usr/bin:/bin"}});
+		exec(["true", "a", "b"], {env: {PATH: "/usr/bin:/bin", Z: "1"}});
+		exec(["true", "a", "b"], {input: "x"});`)
+	want := []string{
+		"Allow the agent to run: true a b",
+		"Allow the agent to run: true a b",
+		`Allow the agent to run: true a b with {"cwd":"sub"}`,
+		`Allow the agent to run: true a b with {"env":{"PATH":"/usr/bin:/bin","Z":"1"}}`,
+		`Allow the agent to run: true a b with {"input":"x"}`,
+	}
+	if !slices.Equal(approver.asked, want) {
+		t.Errorf("asked:\n%s\nwant:\n%s", strings.Join(approver.asked, "\n"), strings.Join(want, "\n"))
 	}
 }

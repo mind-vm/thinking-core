@@ -2,12 +2,14 @@ package ext
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/dop251/goja"
 
@@ -163,8 +165,8 @@ declare function exec(argv: string[], opts?: {
 				}
 				return nil
 			},
-			Ask:      func(c sandbox.Call) string { return "Allow the agent to run: " + execDisplay(c) },
-			GrantKey: execDisplay,
+			Ask:      func(c sandbox.Call) string { return "Allow the agent to run: " + execDisplay(c) + execOptions(c) },
+			GrantKey: execKey,
 			Handler: func(c sandbox.Call) (any, error) {
 				return x.exec(c.Arg(0), c.Map(1)), nil
 			},
@@ -178,6 +180,57 @@ func execDisplay(c sandbox.Call) string {
 		return ""
 	}
 	return c.Targets[1]
+}
+
+// execKey is what one yes covers: this command with these options. Joined by
+// spaces, ["rm", "a b"] and ["rm", "a", "b"] read the same, so an argv whose
+// edges the spaces hide is keyed as written.
+func execKey(c sandbox.Call) string {
+	key := execDisplay(c)
+	argv, _ := c.Arg(0).([]any)
+	for _, a := range argv {
+		if s, _ := a.(string); s == "" || strings.ContainsFunc(s, unicode.IsSpace) {
+			b, err := json.Marshal(argv)
+			if err == nil {
+				key = string(b)
+			}
+			break
+		}
+	}
+	return key + execOptions(c)
+}
+
+// execOptions is the part of a call's options that decides what the command
+// does, empty for a call without any. The person has to see it and a grant
+// has to cover it: `go test` with another PATH, directory or input is not the
+// command an earlier yes was for. timeoutMs only decides when it is stopped.
+func execOptions(c sandbox.Call) string {
+	opts := map[string]any{}
+	for _, name := range []string{"cwd", "env", "input"} {
+		switch v := c.Map(1)[name].(type) {
+		case nil:
+		case string:
+			if v != "" {
+				opts[name] = v
+			}
+		case map[string]any:
+			if len(v) > 0 {
+				opts[name] = v
+			}
+		default:
+			opts[name] = v
+		}
+	}
+	if len(opts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b) // sorts keys, so one set of options is one key
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(opts); err != nil {
+		return fmt.Sprintf(" with %v", opts)
+	}
+	return " with " + strings.TrimSpace(b.String())
 }
 
 type execer struct {
