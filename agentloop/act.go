@@ -156,30 +156,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	}
 	if answered && l.cfg.AnswerCheck != nil {
 		hint, checkErr := l.cfg.AnswerCheck(ctx, AnswerCheckInput{Request: req, Answer: answerText, State: env.state, Logs: logs})
-		limit := l.cfg.MaxAnswerCorrections
-		if limit == 0 {
-			limit = 1
-		}
-		warn := ""
-		switch {
-		case checkErr != nil:
-			// A broken checker must not make every run fail: the answer
-			// stands and the failure is surfaced instead.
-			warn = "answer check failed, answer accepted unchecked: " + redactErr(l.cfg.Redactor, checkErr).Error()
-		case strings.TrimSpace(hint) == "":
-		case (limit > 0 && view.answerCorrections >= limit) || iter+1 >= l.cfg.MaxIterations:
-			// Out of corrections, or no turn left to act on the hint:
-			// accept, but do not drop what the app found.
-			warn = "answer accepted with an unresolved check: " + hint
-		default:
+		if hint = l.judgeAnswer(env, view, iter+1, hint, checkErr); hint != "" {
 			result.AnswerCorrected = true
 			answered = false
 			resultContent += answerCorrectionNotice + hint
-		}
-		if warn != "" {
-			warn = l.cfg.Redactor.Apply(warn)
-			env.answerWarnings = append(env.answerWarnings, warn)
-			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warn})
 		}
 	}
 	if l.cfg.BudgetNotice && l.cfg.MaxIterations-iter-1 == 2 {

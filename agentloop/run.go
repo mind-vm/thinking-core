@@ -279,8 +279,16 @@ type Config struct {
 	//
 	// It runs after the held-answer rule (an answer held for unread logs
 	// never reaches it) and only for answer(), not for done()/exit() or a
-	// reply without a script. Optional; nil keeps answer() final.
+	// reply without a script (see ProseCheck). Optional; nil keeps answer() final.
 	AnswerCheck func(ctx context.Context, in AnswerCheckInput) (hint string, err error)
+
+	// ProseCheck is AnswerCheck for a run that ends without answer(): with a
+	// reply that has no script, taken as the final text. It is apart because
+	// that text may be no answer at all. A model that plans aloud ("Now let
+	// me design the fix: …") and forgets the call has ended its run in the
+	// middle of the work, and it reads as completed. Optional; nil takes the
+	// reply as it is. It shares MaxAnswerCorrections with AnswerCheck.
+	ProseCheck func(ctx context.Context, in AnswerCheckInput) (hint string, err error)
 
 	// MaxAnswerCorrections bounds how many times AnswerCheck may send a
 	// run back. Zero means 1; negative means unlimited, still bounded by
@@ -309,6 +317,9 @@ type AnswerCheckInput struct {
 // say that the app, not the model, found the problem, so the model fixes
 // the answer instead of arguing with its own earlier turn.
 const answerCorrectionNotice = "\n\nNOTICE: answer() was not accepted, so the task is still open: the application checked your answer and found a problem to fix. "
+
+// proseCorrectionNotice is the same for a reply without a script.
+const proseCorrectionNotice = "NOTICE: your reply called nothing and was not accepted as the final answer, so the task is still open. "
 
 // maxProseRetries bounds how many times a RequireScript loop corrects a
 // reply that carried no script before failing the run.
