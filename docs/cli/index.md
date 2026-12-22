@@ -157,6 +157,7 @@ the agent is told so.
 | `--allow-exec go,git` | run these commands without asking |
 | `--no-exec` | remove `exec()` entirely |
 | `--no-network` | remove `fetch()` and `require('http')` |
+| `--channel tool` | take scripts as native tool calls instead of code blocks (default `text`); needs a model and host that support them |
 | `--approve deny` | refuse every permission request |
 | `--ephemeral` | record nothing |
 

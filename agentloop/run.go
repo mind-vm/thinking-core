@@ -229,6 +229,17 @@ type Config struct {
 	// prose-as-final.
 	RequireScript bool
 
+	// Channel is how the model sends its scripts: as a fenced block in the
+	// reply (ChannelText, the zero value) or as the argument of a native
+	// tool (ChannelTool). It is a choice per model and not a seam, because
+	// the prompt, the parsing and the replayed history have to agree on it.
+	//
+	// On ChannelTool earlier scripts of a run stay in the prompt instead of
+	// being elided, so the provider's cached prefix survives; set
+	// ContextBudget to bound a long run. A reply without a call ends the
+	// run, under RequireScript only once a script has run.
+	Channel Channel
+
 	// ReplyAdapter rewrites a reply that carries no script but a native
 	// tool call (DeepSeek's DSML, Qwen's XML, Hermes JSON, GLM, Kimi) into
 	// the script that call means, before the loop looks for one. The run

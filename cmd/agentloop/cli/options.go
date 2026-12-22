@@ -78,6 +78,9 @@ type options struct {
 	mcpSpecs  []MCPSpec
 	mcpGrants []string
 
+	// channel is how scripts travel, "text" or "tool"; see channelFor.
+	channel string
+
 	// record and replay name a tape (see llm/tape): record appends every
 	// model call of the run to it, replay answers the run from it instead
 	// of a provider.
@@ -108,6 +111,7 @@ func (o *options) bind(fs *flag.FlagSet) {
 	fs.Var(&o.mcp, "mcp", "an MCP server whose tools become functions: name=command args... (stdio) or name=https://url; repeatable")
 	fs.StringVar(&o.allowMCP, "allow-mcp", "", "comma-separated --mcp server names whose tools may change things without asking")
 	fs.BoolVar(&o.allowShell, "dangerously-allow-shell", false, "let exec() take a shell string as well as an argv array")
+	fs.StringVar(&o.channel, "channel", "text", "how the model sends its scripts: text (a code block in the reply) or tool (a native tool call; the model and its host must support them)")
 	fs.StringVar(&o.record, "record", "", "append every model call to this tape file (JSONL), to replay the run later")
 	fs.StringVar(&o.replay, "replay", "", "answer model calls from this tape file instead of a provider; fails on a call the tape does not hold")
 }
@@ -121,6 +125,9 @@ func (o *options) resolve() error {
 			return fmt.Errorf("cannot determine the working directory: %w", err)
 		}
 		o.cwd = wd
+	}
+	if _, err := channelFor(o.channel); err != nil {
+		return err
 	}
 	if o.record != "" && o.replay != "" {
 		return errors.New("--record and --replay are two different runs: record against a provider, replay without one")
@@ -486,8 +493,10 @@ func (o *options) sized() bool { return o.contextWindow > 0 }
 // own: newSession needs a provider, a database and a workspace, while
 // what the flags settle is exactly this struct.
 func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, sessions agentloop.SessionStore, steps agentloop.StepStore, gate func(agentloop.BuildContext) (sandbox.GateConfig, error)) agentloop.Config {
+	channel, _ := channelFor(o.channel) // checked by resolve
 	cfg := agentloop.Config{
 		LLM:      client,
+		Channel:  channel,
 		Sessions: sessions,
 		Steps:    steps,
 		SandboxBuilder: &agentloop.DefaultSandboxBuilder{
@@ -620,4 +629,16 @@ func exitCodeFor(res agentloop.RunResult, err error) int {
 // nobody will answer.
 func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
+}
+
+// channelFor reads --channel. Empty is the default, for an options value that
+// no flag set filled.
+func channelFor(name string) (agentloop.Channel, error) {
+	switch name {
+	case "", "text":
+		return agentloop.ChannelText, nil
+	case "tool":
+		return agentloop.ChannelTool, nil
+	}
+	return 0, fmt.Errorf("--channel %q: want text or tool", name)
 }

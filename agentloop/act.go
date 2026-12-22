@@ -28,7 +28,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	jsCode := pending.Content
 	reply := args.Reply
 	if reply == "" {
-		reply = "```javascript\n" + jsCode + "\n```"
+		reply = fenceScript(jsCode)
 	}
 	var spent CallTokens
 	if args.CallTokens != nil {
