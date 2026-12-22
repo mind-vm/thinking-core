@@ -376,6 +376,9 @@ Beim Bauen entschieden:
   haben. Das Modell merkt Stillstand nicht selbst, und ein weiterer Satz im Prompt
   half nicht; die Frage muss von außen kommen, als eigene Nachricht
   (`docs/bench/07-check-in.md`).
+- **Das Modell führt Notizen** mit `note()`, weil es seine früheren Überlegungen sonst
+  nicht wiedersieht. Die Funktion allein wird nicht benutzt, erst Rolle und Grund im
+  Prompt bewirken es (`docs/bench/08-notes.md`). `plan()` blieb draußen: ungenutzt.
 - **Projekt-Einstellungen dürfen nur das Modell wählen.** `.codeit/settings.json`
   kommt mit dem Checkout. Ein Provider darin könnte den Schlüssel umleiten, ein
   Modus oder erlaubter Befehl fremden Code ohne Freigabe starten.

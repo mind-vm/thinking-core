@@ -48,7 +48,7 @@ func (a *Agent) Prompt(ctx context.Context) (string, error) {
 	silent := func(Msg) {}
 	cfg := a.loopConfig(ctx, model, &meter{Client: c, model: model.ID, send: silent}, silent)
 	cfg.Sessions, cfg.Steps = store, store
-	_, err := agentloop.New(cfg).Run(ctx, agentloop.RunRequest{SessionID: "prompt", Message: "x", Context: a.runContext()})
+	_, err := agentloop.New(cfg).Run(ctx, agentloop.RunRequest{SessionID: "prompt", Message: "x", Context: a.runContext(model.Model)})
 	if c.req == nil {
 		return "", fmt.Errorf("no request was made: %w", err)
 	}
