@@ -59,6 +59,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	var logs string
 	var ret json.RawMessage
 	var execErr error
+	var effects []string
 	if l.cfg.ScriptCheck != nil {
 		if err := l.cfg.ScriptCheck(jsCode); err != nil {
 			// Reported like a throw so the retry hint, same-error notice and
@@ -68,6 +69,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	}
 	if execErr == nil {
 		logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+		effects = env.sb.TurnEffects()
 	}
 	if execErr != nil && ctx.Err() != nil && errors.Is(execErr, ctx.Err()) {
 		// Cancelled mid-script. That is not a script bug to feed back to the
@@ -111,6 +113,9 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		// retries next iteration — so it is recorded on jsSpan above, not
 		// returned as an error here.
 		clean, location, hint := describeScriptError(execErr.Error(), jsCode, 0)
+		if l.cfg.Channel == ChannelTool {
+			hint = strings.Replace(hint, blockAdvice, pieceAdvice, 1)
+		}
 		resultContent = "Error: " + clean
 		if location != "" {
 			resultContent += "\n" + location
@@ -130,7 +135,13 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		}
 		// Stored even for a final error: the next result compares against it.
 		result.Error = clean
-		if !final {
+		switch {
+		case final:
+		case len(effects) > 0:
+			// Without the list "unchanged" reads as "nothing happened", and
+			// the model writes the files again or looks for them.
+			resultContent += "\n(state is unchanged. Done before the error, and not undone: " + listEffects(effects) + ". Fix and retry the rest.)"
+		default:
 			resultContent += "\n(state is unchanged — fix and retry.)"
 		}
 		// Last, so that the error stays the first thing read. The log is
@@ -144,6 +155,9 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		// errors, so the script's logs stand and the notice follows.
 		for _, n := range env.sb.TakeNotices() {
 			resultContent += "\n\nNOTICE: " + n
+		}
+		if len(effects) > 0 && mixesLineBreaks(jsCode) {
+			resultContent += "\n\nNOTICE: " + lineBreakNotice
 		}
 	}
 	finalOutput, doneCalled := "", false
