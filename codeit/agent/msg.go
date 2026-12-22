@@ -42,7 +42,7 @@ func (t *Tokens) add(o Tokens) {
 // Approval asks whether a call may run. The script waits until Reply is
 // called; only the first reply counts.
 type Approval struct {
-	// Func, Targets and Args are the call, for a preview.
+	// Func, Targets and Args are the call.
 	Func    string
 	Class   sandbox.Class
 	Targets []string
@@ -50,6 +50,7 @@ type Approval struct {
 	// Question is the pack's own wording, Reason why the mode asks.
 	Question string
 	Reason   string
+	Preview  Preview
 	Reply    func(Answer)
 }
 

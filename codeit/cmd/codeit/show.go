@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,7 @@ func showText(ctx context.Context, msgs <-chan agent.Msg, e env, session string)
 }
 
 func showEvent(m agent.Event, say func(string, ...any)) {
+	m.Content = visible(m.Content)
 	switch m.Type {
 	case "execute_js":
 		say("\n▸ script\n%s", indent(m.Content))
@@ -89,7 +91,7 @@ func showEvent(m agent.Event, say func(string, ...any)) {
 }
 
 func askApproval(ctx context.Context, m agent.Approval, w io.Writer, keys <-chan string) agent.Answer {
-	fmt.Fprintf(w, "\n? %s\n", m.Question)
+	fmt.Fprintf(w, "\n%s? %s\n", showPreview(m.Preview), visible(m.Question))
 	for {
 		fmt.Fprint(w, "  [y] once  [a] always  [n] no, or say what to do instead: ")
 		line, ok := next(ctx, keys)
@@ -112,10 +114,10 @@ func askApproval(ctx context.Context, m agent.Approval, w io.Writer, keys <-chan
 }
 
 func askQuestion(ctx context.Context, m agent.Question, w io.Writer, keys <-chan string) any {
-	fmt.Fprintf(w, "\n? %s\n", m.Message)
+	fmt.Fprintf(w, "\n? %s\n", visible(m.Message))
 	one := func(options []string) string {
 		for i, o := range options {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, o)
+			fmt.Fprintf(w, "  %d. %s\n", i+1, visible(o))
 		}
 		for {
 			fmt.Fprint(w, "  > ")
@@ -137,7 +139,7 @@ func askQuestion(ctx context.Context, m agent.Question, w io.Writer, keys <-chan
 	case "questions":
 		out := map[string]any{}
 		for _, q := range m.Questions {
-			fmt.Fprintf(w, "  %s\n", q.Question)
+			fmt.Fprintf(w, "  %s\n", visible(q.Question))
 			labels := make([]string, len(q.Options))
 			for i, o := range q.Options {
 				labels[i] = o.Label
@@ -179,6 +181,91 @@ func next(ctx context.Context, keys <-chan string) (string, bool) {
 	case <-ctx.Done():
 		return "", false
 	}
+}
+
+// maxPreviewLines is how much of a change is printed. The whole of it would
+// push the question it belongs to off the screen.
+const maxPreviewLines = 80
+
+func showPreview(p agent.Preview) string {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, "  "+format+"\n", args...) }
+	switch {
+	case p.Path != "":
+		state := ""
+		if p.New {
+			state = " (new file)"
+		}
+		line("%s%s  +%d −%d", visible(p.Path), state, p.Added, p.Removed)
+		n := 0
+		for _, h := range p.Hunks {
+			for i, l := range h.Lines {
+				if n++; n > maxPreviewLines {
+					continue
+				}
+				if i == 0 {
+					line("%s", h.Header())
+				}
+				line("%c%s", l.Op, visible(l.Text))
+				if l.NoNewline {
+					line("\\ no newline at the end")
+				}
+			}
+		}
+		if n > maxPreviewLines {
+			line("… %d more lines are not shown", n-maxPreviewLines)
+		}
+	case p.Argv != nil:
+		// Quoted where an argument's edges would not be clear.
+		argv := make([]string, len(p.Argv))
+		for i, a := range p.Argv {
+			argv[i] = visible(a)
+			if a == "" || strings.ContainsAny(a, " \t\n\"'") {
+				argv[i] = strconv.Quote(a)
+			}
+		}
+		line("$ %s", strings.Join(argv, " "))
+		if p.Cwd != "" {
+			line("  in %s", visible(p.Cwd))
+		}
+		for _, e := range p.Env {
+			line("  with %s", visible(e))
+		}
+		if p.Input != "" {
+			b.WriteString(indent(indent("stdin:\n"+visible(clipLines(p.Input, 20)))) + "\n")
+		}
+	case p.URL != "":
+		line("%s %s", visible(p.Method), visible(p.URL))
+		if p.Body != "" {
+			b.WriteString(indent(visible(clipLines(p.Body, 20))) + "\n")
+		}
+	case p.Args != "":
+		b.WriteString(indent(visible(clipLines(p.Args, 20))) + "\n")
+	}
+	if p.Note != "" {
+		line("(%s)", visible(p.Note))
+	}
+	return b.String()
+}
+
+// visible spells out control characters. A file or a model can hold escape
+// sequences that move the cursor and paint over the change a person is about
+// to approve; bidirectional marks reorder it.
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case r < 0x20:
+			return 0x2400 + r // ␛ for ESC
+		case r == 0x7f:
+			return '␡'
+		case r >= 0x80 && r < 0xa0,
+			r >= 0x200b && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2060 && r <= 0x2069, r == 0xfeff:
+			return '\uFFFD'
+		}
+		return r
+	}, s)
 }
 
 func indent(s string) string { return "  " + strings.ReplaceAll(s, "\n", "\n  ") }

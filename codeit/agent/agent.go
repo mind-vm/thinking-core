@@ -203,7 +203,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 }
 
 func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter, send func(Msg)) agentloop.Config {
-	who := &person{ctx: ctx, send: send, grants: a.cfg.Store}
+	who := &person{ctx: ctx, send: send, grants: a.cfg.Store, root: a.root}
 	gate := sandbox.GateConfig{Grants: who}
 	if a.cfg.Attended {
 		gate.Approvals = who

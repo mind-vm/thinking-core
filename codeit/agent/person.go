@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -15,6 +16,7 @@ type person struct {
 	ctx    context.Context
 	send   func(Msg)
 	grants sandbox.GrantStore
+	root   *os.Root
 	always bool
 }
 
@@ -23,7 +25,7 @@ func (p *person) RequestApproval(ctx context.Context, c sandbox.Call, question, 
 	reply := make(chan Answer, 1)
 	p.send(Approval{
 		Func: c.Name, Class: c.Class, Targets: c.Targets, Args: c.Args,
-		Question: question, Reason: reason,
+		Question: question, Reason: reason, Preview: p.preview(c),
 		Reply: func(a Answer) { offer(reply, a) },
 	})
 	var a Answer

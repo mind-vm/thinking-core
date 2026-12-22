@@ -68,7 +68,7 @@ func guarded(c sandbox.Call) string {
 	if c.Name != "exec" {
 		return ""
 	}
-	argv := argvOf(c)
+	argv := argvOf(c.Args)
 	if len(argv) == 0 {
 		// The shell string form, which cannot be judged by its first word.
 		return "a shell command needs a yes; pass argv as an array instead."
@@ -115,13 +115,4 @@ func guardedGit(args []string) string {
 		return "git " + sub + " like this cannot be undone and needs a yes."
 	}
 	return ""
-}
-
-func argvOf(c sandbox.Call) []string {
-	list, _ := c.Arg(0).([]any)
-	out := make([]string, 0, len(list))
-	for _, v := range list {
-		out = append(out, fmt.Sprint(v))
-	}
-	return out
 }
