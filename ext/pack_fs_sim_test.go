@@ -117,6 +117,8 @@ func TestWorkspaceSimulationParity(t *testing.T) {
 		`grep("func")`,
 		`grep("two", {ignoreCase: true})`,
 		`grep("func \\w", {glob: "**/*.go", limit: 2})`,
+		`grep("func", {context: 1})`,
+		`grep("two|three", {context: 2, glob: "**/*.go"})`,
 		`grep("x", {glob: "nothing/*.zzz"})`,
 		`grep("(")`,
 		`grep("")`,
