@@ -958,7 +958,7 @@
         },
         {
           "role": "tool",
-          "content": "(the script logged nothing)",
+          "content": "(the script logged nothing; only what you pass to log() comes back)",
           "tool_call_id": "s00000004"
         },
         {
@@ -1033,7 +1033,7 @@
         },
         {
           "role": "tool",
-          "content": "(the script logged nothing)",
+          "content": "(the script logged nothing; only what you pass to log() comes back)",
           "tool_call_id": "s00000004"
         },
         {
@@ -1116,7 +1116,7 @@
         },
         {
           "role": "tool",
-          "content": "(the script logged nothing)",
+          "content": "(the script logged nothing; only what you pass to log() comes back)",
           "tool_call_id": "s00000004"
         },
         {
@@ -1207,7 +1207,7 @@
         },
         {
           "role": "tool",
-          "content": "(the script logged nothing)",
+          "content": "(the script logged nothing; only what you pass to log() comes back)",
           "tool_call_id": "s00000004"
         },
         {
@@ -1314,7 +1314,7 @@
         },
         {
           "role": "tool",
-          "content": "(the script logged nothing)",
+          "content": "(the script logged nothing; only what you pass to log() comes back)",
           "tool_call_id": "s00000004"
         },
         {

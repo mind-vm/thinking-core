@@ -40,6 +40,8 @@ An exception is feedback. The turn does not fail; the run continues.
   provider-agnostic set of pattern matches (transient timeout, hallucinated API,
   type error on undefined), so the model self-corrects rather than repeating the
   same mistake.
+- **What the script logged before it threw comes along**, after the error. It is
+  often the explanation: the file whose text an edit did not find.
 - **An empty completion is retried** a bounded number of times, then fails the
   run with the exported `ErrEmptyResponse` — a loud, catchable error rather than
   a successful-looking empty answer.
@@ -85,3 +87,6 @@ expensive part to change, since the prompt teaches the model to expect it.
 - 2026-08-21 — `sanitizeErrorForModel`, `retryHintForError` and the bounded
   empty-response retry added during the extraction hardening pass.
 - 2026-08-28 — Recorded retroactively.
+- 2026-12-22 — The log of a thrown script reaches the model. It had been dropped
+  without a reason on record; about 1% of the scripts in our coding runs lost
+  something they had read, and a small model guessed at a file it had just printed.

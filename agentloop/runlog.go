@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/mind-vm/thinking-core/llm"
 )
@@ -274,7 +275,11 @@ func runHistory(run []RunStep) []llm.Message {
 			}
 			out = append(out, llm.Message{Role: "assistant", Content: reply, ThoughtSignatures: a.ThoughtSignatures})
 		case "execute_js_result":
-			out = append(out, llm.Message{Role: "user", Content: executionResultPrefix + "\n" + s.Content})
+			content := s.Content
+			if strings.TrimSpace(content) == "" {
+				content = silentResult
+			}
+			out = append(out, llm.Message{Role: "user", Content: executionResultPrefix + "\n" + content})
 			if note := decodeResultArgs(s.ToolArgs).CheckIn; note != "" {
 				out = append(out, llm.Message{Role: "user", Content: note})
 			}

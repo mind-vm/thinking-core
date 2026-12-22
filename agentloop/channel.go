@@ -185,7 +185,7 @@ func fenceScript(script string) string {
 // (StepRequest.Script) stores no result at all, only its answer, and a call
 // without a result is a request some hosts reject.
 const (
-	silentResult   = "(the script logged nothing)"
+	silentResult   = "(the script logged nothing; only what you pass to log() comes back)"
 	answeredResult = "(the script ended the task; its answer follows)"
 )
 
