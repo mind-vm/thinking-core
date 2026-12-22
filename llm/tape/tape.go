@@ -14,6 +14,7 @@ package tape
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,8 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +52,21 @@ type Request struct {
 	Temperature *float64  `json:"temperature,omitempty"`
 	MaxTokens   *int      `json:"max_tokens,omitempty"`
 	Messages    []Message `json:"messages"`
+	Tools       []Tool    `json:"tools,omitempty"`
+}
+
+// Tool is the recorded form of llm.Tool.
+type Tool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+// ToolCall is the recorded form of llm.ToolCall.
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 // Message is the recorded form of llm.Message.
@@ -56,6 +74,11 @@ type Message struct {
 	Role              string   `json:"role"`
 	Content           string   `json:"content"`
 	ThoughtSignatures []string `json:"thought_signatures,omitempty"`
+
+	// Omitted when empty, like Request.Tools: the hash is taken over this
+	// JSON, and a field that always appeared would orphan every older tape.
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
 
 // Response is the recorded form of llm.CompletionResponse.
@@ -69,6 +92,8 @@ type Response struct {
 	Reasoning         string   `json:"reasoning,omitempty"`
 	FinishReason      string   `json:"finish_reason,omitempty"`
 	ThoughtSignatures []string `json:"thought_signatures,omitempty"`
+
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // Error is a recorded failure. Upstream is set when the provider sent an
@@ -82,9 +107,21 @@ type Error struct {
 func requestOf(req llm.CompletionRequest) Request {
 	msgs := make([]Message, len(req.Messages))
 	for i, m := range req.Messages {
-		msgs[i] = Message{Role: m.Role, Content: m.Content, ThoughtSignatures: m.ThoughtSignatures}
+		msgs[i] = Message{Role: m.Role, Content: m.Content, ThoughtSignatures: m.ThoughtSignatures, ToolCalls: callsOf(m.ToolCalls), ToolCallID: m.ToolCallID}
 	}
-	return Request{Model: req.Model, Temperature: req.Temperature, MaxTokens: req.MaxTokens, Messages: msgs}
+	out := Request{Model: req.Model, Temperature: req.Temperature, MaxTokens: req.MaxTokens, Messages: msgs}
+	for _, t := range req.Tools {
+		out.Tools = append(out.Tools, Tool(t))
+	}
+	return out
+}
+
+func callsOf(in []llm.ToolCall) []ToolCall {
+	var out []ToolCall
+	for _, c := range in {
+		out = append(out, ToolCall(c))
+	}
+	return out
 }
 
 func responseOf(r llm.CompletionResponse) *Response {
@@ -94,17 +131,22 @@ func responseOf(r llm.CompletionResponse) *Response {
 		CachedTokens: r.CachedTokens, ReasoningTokens: r.ReasoningTokens,
 		Reasoning: r.Reasoning, FinishReason: r.FinishReason,
 		ThoughtSignatures: r.ThoughtSignatures,
+		ToolCalls:         callsOf(r.ToolCalls),
 	}
 }
 
 func (r *Response) completion() llm.CompletionResponse {
-	return llm.CompletionResponse{
+	out := llm.CompletionResponse{
 		Content: r.Content, Model: r.Model,
 		InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 		CachedTokens: r.CachedTokens, ReasoningTokens: r.ReasoningTokens,
 		Reasoning: r.Reasoning, FinishReason: r.FinishReason,
 		ThoughtSignatures: r.ThoughtSignatures,
 	}
+	for _, c := range r.ToolCalls {
+		out.ToolCalls = append(out.ToolCalls, llm.ToolCall(c))
+	}
+	return out
 }
 
 func (e *Error) err() error {
@@ -213,10 +255,12 @@ func (r *Recorder) redactEntry(e *Entry) {
 	}
 	for i := range e.Request.Messages {
 		e.Request.Messages[i].Content = r.redact(e.Request.Messages[i].Content)
+		redactCalls(e.Request.Messages[i].ToolCalls, r.redact)
 	}
 	if e.Response != nil {
 		e.Response.Content = r.redact(e.Response.Content)
 		e.Response.Reasoning = r.redact(e.Response.Reasoning)
+		redactCalls(e.Response.ToolCalls, r.redact)
 	}
 	if e.Error != nil {
 		e.Error.Message = r.redact(e.Error.Message)
@@ -224,6 +268,50 @@ func (r *Recorder) redactEntry(e *Entry) {
 			e.Error.Upstream.Message = r.redact(e.Error.Upstream.Message)
 		}
 	}
+}
+
+// redactCalls redacts arguments as the values they hold: in the JSON text a
+// secret with a quote or a newline is spelled with escapes and would not be
+// recognised. Text that is not JSON is redacted as it stands. Arguments with
+// nothing to redact keep the bytes the model wrote.
+func redactCalls(calls []ToolCall, redact func(string) string) {
+	for i := range calls {
+		var v any
+		dec := json.NewDecoder(strings.NewReader(calls[i].Arguments))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil || dec.More() {
+			calls[i].Arguments = redact(calls[i].Arguments)
+			continue
+		}
+		changed := false
+		v = redactValue(v, redact, &changed)
+		if !changed {
+			continue
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(v) // it was just decoded from JSON: cannot fail
+		calls[i].Arguments = strings.TrimSuffix(b.String(), "\n")
+	}
+}
+
+func redactValue(v any, redact func(string) string, changed *bool) any {
+	switch t := v.(type) {
+	case string:
+		r := redact(t)
+		*changed = *changed || r != t
+		return r
+	case []any:
+		for i := range t {
+			t[i] = redactValue(t[i], redact, changed)
+		}
+	case map[string]any:
+		for k := range t {
+			t[k] = redactValue(t[k], redact, changed)
+		}
+	}
+	return v
 }
 
 // ErrExhausted is returned when a Player is asked more often than its tape
@@ -383,19 +471,42 @@ func (p *Player) sameNormalized(rec Request, live llm.CompletionRequest) bool {
 	if p.Normalize == nil || rec.Model != live.Model || len(rec.Messages) != len(live.Messages) {
 		return false
 	}
+	now := requestOf(live)
+	if !sameTools(rec.Tools, now.Tools) {
+		return false
+	}
 	for i, m := range rec.Messages {
-		l := live.Messages[i]
-		if m.Role != l.Role || p.Normalize(m.Content) != p.Normalize(l.Content) {
+		l := now.Messages[i]
+		if m.Role != l.Role || m.ToolCallID != l.ToolCallID || p.Normalize(m.Content) != p.Normalize(l.Content) ||
+			!slices.Equal(normalizedCalls(m.ToolCalls, p.Normalize), normalizedCalls(l.ToolCalls, p.Normalize)) {
 			return false
 		}
 	}
 	return true
 }
 
+// sameTools compares the definitions as a tape would write them: marshalling
+// compacts a schema and escapes "<", so recorded bytes differ from live ones
+// that mean the same.
+func sameTools(a, b []Tool) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
+}
+
+func normalizedCalls(in []ToolCall, f func(string) string) []ToolCall {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Arguments = f(out[i].Arguments)
+	}
+	return out
+}
+
 func normalized(r Request, f func(string) string) Request {
 	msgs := make([]Message, len(r.Messages))
 	for i, m := range r.Messages {
 		m.Content = f(m.Content)
+		m.ToolCalls = normalizedCalls(m.ToolCalls, f)
 		msgs[i] = m
 	}
 	r.Messages = msgs
@@ -426,6 +537,9 @@ func diff(rec, live Request) string {
 	if rec.Model != live.Model {
 		return fmt.Sprintf("model %q, recorded %q", live.Model, rec.Model)
 	}
+	if !sameTools(rec.Tools, live.Tools) {
+		return "the tools offered differ"
+	}
 	for i := 0; i < len(rec.Messages) && i < len(live.Messages); i++ {
 		r, l := rec.Messages[i], live.Messages[i]
 		if r.Role != l.Role {
@@ -433,6 +547,21 @@ func diff(rec, live Request) string {
 		}
 		if r.Content != l.Content {
 			return fmt.Sprintf("message %d (%s) differs at byte %d: %q, recorded %q", i, l.Role, firstDiff(r.Content, l.Content), around(l.Content, firstDiff(r.Content, l.Content)), around(r.Content, firstDiff(r.Content, l.Content)))
+		}
+		if r.ToolCallID != l.ToolCallID {
+			return fmt.Sprintf("message %d (%s) answers call %q, recorded %q", i, l.Role, l.ToolCallID, r.ToolCallID)
+		}
+		if len(r.ToolCalls) != len(l.ToolCalls) {
+			return fmt.Sprintf("message %d (%s) has other tool calls", i, l.Role)
+		}
+		for j, rc := range r.ToolCalls {
+			lc := l.ToolCalls[j]
+			if rc.ID != lc.ID || rc.Name != lc.Name {
+				return fmt.Sprintf("message %d (%s) has other tool calls", i, l.Role)
+			}
+			if at := firstDiff(rc.Arguments, lc.Arguments); rc.Arguments != lc.Arguments {
+				return fmt.Sprintf("message %d (%s), tool call %d differs at byte %d: %q, recorded %q", i, l.Role, j, at, around(lc.Arguments, at), around(rc.Arguments, at))
+			}
 		}
 	}
 	if len(rec.Messages) != len(live.Messages) {

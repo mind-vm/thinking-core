@@ -200,6 +200,7 @@ func (c *openAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	wire := chatRequest{
 		Model:           model,
 		Messages:        buildMessages(req.Messages),
+		Tools:           buildTools(req.Tools),
 		ReasoningEffort: c.reasoningEffort,
 		Temperature:     req.Temperature,
 		MaxTokens:       req.MaxTokens,
@@ -227,6 +228,7 @@ func (c *openAIClient) Stream(ctx context.Context, req CompletionRequest, onChun
 	wire := chatRequest{
 		Model:           model,
 		Messages:        buildMessages(req.Messages),
+		Tools:           buildTools(req.Tools),
 		ReasoningEffort: c.reasoningEffort,
 		Temperature:     req.Temperature,
 		MaxTokens:       req.MaxTokens,
@@ -281,6 +283,7 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 
 	out := CompletionResponse{Model: model}
 	var content, reasoning strings.Builder
+	var calls toolCallBuilder
 	sawFrame := false
 	var raw strings.Builder // non-SSE body, kept in case the upstream ignored stream:true
 	scanner := bufio.NewScanner(respBody)
@@ -317,6 +320,9 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 				}
 			}
 			reasoning.WriteString(choice.Delta.thinking())
+			for _, tc := range choice.Delta.ToolCalls {
+				calls.add(tc)
+			}
 			if f := choice.Delta.ProviderSpecificFields; f != nil {
 				out.ThoughtSignatures = append(out.ThoughtSignatures, f.ThoughtSignatures...)
 			}
@@ -347,12 +353,14 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 	}
 	out.Content = content.String()
 	out.Reasoning = reasoning.String()
+	out.ToolCalls = calls.calls
 	return out, nil
 }
 
 type chatRequest struct {
 	Model           string         `json:"model"`
 	Messages        []chatMessage  `json:"messages"`
+	Tools           []chatTool     `json:"tools,omitempty"`
 	Temperature     *float64       `json:"temperature,omitempty"`
 	MaxTokens       *int           `json:"max_tokens,omitempty"`
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
@@ -383,6 +391,8 @@ type replyMessage struct {
 	ReasoningContent string `json:"reasoning_content"`
 	Reasoning        string `json:"reasoning"`
 
+	ToolCalls []chatToolCall `json:"tool_calls"`
+
 	ProviderSpecificFields *providerFields `json:"provider_specific_fields,omitempty"`
 }
 
@@ -402,10 +412,64 @@ func (m replyMessage) thinking() string {
 }
 
 type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role string `json:"role"`
+	// Content is null beside tool calls when there is no text, as the wire
+	// documents it: some hosts reject an empty string there.
+	Content *string `json:"content"`
+
+	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 
 	ProviderSpecificFields *providerFields `json:"provider_specific_fields,omitempty"`
+}
+
+type chatTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description,omitempty"`
+		Parameters  json.RawMessage `json:"parameters,omitempty"`
+	} `json:"function"`
+}
+
+// chatToolCall is a call, or in a stream a piece of one.
+type chatToolCall struct {
+	Index    int    `json:"index,omitempty"` // streams only
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// toolCallBuilder puts streamed calls together. The id and name come with a
+// call's first piece; later pieces carry only its index.
+type toolCallBuilder struct {
+	calls []ToolCall
+	at    map[int]int // the wire's index to the position in calls
+}
+
+func (b *toolCallBuilder) add(d chatToolCall) {
+	i, open := b.at[d.Index]
+	// A second id under a known index is another call: a host that numbers
+	// every call 0 would otherwise run two scripts together.
+	if !open || (d.ID != "" && b.calls[i].ID != "" && d.ID != b.calls[i].ID) {
+		if b.at == nil {
+			b.at = map[int]int{}
+		}
+		i = len(b.calls)
+		b.at[d.Index] = i
+		b.calls = append(b.calls, ToolCall{})
+	}
+	c := &b.calls[i]
+	if c.ID == "" {
+		c.ID = d.ID
+	}
+	if c.Name == "" {
+		c.Name = d.Function.Name
+	}
+	c.Arguments += d.Function.Arguments
 }
 
 type chatResponse struct {
@@ -421,6 +485,9 @@ func (r *chatResponse) fill(out *CompletionResponse) {
 		out.Content = r.Choices[0].Message.Content
 		out.Reasoning = r.Choices[0].Message.thinking()
 		out.FinishReason = r.Choices[0].FinishReason
+		for _, tc := range r.Choices[0].Message.ToolCalls {
+			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
+		}
 		if f := r.Choices[0].Message.ProviderSpecificFields; f != nil {
 			out.ThoughtSignatures = f.ThoughtSignatures
 		}
@@ -481,7 +548,15 @@ func (e *apiError) Error() string {
 func buildMessages(in []Message) []chatMessage {
 	out := make([]chatMessage, 0, len(in))
 	for _, m := range in {
-		msg := chatMessage{Role: roleFor(m.Role), Content: m.Content}
+		msg := chatMessage{Role: roleFor(m.Role), Content: &m.Content, ToolCallID: m.ToolCallID}
+		for _, tc := range m.ToolCalls {
+			w := chatToolCall{ID: tc.ID, Type: "function"}
+			w.Function.Name, w.Function.Arguments = tc.Name, tc.Arguments
+			msg.ToolCalls = append(msg.ToolCalls, w)
+		}
+		if len(msg.ToolCalls) > 0 && m.Content == "" {
+			msg.Content = nil
+		}
 		// Only an assistant message carries signatures back; the field
 		// is omitted otherwise, so hosts that do not know it never see it.
 		if msg.Role == "assistant" && len(m.ThoughtSignatures) > 0 {
@@ -492,12 +567,22 @@ func buildMessages(in []Message) []chatMessage {
 	return out
 }
 
+func buildTools(in []Tool) []chatTool {
+	var out []chatTool
+	for _, t := range in {
+		w := chatTool{Type: "function"}
+		w.Function.Name, w.Function.Description, w.Function.Parameters = t.Name, t.Description, t.Parameters
+		out = append(out, w)
+	}
+	return out
+}
+
 // roleFor maps llm's roles to OpenAI vocabulary. Unknown roles
 // fall through to "user" — the upstream rejects bogus values with a
 // clear error, so over-validating here gains nothing.
 func roleFor(r string) string {
 	switch r {
-	case "system", "assistant":
+	case "system", "assistant", "tool":
 		return r
 	default:
 		return "user"

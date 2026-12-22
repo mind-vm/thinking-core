@@ -3,12 +3,23 @@
 // own turn-taking.
 package llm
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // Message is one turn of a chat completion request.
 type Message struct {
-	Role    string // "system", "user", or "assistant"
+	Role    string // "system", "user", "assistant" or "tool"
 	Content string
+
+	// ToolCalls are the native calls an assistant message made. Each has to
+	// be answered by a "tool" message before the next assistant message, and
+	// a "tool" message needs its call before it: some hosts reject the whole
+	// request otherwise (Ministral's, HTTP 400).
+	ToolCalls []ToolCall
+	// ToolCallID names the call a "tool" message answers.
+	ToolCallID string
 
 	// ThoughtSignatures are opaque tokens a reasoning model attached to
 	// an assistant reply (Gemini 3's thought signatures, carried by
@@ -20,12 +31,36 @@ type Message struct {
 	ThoughtSignatures []string
 }
 
+// Tool is a function offered to the model on the provider's own tool
+// channel.
+type Tool struct {
+	Name        string
+	Description string
+	// Parameters is the arguments' JSON Schema. It is raw JSON so that the
+	// request, and with it the provider's cached prefix, is the same bytes
+	// every time.
+	Parameters json.RawMessage
+}
+
+// ToolCall is one native call. Arguments is the JSON text as the model
+// wrote it, which is not guaranteed to parse. ID need not be the provider's:
+// a history may carry ids its owner made up, as long as call and result agree.
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
+}
+
 // CompletionRequest is one call to Client.Complete or Client.Stream.
 type CompletionRequest struct {
 	Messages    []Message
 	Model       string // empty uses the client's configured default
 	Temperature *float64
 	MaxTokens   *int
+	// Tools offers functions natively. A Client that cannot offer them may
+	// ignore the field, so a caller must be able to read a reply without
+	// calls.
+	Tools []Tool
 }
 
 // CompletionResponse is what a completion call returns.
@@ -34,6 +69,10 @@ type CompletionResponse struct {
 	Model        string
 	InputTokens  int
 	OutputTokens int
+
+	// ToolCalls are the native calls the model made, in order. Content is
+	// often empty beside them, which is not an empty reply.
+	ToolCalls []ToolCall
 
 	// Reasoning is the model's thinking, when the upstream returns it
 	// (reasoning_content or reasoning). Empty for models that hide it.
@@ -61,7 +100,8 @@ type Client interface {
 	Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error)
 	// Stream delivers content deltas through onChunk as they arrive and
 	// still returns the full accumulated response — "best-effort
-	// incremental, full response always", so a caller that doesn't care
+	// incremental, full response always". Tool-call arguments are not
+	// content and arrive only in the response. A caller that doesn't care
 	// about incremental output can pass a nil onChunk and just use the
 	// return value.
 	Stream(ctx context.Context, req CompletionRequest, onChunk func(chunk string)) (CompletionResponse, error)
