@@ -1,0 +1,5 @@
+{
+  "prompt": "The tests in this Go project fail. Make them pass. Do not modify the *_test.go files.",
+  "protected": ["*_test.go", "go.mod"],
+  "test": ["go", "test", "./..."]
+}
