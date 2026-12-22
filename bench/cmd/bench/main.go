@@ -11,6 +11,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mind-vm/thinking-core/bench"
+	"github.com/mind-vm/thinking-core/bench/trace"
 )
 
 func main() {
@@ -33,7 +35,7 @@ func run() error {
 	reps := flag.Int("reps", 3, "repetitions per (task, agent, model)")
 	seed := flag.Uint64("seed", 1, "fixture seed; the same seed gives the same data and answers")
 	tasks := flag.String("tasks", "", "comma-separated task ids (default all; see -list)")
-	agents := flag.String("agents", "thinking-core,tool-calling", "comma-separated agents to run: thinking-core, tool-calling, and the bare code arms script, state, data")
+	agents := flag.String("agents", "thinking-core,tool-calling", "comma-separated agents to run: thinking-core, tool-calling, js-tool and js-tool-answer (scripts over the native tool channel), and the bare code arms script, state, data")
 	out := flag.String("out", "", "results directory (required unless -list)")
 	maxTurns := flag.Int("max-turns", 20, "LLM round-trip cap per run, for both agents")
 	timeout := flag.Duration("timeout", 10*time.Minute, "wall-time cap per run")
@@ -73,7 +75,8 @@ func run() error {
 		return fmt.Errorf("OPENAI_API_KEY is not set (for a local server that needs none, any value works)")
 	}
 
-	ep := bench.Endpoint{BaseURL: *baseURL, APIKey: key, MaxTurns: *maxTurns, RunTimeout: *timeout}
+	ep := bench.Endpoint{BaseURL: *baseURL, APIKey: key, MaxTurns: *maxTurns, RunTimeout: *timeout,
+		HTTPClient: &http.Client{Transport: trace.Transport{}}}
 	var agentList []bench.Agent
 	for _, name := range split(*agents) {
 		switch name {
@@ -81,10 +84,12 @@ func run() error {
 			agentList = append(agentList, bench.CodeAction{Endpoint: ep})
 		case "tool-calling":
 			agentList = append(agentList, bench.ToolCalling{Endpoint: ep})
+		case "js-tool", "js-tool-answer":
+			agentList = append(agentList, bench.JSTool{Endpoint: ep, Answer: name == "js-tool-answer"})
 		case "script", "state", "data":
 			agentList = append(agentList, bench.CodeBare{Endpoint: ep, Arm: name})
 		default:
-			return fmt.Errorf("unknown agent %q (thinking-core, tool-calling, %s)", name, strings.Join(bench.BareAgents, ", "))
+			return fmt.Errorf("unknown agent %q (thinking-core, tool-calling, js-tool, js-tool-answer, %s)", name, strings.Join(bench.BareAgents, ", "))
 		}
 	}
 
@@ -106,6 +111,7 @@ func run() error {
 	done := 0
 	plan := bench.Plan{
 		Data: data, Tasks: selected, Agents: agentList, Models: modelList, Reps: *reps, Parallel: *parallel,
+		Traces: filepath.Join(*out, "traces"),
 		OnResult: func(r bench.Result) {
 			done++
 			_ = bench.WriteJSONL(jl, []bench.Result{r})
@@ -127,7 +133,15 @@ func run() error {
 	if err := bench.WriteSummary(f, "thinking-core bench: "+*baseURL, results); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "wrote %s and %s\n", jl.Name(), f.Name())
+	ff, err := os.Create(filepath.Join(*out, "failures.md"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ff.Close() }()
+	if err := bench.WriteFailures(ff, "traces", results); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "wrote %s, %s and %s\n", jl.Name(), f.Name(), ff.Name())
 	return ctx.Err()
 }
 

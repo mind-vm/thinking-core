@@ -44,6 +44,14 @@ how data carries between scripts differs:
 | `state` | the global `state`, shown as its shape — the library's protocol without the library; the control for the other two, and against `thinking-core` the measure of what the loop adds |
 | `data` | a global `data` object, shown with its values every turn, as the first thinking-core did; the large results here are where it should part from `state` |
 
+Two more separate the language from the channel (`-agents js-tool,js-tool-answer`,
+[results](../docs/bench/03-action-channel.md)): the same scripts in the same
+sandbox, sent as the argument of one native tool. `js-tool` ends on a reply
+without a call, `js-tool-answer` when a script calls `answer()`.
+
+Every run's requests and replies are kept in full under `traces/` in `-out`;
+each wrong run is also written as Markdown, with `failures.md` as the index.
+
 They speak non-streaming chat completions through their own small client
 (`reliability.Chat`), metered at the client like the other two.
 
