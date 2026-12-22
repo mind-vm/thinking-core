@@ -54,7 +54,7 @@ func TestRequireReadBeforeWriteKnowsItsOwnFiles(t *testing.T) {
 // readFile is answered from the cache. The call it had stopped at is not a
 // replay, and has to find that the file was read.
 func TestRequireReadBeforeWriteRemembersAReplayedRead(t *testing.T) {
-	for _, first := range []string{`readFile("a.go")`, `readFiles(["b.go", "a.go:1-1"])`, `writeFile("new.go", "x")`} {
+	for _, first := range []string{`readFile("a.go")`, `readFiles(["b.go", "a.go:1-1"])`, `grep("package", {context: 2})`, `writeFile("new.go", "x")`} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package x\n"), 0o644); err != nil {
 			t.Fatal(err)

@@ -126,8 +126,8 @@ declare function editFile(path: string, find: string, replace: string, opts?: { 
 declare function listDir(path?: string): Array<{ name: string; path: string; dir: boolean; size: number }>;
 /** Find files by glob. ** matches across directories, e.g. "src/**\/*.go". */
 declare function glob(pattern: string): string[];
-/** Search file contents by regular expression (Go syntax, RE2). */
-declare function grep(pattern: string, opts?: { glob?: string; limit?: number; ignoreCase?: boolean }): Array<{ path: string; line: number; text: string }>;`,
+/** Search file contents by regular expression (Go syntax, RE2). context: 20 returns the 20 lines before and after each match too, so most matches need no readFile; from is then the first line of text. */
+declare function grep(pattern: string, opts?: { glob?: string; limit?: number; ignoreCase?: boolean; context?: number }): Array<{ path: string; line: number; text: string; from?: number }>;`,
 		HelpEntries: map[string]string{
 			"readFile": `readFile(path, opts?) — Read a text file, relative to the project root.
   opts.offset is a 1-based LINE number; opts.limit is a count of lines.
@@ -153,7 +153,8 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
   Example: glob("**/*_test.go");`,
 			"grep": `grep(pattern, opts?) — Search file contents with a Go (RE2) regular expression.
   opts.glob narrows which files are searched; opts.ignoreCase folds case;
-  opts.limit caps matches. Binary and oversized files are skipped.
+  opts.limit caps matches; opts.context adds the lines around each match, and
+  matches close to each other come as one entry. Binary and oversized files are skipped.
   Example: grep("func Test\\w+", { glob: "**/*.go", limit: 50 });`,
 		},
 		Funcs: []sandbox.FuncSpec{
@@ -239,6 +240,14 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				Name:     "grep",
 				Simulate: w.simulateFor("grep"),
 				Class:    sandbox.Read,
+				// As for readFile. What was shown is known only from the
+				// files, so the search runs again; it marks and shows nothing.
+				Validate: func(c sandbox.Call) error {
+					if c.Replayed() && optInt(c.Map(1), "context") > 0 {
+						w.runFor(c).grepMarks(c.String(0), c.Map(1))
+					}
+					return nil
+				},
 				Handler: func(c sandbox.Call) (any, error) {
 					return w.real().grep(c.String(0), c.Map(1)), nil
 				},

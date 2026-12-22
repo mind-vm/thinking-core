@@ -355,6 +355,13 @@ func (w *wsRun) globFiles(pattern string) []string {
 	return matches
 }
 
+// maxGrepContext bounds the lines around a match; more is reading the file.
+const maxGrepContext = 200
+
+// grep finds matching lines. With opts.context it returns the lines around
+// each match as well, which is what a model reads next anyway: the file then
+// counts as read, like after readFile with a range. Matches whose lines
+// overlap come as one entry, so no line is shown twice.
 func (w *wsRun) grep(pattern string, opts map[string]any) []map[string]any {
 	if strings.TrimSpace(pattern) == "" {
 		w.throw("grep: a pattern is required")
@@ -377,26 +384,40 @@ func (w *wsRun) grep(pattern string, opts map[string]any) []map[string]any {
 		fileGlob = "**"
 	}
 
+	around := min(max(optInt(opts, "context"), 0), maxGrepContext)
 	hits := make([]map[string]any, 0, 16)
+	found := 0
 	matched, err := w.walk(fileGlob, func(rel string) bool {
-		if len(hits) >= limit {
+		if found >= limit {
 			return false
 		}
 		data, err := w.b.ReadFile(rel)
 		if err != nil || int64(len(data)) > w.opts.maxFileBytes() || isBinary(data) {
 			return true
 		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if len(hits) >= limit {
+		lines := strings.Split(string(data), "\n")
+		end := -1 // the last line the newest entry shows, from 0
+		for i, line := range lines {
+			if found >= limit {
 				return false
 			}
-			if re.MatchString(line) {
-				hits = append(hits, map[string]any{
-					"path": rel,
-					"line": i + 1,
-					"text": strings.TrimRight(line, "\r"),
-				})
+			if !re.MatchString(line) {
+				continue
 			}
+			found++
+			if around == 0 {
+				hits = append(hits, map[string]any{"path": rel, "line": i + 1, "text": strings.TrimRight(line, "\r")})
+				continue
+			}
+			w.markRead(rel)
+			from, to := max(i-around, 0), min(i+around, len(lines)-1)
+			if end >= 0 && from <= end+1 {
+				last := hits[len(hits)-1]
+				last["text"] = strings.Join(lines[last["from"].(int)-1:to+1], "\n")
+			} else {
+				hits = append(hits, map[string]any{"path": rel, "line": i + 1, "from": from + 1, "text": strings.Join(lines[from:to+1], "\n")})
+			}
+			end = to
 		}
 		return true
 	})
@@ -409,8 +430,30 @@ func (w *wsRun) grep(pattern string, opts map[string]any) []map[string]any {
 		w.throw("grep: opts.glob %q matched no files, so nothing was searched. It is one glob pattern such as \"**/*.go\" or \"report.go\", not a list; call grep once per pattern, or omit glob to search every file", fileGlob)
 	}
 
-	w.sb.Emit(sandbox.Event{Kind: sandbox.EventFileRead, Summary: fmt.Sprintf("grep %s → %d match(es)", pattern, len(hits))})
+	w.sb.Emit(sandbox.Event{Kind: sandbox.EventFileRead, Summary: fmt.Sprintf("grep %s → %d match(es)", pattern, found)})
 	return hits
+}
+
+// grepMarks marks the files a replayed grep with context had shown.
+func (w *wsRun) grepMarks(pattern string, opts map[string]any) {
+	if optBool(opts, "ignoreCase") {
+		pattern = "(?i)" + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return
+	}
+	glob := optString(opts, "glob")
+	if strings.TrimSpace(glob) == "" {
+		glob = "**"
+	}
+	_, _ = w.walk(glob, func(rel string) bool {
+		data, err := w.b.ReadFile(rel)
+		if err == nil && int64(len(data)) <= w.opts.maxFileBytes() && !isBinary(data) && slices.ContainsFunc(strings.Split(string(data), "\n"), re.MatchString) {
+			w.markRead(rel)
+		}
+		return true
+	})
 }
 
 // isBinary reports whether data looks like something a text search
