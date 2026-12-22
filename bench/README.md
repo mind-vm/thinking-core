@@ -18,6 +18,10 @@ no carry, `main(state)`, `state`, a `data` object shown by value, native
 tool calls, and the agentloop — on six cheap models
 ([results](../docs/bench/01-reliability.md)).
 
+Coding work is measured separately: [`coding/`](coding/README.md) drives
+the agentloop CLI on workspaces whose tests fail (its own smoke tasks and
+the Aider polyglot exercises) and records every run to a replayable tape.
+
 ## What is measured
 
 Two agents answer the same tasks over the same backends, against the same

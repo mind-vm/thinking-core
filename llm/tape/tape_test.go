@@ -229,12 +229,20 @@ func TestAnAgentRunReplaysFromItsTape(t *testing.T) {
 
 func TestVolatileMasksTimingsAndTimestamps(t *testing.T) {
 	for in, want := range map[string]string{
-		"ok  \tdemo\t0.312s":                   "ok  \tdemo\t<t>",
-		"--- FAIL: TestAdd (0.00s)":            "--- FAIL: TestAdd (<t>)",
-		"took 1m2.5s, then 850ms":              "took <t>, then <t>",
-		"at 2026-12-22T07:13:17.799049Z ready": "at <t> ready",
-		"12:04:59 started":                     "<t> started",
-		"3 tests, 2 files, v1.2s3":             "3 tests, 2 files, v1.2s3",
+		"ok  \tdemo\t0.312s":                                    "ok  \tdemo\t<t>",
+		"--- FAIL: TestAdd (0.00s)":                             "--- FAIL: TestAdd (<t>)",
+		"took 1m2.5s, then 850ms":                               "took <t>, then <t>",
+		"at 2026-12-22T07:13:17.799049Z ready":                  "at <t> ready",
+		"12:04:59 started":                                      "<t> started",
+		"3 tests, 2 files, v1.2s3":                              "3 tests, 2 files, v1.2s3",
+		"ok  \tbowling\t(cached)":                               "ok  \tbowling\t<t>",
+		"wheel  192 Dec 22 08:41 .":                             "wheel  192 <t> .",
+		"wheel  192 Mar  3  2025 old":                           "wheel  192 <t> old",
+		"cart.go:8:15: undefined: x":                            "cart.go:8:15: undefined: x",
+		"goroutine 25 [running]:":                               "<t> [running]:",
+		"testing.tRunner.func1.2({0x1047c3a20, 0x14000126000})": "testing.tRunner.func1.2({<t>, <t>})",
+		"\t/go/src/testing/testing.go:1734 +0x1a4":              "\t/go/src/testing/testing.go:1734 <t>",
+		"mask := 0xff":                                          "mask := 0xff",
 	} {
 		if got := tape.Volatile(in); got != want {
 			t.Errorf("Volatile(%q) = %q, want %q", in, got, want)
@@ -267,7 +275,11 @@ func TestNormalizeMatchesARunThatOnlyTookLonger(t *testing.T) {
 	}
 	p = load(t, &buf)
 	p.Normalize = tape.Volatile
-	if _, err := p.Complete(context.Background(), withOutput("FAIL")); err == nil {
-		t.Error("Normalize let a different test result match")
+	_, err := p.Complete(context.Background(), withOutput("0.287s\nFAIL"))
+	// The report names the difference that is left after normalizing, not
+	// the timing it forgave.
+	want := `tape: request does not match recorded call 1: message 3 (user) differs at byte 31: "esult:\nok  \tdemo\t<t>\nFAIL", recorded "esult:\nok  \tdemo\t<t>"`
+	if err == nil || err.Error() != want {
+		t.Errorf("err =\n  %v\nwant\n  %s", err, want)
 	}
 }

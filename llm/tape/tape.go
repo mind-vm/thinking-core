@@ -370,7 +370,13 @@ func (p *Player) take(req llm.CompletionRequest) (Entry, error) {
 		p.played[next] = true
 		return p.entries[next], nil
 	}
-	return Entry{}, &MismatchError{Seq: p.entries[next].Seq, Detail: diff(p.entries[next].Request, requestOf(req))}
+	rec, live := p.entries[next].Request, requestOf(req)
+	if p.Normalize != nil {
+		// The raw first difference is often one Normalize already forgave
+		// (a timing); the one that made the match fail comes later.
+		rec, live = normalized(rec, p.Normalize), normalized(live, p.Normalize)
+	}
+	return Entry{}, &MismatchError{Seq: p.entries[next].Seq, Detail: diff(rec, live)}
 }
 
 func (p *Player) sameNormalized(rec Request, live llm.CompletionRequest) bool {
@@ -386,12 +392,32 @@ func (p *Player) sameNormalized(rec Request, live llm.CompletionRequest) bool {
 	return true
 }
 
-// volatileRe matches what differs between two runs of the same commands:
-// RFC 3339 timestamps, clock times, and Go durations ("0.312s", "1m2.5s",
-// "850ms"), the shape go test, go build -x and most loggers print.
-var volatileRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\b(?:\d+h)?(?:\d+m)?\d+(?:\.\d+)?(?:ns|µs|us|ms|s)\b`)
+func normalized(r Request, f func(string) string) Request {
+	msgs := make([]Message, len(r.Messages))
+	for i, m := range r.Messages {
+		m.Content = f(m.Content)
+		msgs[i] = m
+	}
+	r.Messages = msgs
+	return r
+}
 
-// Volatile masks timestamps and durations, for Player.Normalize.
+// volatileRe matches what differs between two runs of the same commands:
+// RFC 3339 timestamps, clock times, Go durations ("0.312s", "1m2.5s",
+// "850ms"), go test's "(cached)" in place of a duration (a replay rebuilds
+// the same workspace, so its test results come from the cache), and the
+// modification time ls -l prints ("Dec 22 08:41", or a year), and what a Go
+// panic's stack trace numbers afresh on every run: goroutine ids, pointer
+// arguments and frame offsets. A short hex constant (0xff) is code and stays.
+var volatileRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?` +
+	`|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d{1,2} +(?:\d{2}:\d{2}|\d{4})\b` +
+	`|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b` +
+	`|\b(?:\d+h)?(?:\d+m)?\d+(?:\.\d+)?(?:ns|µs|us|ms|s)\b` +
+	`|\(cached\)` +
+	`|\bgoroutine \d+\b|\+0x[0-9a-f]+\b|\b0x[0-9a-f]{6,}\b`)
+
+// Volatile masks timestamps, durations and go test's "(cached)", for
+// Player.Normalize.
 func Volatile(s string) string { return volatileRe.ReplaceAllString(s, "<t>") }
 
 // diff names the first place a live request parts from a recorded one, so
