@@ -26,6 +26,7 @@ type fake struct {
 	sent  []string
 	ctx   context.Context
 	out   chan agent.Msg
+	tail  string // more text in every file
 }
 
 func (f *fake) Run(ctx context.Context, m string) (<-chan agent.Msg, error) {
@@ -36,6 +37,19 @@ func (f *fake) Mode() agent.Mode           { return f.mode }
 func (f *fake) SetMode(m agent.Mode)       { f.mode = m }
 func (f *fake) Model() config.Resolved     { return f.model }
 func (f *fake) SetModel(m config.Resolved) { f.model = m }
+func (f *fake) Files(context.Context) ([]string, error) {
+	return []string{"README.md", "cmd/main.go", "src/a.go", "src/a.go.txt", "src/deep/b.go"}, nil
+}
+func (f *fake) ReadFile(rel string) (string, error) {
+	if rel == "cmd/main.go" {
+		return "", errors.New("too large to show")
+	}
+	return "# text of " + rel + "\n" + f.tail, nil
+}
+func (f *fake) Changes() []agent.Preview {
+	h := diff.Texts("old\n", "new\n", 3)
+	return []agent.Preview{{Path: "src/a.go", Hunks: h, Added: 1, Removed: 1}}
+}
 
 type screen struct {
 	t *testing.T
@@ -59,13 +73,15 @@ func newScreen(t *testing.T) *screen {
 		},
 	})
 	s.Update(tea.WindowSizeMsg{Width: 70, Height: 24})
+	s.Update(loadFiles(context.Background(), s.f)())
 	return s
 }
 
 var named = map[string]tea.KeyPressMsg{
 	"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "down": {Code: tea.KeyDown}, "pgup": {Code: tea.KeyPgUp},
 	"space": {Code: tea.KeySpace, Text: " "}, "shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift},
-	"ctrl+c": {Code: 'c', Mod: tea.ModCtrl}, "ctrl+o": {Code: 'o', Mod: tea.ModCtrl}, "ctrl+l": {Code: 'l', Mod: tea.ModCtrl}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl},
+	"ctrl+c": {Code: 'c', Mod: tea.ModCtrl}, "ctrl+o": {Code: 'o', Mod: tea.ModCtrl}, "ctrl+l": {Code: 'l', Mod: tea.ModCtrl}, "ctrl+b": {Code: 'b', Mod: tea.ModCtrl},
+	"up": {Code: tea.KeyUp}, "tab": {Code: tea.KeyTab}, "left": {Code: tea.KeyLeft}, "pgdown": {Code: tea.KeyPgDown}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl},
 }
 
 // press sends named keys, or the letters of anything else.
@@ -378,6 +394,16 @@ func TestTheScreenAlwaysFits(t *testing.T) {
 		s.text()
 		s.run(agent.Question{InputRequestData: sandbox.InputRequestData{InputType: "choice", Message: nasty, Options: []string{nasty, "b"}}})
 		s.text()
+		s.f.tail = nasty
+		s.dialog = nil
+		for _, keys := range [][]string{{"ctrl+b"}, {"enter"}, {"/diff", "enter"}, {"@"}} {
+			if cmd := s.press(keys...); cmd != nil {
+				if msg, ok := cmd().(fileMsg); ok {
+					s.Update(msg)
+				}
+			}
+			s.text()
+		}
 		if raw := strings.Join(s.screen(), "\n"); strings.Contains(raw, "\x1b[2J") || strings.Contains(raw, "\x1b[1;1H") {
 			t.Errorf("%v: an escape sequence of the content reached the terminal", size)
 		}

@@ -1,6 +1,6 @@
 # codeit — Plan
 
-Stand: 2026-12-22 · Status: Phase 1 bis 4 gebaut
+Stand: 2026-12-22 · Status: Phase 1 bis 5 gebaut
 
 ## 1. Ziel
 
@@ -336,7 +336,7 @@ die TUI per `teatest`.
 | 2 ✓ | `diff/` + `preview.go`; Tabellentests mit festen Erwartungen | Freigaben mit Diff (headless sichtbar) |
 | 3 ✓ | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
 | 4 ✓ | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
-| 5 | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |
+| 5 ✓ | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |
 | 6 | Sessions (SQLite), `/sessions`, `--continue`, `/undo`, `/model` | |
 | 7 | herdr-Integration (Zustand, Session, Benachrichtigungen) | läuft sauber in herdr |
 | 8 | Erweiterbarkeit: Skills mit `index.js` (Core), Kommandos als Text und JS, Hooks (JS + Shell), MCP, Claude-kompatibles Lesen | |
@@ -396,6 +396,17 @@ Zur TUI (Phase 3):
   nennen (`&#27;`), eine Prüfung nur vor dem Rendern reicht also nicht.
 - **Links öffnen nur aus einer Liste mit voller Adresse** (`ctrl+l`), und nur
   `http(s)`: Der Text eines Links kann etwas anderes sagen als sein Ziel.
+
+Zu Dateien (Phase 5):
+
+- **Die Liste kommt von `git ls-files`**, damit gilt `.gitignore` samt globaler
+  Regeln. Ohne Git wird der Ordner durchlaufen, ohne versteckte Verzeichnisse.
+- **`/diff` vergleicht mit dem Stand vor der ersten Änderung durch den Agent**,
+  seit codeit läuft. Was ein Befehl ändert (`gofmt -w`), steht dort nicht; das
+  zeigt Git.
+- **`@datei` hängt keinen Inhalt an**, sondern nennt nur den Pfad. Das Modell
+  muss die Datei vor einer Änderung ohnehin selbst lesen, der Text ginge sonst
+  doppelt hinein.
 
 ## 8. Provider: Melious
 

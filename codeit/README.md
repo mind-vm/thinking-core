@@ -21,8 +21,10 @@ codeit sessions
 
 On the screen, `enter` sends, `esc` stops the run, `shift+tab` changes the mode,
 `ctrl+o` shows scripts, thinking and output in full (a click opens one),
-`ctrl+l` lists the links to open in the browser and `/help` has the rest. A message
-written during a run is sent when it ends. An approval ignores the keyboard
+`ctrl+l` lists the links to open in the browser and `/help` has the rest. `ctrl+b` opens the
+files: a tree that marks what the agent read (`·`) and changed (`✎`), with a
+preview below. `/diff` shows all its changes in this session, and `@name` in a
+message completes a path. A message written during a run is sent when it ends. An approval ignores the keyboard
 until it has been quiet for half a second, so that typing cannot approve
 anything.
 
