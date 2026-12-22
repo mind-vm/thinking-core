@@ -281,7 +281,7 @@ func count(o *outcome, tree string) {
 	sb.SetPolicy(sandbox.AllowAll)
 	sb.SetExecTimeout(5 * time.Second)
 	if _, _, err := sb.ExecuteTurn(o.js, nil); err != nil && o.reads+o.edits+o.calls == 0 {
-		o.kind = "failed"
+		o.kind, o.err = "failed", err.Error()
 	}
 }
 
