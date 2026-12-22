@@ -1,6 +1,6 @@
 # codeit — Plan
 
-Stand: 2026-12-22 · Status: Phase 1 gebaut
+Stand: 2026-12-22 · Status: Phase 1 und 2 gebaut
 
 ## 1. Ziel
 
@@ -333,7 +333,7 @@ die TUI per `teatest`.
 |---|---|---|
 | 0 | Core-Fix `llm.StreamError` (fertig), Modul-Gerüst, dieser Plan | — |
 | 1 ✓ | `agent/` ohne TUI: Loop, Kanal-Protokoll, blockierende Approvals, Modi, Usage-Wrapper; `config/` mit Providern; **`trace/` von Anfang an** (JSONL pro Session); Sessions in SQLite und `--continue` (aus Phase 6 vorgezogen) | Headless `codeit run` funktioniert, jeder Lauf ist nachlesbar |
-| 2 | `diff/` + `preview.go`; Tabellentests mit festen Erwartungen | Freigaben mit Diff (headless sichtbar) |
+| 2 ✓ | `diff/` + `preview.go`; Tabellentests mit festen Erwartungen | Freigaben mit Diff (headless sichtbar) |
 | 3 | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
 | 4 | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
 | 5 | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |

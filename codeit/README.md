@@ -16,6 +16,10 @@ codeit run --continue "now add a test"     # this workspace's latest session
 codeit sessions
 ```
 
+Before you decide, you see what the call would do: a file change as a diff, a
+command with its directory, environment and input. Control characters are
+spelled out, so a file cannot paint over the change you are approving.
+
 The answer goes to stdout, the work to stderr. Without a terminal nobody can
 be asked, so what needs a yes is refused; `--mode auto` is for that. It still
 stops at a fixed list (`rm -r`, `sudo`, shells, `git push`, ...), which
