@@ -806,7 +806,7 @@ Two places take one:
   `fetch()` response happens to echo a credential back, and that value
   would otherwise land in whatever `OnEvent` forwards to, the
   persisted trace, or a trace backend. One trade-off: setting this
-  suppresses `"response_chunk"` events (live token-by-token
+  suppresses `"response_chunk"` and `"script_chunk"` events (live token-by-token
   streaming), because a secret can split across two chunk boundaries
   with neither chunk containing the whole value to redact against —
   the complete, redacted text still arrives via the terminal

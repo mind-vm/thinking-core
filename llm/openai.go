@@ -236,7 +236,7 @@ func (c *openAIClient) Stream(ctx context.Context, req CompletionRequest, onChun
 		StreamOptions:   &streamOptions{IncludeUsage: true},
 	}
 
-	out, err := c.streamChat(ctx, model, wire, onChunk)
+	out, err := c.streamChat(ctx, model, wire, onChunk, req.OnToolCall)
 	if err == nil {
 		return out, nil
 	}
@@ -252,12 +252,13 @@ func (c *openAIClient) Stream(ctx context.Context, req CompletionRequest, onChun
 		if onChunk != nil && full.Content != "" {
 			onChunk(full.Content)
 		}
+		wholeCalls(full.ToolCalls, req.OnToolCall)
 		return full, nil
 	}
 	return CompletionResponse{}, err
 }
 
-func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRequest, onChunk func(string)) (CompletionResponse, error) {
+func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRequest, onChunk func(string), onCall func(ToolCallDelta)) (CompletionResponse, error) {
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("llm: stream marshal: %w", err)
@@ -321,7 +322,10 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 			}
 			reasoning.WriteString(choice.Delta.thinking())
 			for _, tc := range choice.Delta.ToolCalls {
-				calls.add(tc)
+				i := calls.add(tc)
+				if onCall != nil && tc.Function.Arguments != "" {
+					onCall(ToolCallDelta{Index: i, Name: calls.calls[i].Name, Arguments: tc.Function.Arguments})
+				}
 			}
 			if f := choice.Delta.ProviderSpecificFields; f != nil {
 				out.ThoughtSignatures = append(out.ThoughtSignatures, f.ThoughtSignatures...)
@@ -349,12 +353,23 @@ func (c *openAIClient) streamChat(ctx context.Context, model string, wire chatRe
 		if onChunk != nil && out.Content != "" {
 			onChunk(out.Content)
 		}
+		wholeCalls(out.ToolCalls, onCall)
 		return out, nil
 	}
 	out.Content = content.String()
 	out.Reasoning = reasoning.String()
 	out.ToolCalls = calls.calls
 	return out, nil
+}
+
+// wholeCalls reports calls that did not arrive in pieces.
+func wholeCalls(calls []ToolCall, onCall func(ToolCallDelta)) {
+	if onCall == nil {
+		return
+	}
+	for i, c := range calls {
+		onCall(ToolCallDelta{Index: i, Name: c.Name, Arguments: c.Arguments})
+	}
 }
 
 type chatRequest struct {
@@ -450,7 +465,7 @@ type toolCallBuilder struct {
 	at    map[int]int // the wire's index to the position in calls
 }
 
-func (b *toolCallBuilder) add(d chatToolCall) {
+func (b *toolCallBuilder) add(d chatToolCall) int {
 	i, open := b.at[d.Index]
 	// A second id under a known index is another call: a host that numbers
 	// every call 0 would otherwise run two scripts together.
@@ -470,6 +485,7 @@ func (b *toolCallBuilder) add(d chatToolCall) {
 		c.Name = d.Function.Name
 	}
 	c.Arguments += d.Function.Arguments
+	return i
 }
 
 type chatResponse struct {

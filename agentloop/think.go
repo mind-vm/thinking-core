@@ -102,7 +102,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	req := env.req
 	turnSpan := env.turnSpan
 
-	// response_chunk events bypass l.emit (they're forwarded straight from
+	// response_chunk and script_chunk events bypass l.emit (they're forwarded straight from
 	// the LLM client's streaming callback, chunk by chunk) and so can't go
 	// through the same redaction path — and can't be redacted chunk-by-chunk
 	// at all, since a secret value can split across two chunk boundaries
@@ -113,13 +113,17 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	// emits no incremental events. The complete, redacted text still
 	// reaches the caller via the terminal "response" RunEvent.
 	streamOnEvent := req.OnEvent
+	var onToolCall func(llm.ToolCallDelta)
 	if l.cfg.Redactor != nil {
 		streamOnEvent = nil
 	}
 	if l.cfg.Channel == ChannelTool {
 		// Prose streams before the call that follows it, so nothing tells a
 		// final reply from a remark until the reply is over. The "response"
-		// event still carries the whole text.
+		// event still carries the whole text. What can be told is the script.
+		if streamOnEvent != nil {
+			onToolCall = (&scriptStreamer{onEvent: streamOnEvent}).onCall
+		}
 		streamOnEvent = nil
 	}
 	streamer := newResponseStreamer(streamOnEvent)
@@ -135,6 +139,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 		// After the budget: it drops whole turns of the text form, and the
 		// pairs are made from what it kept.
 		llmReq.Messages, llmReq.Tools = toToolChannel(messages), nativeTools
+		llmReq.OnToolCall = onToolCall
 	}
 	// Reserve is only a guarantee if the completion is actually held to it;
 	// left unset, a long answer overruns the room the trim just made for it.

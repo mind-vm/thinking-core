@@ -39,7 +39,11 @@ func TestStreamAssemblesToolCallsFromDeltas(t *testing.T) {
 	}
 	c, _ := toolServer(t, "text/event-stream", "data: "+strings.Join(frames, "\n\ndata: ")+"\n\ndata: [DONE]\n\n")
 	var chunks string
-	got, err := c.Stream(context.Background(), CompletionRequest{Messages: []Message{{Role: "user", Content: "hi"}}, Tools: []Tool{jsTool}}, func(s string) { chunks += s })
+	var deltas []ToolCallDelta
+	got, err := c.Stream(context.Background(), CompletionRequest{
+		Messages: []Message{{Role: "user", Content: "hi"}}, Tools: []Tool{jsTool},
+		OnToolCall: func(d ToolCallDelta) { deltas = append(deltas, d) },
+	}, func(s string) { chunks += s })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +53,14 @@ func TestStreamAssemblesToolCallsFromDeltas(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.ToolCalls, want) {
 		t.Errorf("tool calls = %+v, want %+v", got.ToolCalls, want)
+	}
+	wantDeltas := []ToolCallDelta{
+		{Index: 0, Name: "javascript", Arguments: `{"code": "log(`},
+		{Index: 0, Name: "javascript", Arguments: `1)"}`},
+		{Index: 1, Name: "javascript", Arguments: `{"code": "log(2)"}`},
+	}
+	if !reflect.DeepEqual(deltas, wantDeltas) {
+		t.Errorf("deltas = %+v, want %+v", deltas, wantDeltas)
 	}
 	// Arguments are not text: a caller that prints chunks must not show them.
 	if got.Content != "Two calls." || chunks != "Two calls." || got.FinishReason != "tool_calls" {

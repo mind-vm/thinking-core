@@ -61,6 +61,22 @@ type CompletionRequest struct {
 	// ignore the field, so a caller must be able to read a reply without
 	// calls.
 	Tools []Tool
+	// OnToolCall, when set, is told by Stream what arrives of the calls, as
+	// onChunk is of the content. It sits here and not in Stream's signature
+	// so that every existing Client still is one; a Client that ignores it
+	// loses the live view and nothing else.
+	OnToolCall func(ToolCallDelta)
+}
+
+// ToolCallDelta is one more piece of a native call.
+type ToolCallDelta struct {
+	// Index is the call's position in CompletionResponse.ToolCalls.
+	Index int
+	// Name is the function's name, on every delta once the upstream sent it.
+	Name string
+	// Arguments is what this delta adds to the call's JSON text. It can end
+	// anywhere, in the middle of an escape too.
+	Arguments string
 }
 
 // CompletionResponse is what a completion call returns.
@@ -101,7 +117,7 @@ type Client interface {
 	// Stream delivers content deltas through onChunk as they arrive and
 	// still returns the full accumulated response — "best-effort
 	// incremental, full response always". Tool-call arguments are not
-	// content and arrive only in the response. A caller that doesn't care
+	// content: they go to req.OnToolCall and into the response. A caller that doesn't care
 	// about incremental output can pass a nil onChunk and just use the
 	// return value.
 	Stream(ctx context.Context, req CompletionRequest, onChunk func(chunk string)) (CompletionResponse, error)

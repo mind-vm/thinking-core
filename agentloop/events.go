@@ -29,6 +29,9 @@ package agentloop
 //	response          final markdown answer; Content = the answer
 //	response_chunk    streamed token from a final-text turn;
 //	                  Content = the chunk (no Args)
+//	script_chunk      more of the script the model is writing, decoded;
+//	                  ChannelTool only. A preview: the script that runs, if
+//	                  one does, is execute_js's Content
 //	warning           non-fatal degradation; Content = human-readable detail;
 //	                  for a scriptless reply, Args = {"reply"}
 //	error             a step errored; Content = human-readable error

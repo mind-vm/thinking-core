@@ -172,7 +172,7 @@ FLAGS
   --cwd string            project directory the agent reads and edits, and
                           where AGENTS.md / SKILL.md are discovered
   --json                  emit newline-delimited JSON events on stdout
-  --json-stream           in --json mode, also emit response_chunk events
+  --json-stream           in --json mode, also emit response_chunk events (script_chunk with --channel tool)
   --quiet                 suppress the live activity stream on stderr
   --approve mode          answer permission prompts: prompt, auto, or deny
                           (default: prompt at a terminal, deny otherwise)
