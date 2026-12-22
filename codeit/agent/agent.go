@@ -1,0 +1,291 @@
+// Package agent runs a coding session: one workspace, one conversation, one
+// loop per message. It knows no terminal. A host reads a run's Msg channel
+// and answers what asks for an answer, so the TUI, the headless command and
+// a test are three hosts of the same thing.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/codeit/config"
+	"github.com/mind-vm/thinking-core/codeit/trace"
+	"github.com/mind-vm/thinking-core/ext"
+	"github.com/mind-vm/thinking-core/projectctx"
+	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/skills"
+)
+
+// Store keeps sessions, their steps and what was approved in them.
+type Store interface {
+	agentloop.SessionStore
+	agentloop.StepStore
+	sandbox.GrantStore
+}
+
+// Config is what a session needs.
+type Config struct {
+	// Root is the workspace. The file functions cannot leave it; commands
+	// start in it and can.
+	Root string
+	// Home is codeit's own directory, for the user's global AGENTS.md.
+	Home      string
+	SessionID string
+	Store     Store
+	Model     config.Resolved
+	Mode      Mode
+	// AllowCommands are command names that run without asking.
+	AllowCommands []string
+	// Attended says someone answers Approval and Question. Without it a call
+	// that needs a yes is refused, with the reason for the model, and the
+	// script has no ask().
+	Attended bool
+	// Trace records the session; nil records nothing.
+	Trace *trace.Log
+	// MaxSteps caps the model calls per message; zero is DefaultMaxSteps.
+	MaxSteps int
+}
+
+// DefaultMaxSteps is above the loop's own 20, which cut off runs that were
+// getting there (docs/bench/03-action-channel.md, zebra-puzzle).
+const DefaultMaxSteps = 50
+
+// runTimeout bounds a run including the time a person takes to answer, so
+// the loop's 15 minutes would end a run over lunch.
+const runTimeout = 12 * time.Hour
+
+// Agent is one session.
+type Agent struct {
+	cfg     Config
+	root    *os.Root
+	context string
+	skills  []skills.Skill
+	watch   ext.ChangeWatch
+	cache   sandbox.CallCache
+
+	mu    sync.Mutex
+	mode  Mode
+	model config.Resolved
+	busy  bool
+	runs  int
+}
+
+// New opens the workspace. Warnings are what could not be read of its
+// instructions and skills; the session works without them.
+func New(cfg Config) (*Agent, []string, error) {
+	if cfg.Store == nil || cfg.SessionID == "" || cfg.Model.Client == nil {
+		return nil, nil, errors.New("agent: Store, SessionID and Model are required")
+	}
+	if cfg.Mode == "" {
+		cfg.Mode = ModeAsk
+	}
+	if _, err := ParseMode(string(cfg.Mode)); err != nil {
+		return nil, nil, err
+	}
+	root, err := os.OpenRoot(cfg.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	a := &Agent{cfg: cfg, root: root, mode: cfg.Mode, model: cfg.Model, cache: sandbox.NewMemoryCallCache()}
+	var warnings []string
+	note := func(err error) {
+		if err != nil {
+			warnings = append(warnings, err.Error())
+		}
+	}
+	docs, err := instructions(cfg.Root, cfg.Home)
+	note(err)
+	a.context = projectctx.Render(docs)
+	a.skills, err = skills.Load(cfg.Root)
+	note(err)
+	cfg.Trace.Hide("provider key", cfg.Model.Secret)
+	return a, warnings, nil
+}
+
+// instructions are the AGENTS.md files, or the CLAUDE.md files of a project
+// that has only those. Not both: where both exist one usually points at the
+// other, and the model would read everything twice.
+func instructions(root, home string) ([]projectctx.Doc, error) {
+	docs, err := projectctx.Loader{GlobalDir: home}.Load(root)
+	if slices.ContainsFunc(docs, func(d projectctx.Doc) bool { return filepath.Dir(d.Path) != filepath.Clean(home) }) {
+		return docs, err
+	}
+	claude, cerr := projectctx.Loader{FileName: "CLAUDE.md"}.Load(root)
+	return append(docs, claude...), errors.Join(err, cerr)
+}
+
+// Close releases the workspace.
+func (a *Agent) Close() error { return a.root.Close() }
+
+// Mode is the approval mode in force.
+func (a *Agent) Mode() Mode {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mode
+}
+
+// SetMode takes effect with the next call, in a running script too.
+func (a *Agent) SetMode(m Mode) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.mode = m
+}
+
+// Model is the model the next message goes to.
+func (a *Agent) Model() config.Resolved {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.model
+}
+
+// SetModel takes effect with the next message. The conversation carries
+// over: the log has one form whichever channel a model uses.
+func (a *Agent) SetModel(m config.Resolved) {
+	a.cfg.Trace.Hide(m.Provider+" key", m.Secret)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.model = m
+}
+
+// ErrBusy is returned for a message sent while a run is going.
+var ErrBusy = errors.New("agent: a run is already going in this session")
+
+// Run sends one message. Cancelling ctx stops the run, which still ends with
+// its Done.
+func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
+	a.mu.Lock()
+	if a.busy {
+		a.mu.Unlock()
+		return nil, ErrBusy
+	}
+	a.busy = true
+	a.runs++
+	run := fmt.Sprintf("%d", a.runs)
+	model := a.model
+	a.mu.Unlock()
+	// What an aborted run left unchecked is not this message's business.
+	_ = a.watch.Hint()
+
+	// Buffered so a burst of small chunks does not hand each one over singly.
+	out := make(chan Msg, 64)
+	send := func(m Msg) {
+		a.record(run, m)
+		out <- m
+	}
+	go func() {
+		defer close(out)
+		a.cfg.Trace.Write(run, "run", map[string]any{"message": message, "model": model.ID, "provider": model.Provider, "channel": model.Channel, "mode": a.Mode()})
+		m := &meter{Client: a.cfg.Trace.Client(model.Client), model: model.ID, send: send}
+		loop := agentloop.New(a.loopConfig(ctx, model, m, send))
+		res, err := loop.Run(ctx, agentloop.RunRequest{
+			SessionID: a.cfg.SessionID,
+			Message:   message,
+			Context:   a.context,
+			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
+		})
+		// Not busy before Done is out: a host sends the next message on it.
+		a.mu.Lock()
+		a.busy = false
+		a.mu.Unlock()
+		done := Done{Result: res, Err: err, Tokens: m.sum()}
+		a.record(run, done)
+		a.cfg.Trace.Sync()
+		out <- done
+	}()
+	return out, nil
+}
+
+func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter, send func(Msg)) agentloop.Config {
+	who := &person{ctx: ctx, send: send, grants: a.cfg.Store}
+	gate := sandbox.GateConfig{Grants: who}
+	if a.cfg.Attended {
+		gate.Approvals = who
+	}
+	profile := agentloop.ProfileFor(model.ContextWindow)
+	cfg := agentloop.Config{
+		LLM:      m,
+		Model:    model.ID,
+		Sessions: a.cfg.Store,
+		Steps:    a.cfg.Store,
+		SandboxBuilder: &agentloop.DefaultSandboxBuilder{
+			Capabilities: a.capabilities(m, model.ID, who),
+			MaxLogBytes:  profile.MaxLogBytes,
+			Gate:         func(agentloop.BuildContext) (sandbox.GateConfig, error) { return gate, nil },
+		},
+		Policy:       policy{mode: a.Mode, base: sandbox.DefaultPolicy{AllowCommands: a.cfg.AllowCommands}},
+		ReplyAdapter: agentloop.NativeToolCalls,
+		// A reply without a script describes work instead of doing it.
+		RequireScript: true,
+		MaxIterations: a.cfg.MaxSteps,
+		RunTimeout:    runTimeout,
+		Compactor:     &agentloop.SummarizingCompactor{LLM: m, Model: model.ID},
+		// The loop is new for every message; a shared cache is what lets a
+		// script that is run again find its earlier calls.
+		CallCache: a.cache,
+		AnswerCheck: func(context.Context, agentloop.AnswerCheckInput) (string, error) {
+			return a.watch.Hint(), nil
+		},
+	}
+	if cfg.MaxIterations <= 0 {
+		cfg.MaxIterations = DefaultMaxSteps
+	}
+	if model.Channel == "tool" {
+		cfg.Channel = agentloop.ChannelTool
+	}
+	profile.Apply(&cfg)
+	return cfg
+}
+
+func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Capability {
+	pack := func(name, desc string, build func(agentloop.BuildContext) sandbox.Pack) agentloop.Capability {
+		return agentloop.Capability{Name: name, Description: desc, Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
+			return []sandbox.Pack{build(bc)}, nil
+		}}
+	}
+	caps := agentloop.DefaultCapabilities(m, model)
+	if a.cfg.Attended {
+		caps = append(caps, pack("ask", "ask the user a question and wait for the answer", func(agentloop.BuildContext) sandbox.Pack {
+			return sandbox.InputPack(who)
+		}))
+	}
+	caps = append(caps,
+		pack("workspace", "read and change files in the project directory", func(bc agentloop.BuildContext) sandbox.Pack {
+			return ext.WorkspacePack(bc.Ctx, a.root, ext.WorkspaceOptions{RequireReadBeforeWrite: true, BeforeWrite: a.watch.Wrote})
+		}),
+		pack("exec", "run commands and read their output", func(bc agentloop.BuildContext) sandbox.Pack {
+			// A real project's test suite takes longer than the pack's two minutes.
+			return a.watch.WatchExec(ext.ExecPack(bc.Ctx, a.root, ext.ExecOptions{MaxTimeout: 10 * time.Minute}))
+		}))
+	return append(caps, skills.Capabilities(a.skills)...)
+}
+
+// record puts what the tape does not hold into the trace. Chunks are left
+// out: the event that follows them carries the whole text.
+func (a *Agent) record(run string, m Msg) {
+	t := a.cfg.Trace
+	switch m := m.(type) {
+	case Event:
+		if m.Type != "response_chunk" && m.Type != "script_chunk" {
+			t.Write(run, "event", m.RunEvent)
+		}
+	case Usage:
+		t.Write(run, "usage", m)
+	case Approval:
+		t.Write(run, "approval", map[string]any{"func": m.Func, "targets": m.Targets, "question": m.Question, "reason": m.Reason})
+	case Question:
+		t.Write(run, "question", m.InputRequestData)
+	case Done:
+		d := map[string]any{"status": m.Result.Status, "steps": m.Result.Steps, "tokens": m.Tokens}
+		if m.Err != nil {
+			d["error"] = m.Err.Error()
+		}
+		t.Write(run, "done", d)
+	}
+}

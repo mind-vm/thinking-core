@@ -1,0 +1,9 @@
+go 1.26.0
+
+// Built against the core in this repository, as workflow is: a go.work and
+// not a `replace ../` in go.mod, because a replace blocks `go install` of
+// this module at a version while workspace files are ignored by it.
+use (
+	.
+	..
+)

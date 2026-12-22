@@ -44,6 +44,13 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+      # codeit is a module of its own as well, built against this core by its
+      # go.work. Its tests need no service and take seconds, so they run here.
+      - name: Build and test codeit
+        working-directory: codeit
+        run: |
+          go vet ./...
+          go test -race ./...
       # The Dockerfile is the only thing that builds ext/mcp from the repo
       # root. No push and no registry login: this proves the images build.
       - uses: docker/setup-buildx-action@v3

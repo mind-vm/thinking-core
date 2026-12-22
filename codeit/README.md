@@ -1,0 +1,49 @@
+# codeit
+
+A coding agent for the terminal, built on thinking-core: the model works by
+writing JavaScript, and every call its scripts make passes a gate. The plan is
+in [PLAN.md](PLAN.md) (German). Built so far: the agent and a headless command.
+The TUI is next.
+
+```sh
+cd codeit && go build -o /tmp/codeit ./cmd/codeit
+export MELIOUS_API_KEY=...
+
+codeit run "fix the failing test"          # asks before changes and commands
+codeit run --mode auto-edit "..."          # changes files, asks before commands
+codeit run --mode plan "how would you ..." # changes nothing, runs no commands
+codeit run --continue "now add a test"     # this workspace's latest session
+codeit sessions
+```
+
+The answer goes to stdout, the work to stderr. Without a terminal nobody can
+be asked, so what needs a yes is refused; `--mode auto` is for that. It still
+stops at a fixed list (`rm -r`, `sudo`, shells, `git push`, ...), which
+catches a model's bad idea and is no protection against hostile code: a
+command that runs can do whatever you can.
+
+## Settings
+
+`~/.codeit/settings.json`, all optional:
+
+```json
+{
+  "model": "glm-5.3-flash",
+  "mode": "ask",
+  "allow_commands": ["go", "git"],
+  "providers": {"openrouter": {"base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY"}},
+  "models": {"my-local-model": {"channel": "text", "context_window": 32768}}
+}
+```
+
+`--model openrouter:z-ai/glm-5.3-flash` picks a provider for one run.
+`allow_commands` matches the name alone, so in `ask` and `auto-edit` a listed
+`git` covers `git push` too. A project's `.codeit/settings.json` may set
+`model` and nothing else, because it comes with the checkout.
+
+## Traces
+
+Each session leaves two files in `~/.codeit/traces/<year-month>/`:
+`*.calls.jsonl` holds every model call in full, as a tape that
+[`llm/tape`](../llm/tape) plays back; `*.events.jsonl` holds what the agent
+did. The provider key is taken out. Your source code is not.
