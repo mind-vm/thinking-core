@@ -290,12 +290,31 @@ type Config struct {
 	// reply as it is. It shares MaxAnswerCorrections with AnswerCheck.
 	ProseCheck func(ctx context.Context, in AnswerCheckInput) (hint string, err error)
 
+	// CheckIn lets the application speak up between two scripts, for a run
+	// that goes on without getting anywhere: the model has no count of its
+	// turns and does not notice. It is called after every script that did not
+	// end the run; a non-empty text reaches the model after the script's result.
+	//
+	// It becomes a user turn, and not a line in the result, because some models
+	// reason after a user turn and hardly ever after a tool's result: glm-5.3-flash
+	// did at 15 of 15 stuck points, against 7 of 15 with a note in the
+	// result (docs/bench/07-check-in.md). Optional.
+	CheckIn func(ctx context.Context, in CheckInInput) string
+
 	// MaxAnswerCorrections bounds how many times AnswerCheck may send a
 	// run back. Zero means 1; negative means unlimited, still bounded by
 	// MaxIterations. Once it is spent, or no iteration is left to act on a
 	// hint, the answer is accepted and the hint is reported as a "warning"
 	// event and in RunResult.AnswerWarnings instead.
 	MaxAnswerCorrections int
+}
+
+// CheckInInput is what Config.CheckIn sees.
+type CheckInInput struct {
+	// Request is the run's request, so the app knows session and tenant.
+	Request RunRequest
+	// Turn is how many model turns the run has used, this script included.
+	Turn int
 }
 
 // AnswerCheckInput is what Config.AnswerCheck sees. It is a struct so that

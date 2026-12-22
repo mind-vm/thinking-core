@@ -96,6 +96,10 @@ func programScript(run []RunStep) (string, bool) {
 type resultArgs struct {
 	Error           string `json:"error,omitempty"`
 	AnswerCorrected bool   `json:"answer_corrected,omitempty"`
+	// CheckIn is what Config.CheckIn had to say after this script. It is kept
+	// beside the result and not in it, because it has to reach the model as a
+	// turn of its own (see runHistory).
+	CheckIn string `json:"check_in,omitempty"`
 }
 
 func decodeTurnArgs(raw json.RawMessage) assistantTurnArgs {
@@ -271,6 +275,9 @@ func runHistory(run []RunStep) []llm.Message {
 			out = append(out, llm.Message{Role: "assistant", Content: reply, ThoughtSignatures: a.ThoughtSignatures})
 		case "execute_js_result":
 			out = append(out, llm.Message{Role: "user", Content: executionResultPrefix + "\n" + s.Content})
+			if note := decodeResultArgs(s.ToolArgs).CheckIn; note != "" {
+				out = append(out, llm.Message{Role: "user", Content: note})
+			}
 		case StepTypeCorrection:
 			a := decodeTurnArgs(s.ToolArgs)
 			// A silent retry (a reply of no tokens at all) leaves nothing to

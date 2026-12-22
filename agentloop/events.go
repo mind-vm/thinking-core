@@ -23,6 +23,8 @@ package agentloop
 //	                  the oldest turns were dropped to fit; Args =
 //	                  {"messages_dropped", "estimated_tokens",
 //	                  "allowance"}
+//	check_in          Config.CheckIn spoke up after a script; Content = what
+//	                  the model is told
 //	suspend           a script stopped to wait; Content = what for; Args =
 //	                  {"reason", "call", "payload"}
 //	resume            the wait ended; Content = how
