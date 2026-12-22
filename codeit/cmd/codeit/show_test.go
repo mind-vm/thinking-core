@@ -44,3 +44,16 @@ func TestALongPreviewSaysWhatItLeavesOut(t *testing.T) {
 		t.Errorf("preview:\n%s", got)
 	}
 }
+
+func TestParseGit(t *testing.T) {
+	for in, want := range map[string]string{
+		"## main...origin/main [ahead 1]\n":     "main",
+		"## feat/x\n M a\n?? b\n":               "feat/x +2",
+		"## HEAD (no branch)\n":                 "detached",
+		"## No commits yet on main\n?? a.txt\n": "main +1",
+	} {
+		if got := parseGit(in); got != want {
+			t.Errorf("%q = %q, want %q", in, got, want)
+		}
+	}
+}

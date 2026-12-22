@@ -1,5 +1,5 @@
-// Command codeit is a coding agent for the terminal. So far it has the
-// headless `run`; the TUI is phase 3 of PLAN.md.
+// Command codeit is a coding agent for the terminal: a full-screen session,
+// or one message with `run`.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,8 +25,9 @@ import (
 	"github.com/mind-vm/thinking-core/codeit/trace"
 )
 
-const usage = `usage: codeit run [flags] "what to do"
-       codeit sessions
+const usage = `usage: codeit [flags]                    a session on the full screen
+       codeit run [flags] "what to do"   one message, answer on stdout
+       codeit sessions                   this workspace's sessions
 
 codeit run sends one message and prints the answer to stdout; what the agent
 does on the way goes to stderr. At a terminal it asks before changes and
@@ -61,9 +63,9 @@ type env struct {
 }
 
 func cli(ctx context.Context, args []string, e env) int {
-	if len(args) == 0 {
-		fmt.Fprint(e.err, usage)
-		return exitUsage
+	// Flags alone belong to the session, as in `codeit --continue`.
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") && !slices.Contains([]string{"-h", "--help"}, args[0]) {
+		return screenCmd(ctx, args, e)
 	}
 	switch args[0] {
 	case "run":
@@ -84,25 +86,39 @@ type runFlags struct {
 	maxSteps                  int
 }
 
-func runCmd(ctx context.Context, args []string, e env) int {
-	var f runFlags
-	fs := flag.NewFlagSet("codeit run", flag.ContinueOnError)
-	fs.SetOutput(e.err)
+// bind registers what both ways to run have in common.
+func (f *runFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.model, "model", "", "the model, as name or provider:name (default: from the settings)")
 	fs.StringVar(&f.mode, "mode", "", "ask, auto-edit, auto or plan (default: from the settings)")
 	fs.StringVar(&f.session, "session", "", "continue this session")
 	fs.BoolVar(&f.cont, "continue", false, "continue this workspace's latest session")
 	fs.StringVar(&f.cwd, "cwd", "", "the workspace (default: the current directory)")
+	fs.IntVar(&f.maxSteps, "max-steps", 0, fmt.Sprintf("cap on model calls per message (default %d)", agent.DefaultMaxSteps))
+}
+
+func (f *runFlags) valid() bool { return !(f.cont && f.session != "") && f.maxSteps >= 0 }
+
+func parse(fs *flag.FlagSet, args []string) (code int, ok bool) {
+	switch err := fs.Parse(args); {
+	case err == nil:
+		return 0, true
+	case errors.Is(err, flag.ErrHelp):
+		return exitOK, false
+	}
+	return exitUsage, false
+}
+
+func runCmd(ctx context.Context, args []string, e env) int {
+	var f runFlags
+	fs := flag.NewFlagSet("codeit run", flag.ContinueOnError)
+	fs.SetOutput(e.err)
+	f.bind(fs)
 	fs.BoolVar(&f.asJSON, "json", false, "write every message of the run to stdout as one JSON object per line")
-	fs.IntVar(&f.maxSteps, "max-steps", 0, fmt.Sprintf("cap on model calls (default %d)", agent.DefaultMaxSteps))
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
-		}
-		return exitUsage
+	if code, ok := parse(fs, args); !ok {
+		return code
 	}
 	message := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if message == "" || (f.cont && f.session != "") || f.maxSteps < 0 {
+	if message == "" || !f.valid() {
 		fmt.Fprint(e.err, usage)
 		return exitUsage
 	}
@@ -113,75 +129,102 @@ func runCmd(ctx context.Context, args []string, e env) int {
 	return code
 }
 
-func run(ctx context.Context, f runFlags, message string, e env) (code int, err error) {
+// opened is a session ready to run.
+type opened struct {
+	*agent.Agent
+	id       string
+	root     string
+	settings config.Settings
+	store    *agentloopsql.Store
+	log      *trace.Log
+	warnings []string
+}
+
+func (o *opened) Close() error {
+	o.Agent.Close()
+	return errors.Join(o.log.Close(), o.store.Close())
+}
+
+// open does what the flags say. attended is whether a person answers.
+func open(ctx context.Context, f runFlags, e env, attended bool) (_ *opened, err error) {
 	home, root, err := places(f.cwd, e)
 	if err != nil {
-		return exitFailed, err
+		return nil, err
 	}
-	settings, warnings, err := config.Load(home, root)
-	if err != nil {
-		return exitFailed, err
+	o := &opened{root: root}
+	if o.settings, o.warnings, err = config.Load(home, root); err != nil {
+		return nil, err
 	}
-	model, err := settings.Resolve(f.model, e.getenv)
+	model, err := o.settings.Resolve(f.model, e.getenv)
 	if err != nil {
-		return exitFailed, err
+		return nil, err
 	}
 	if f.mode == "" {
-		f.mode = settings.Mode
+		f.mode = o.settings.Mode
 	}
 	mode, err := agent.ParseMode(f.mode)
 	if err != nil {
-		return exitUsage, err
+		return nil, err
 	}
-	store, err := openStore(home)
-	if err != nil {
-		return exitFailed, err
+	if o.store, err = openStore(home); err != nil {
+		return nil, err
 	}
-	defer store.Close()
-	session := f.session
-	switch {
-	case session != "":
-		// A mistyped id must not quietly start an empty session.
-		ok, err := store.Exists(ctx, session)
+	defer func() {
 		if err != nil {
-			return exitFailed, err
+			o.log.Close()
+			o.store.Close()
+		}
+	}()
+	switch {
+	case f.session != "":
+		// A mistyped id must not quietly start an empty session.
+		ok, err := o.store.Exists(ctx, f.session)
+		if err != nil {
+			return nil, err
 		}
 		if !ok {
-			return exitFailed, fmt.Errorf("no session %s", session)
+			return nil, fmt.Errorf("no session %s", f.session)
 		}
+		o.id = f.session
 	case f.cont:
-		if session, err = latest(ctx, store, root); err != nil {
-			return exitFailed, err
+		if o.id, err = latest(ctx, o.store, root); err != nil {
+			return nil, err
 		}
 	default:
-		session = newSession(root)
+		o.id = newSession(root)
 	}
-	log, err := trace.Open(filepath.Join(home, "traces"), session, nil)
+	if o.log, err = trace.Open(filepath.Join(home, "traces"), o.id, nil); err != nil {
+		return nil, err
+	}
+	a, warnings, err := agent.New(agent.Config{
+		Root: root, Home: home, SessionID: o.id, Store: o.store, Model: model, Mode: mode,
+		AllowCommands: o.settings.AllowCommands,
+		Attended:      attended,
+		Trace:         o.log, MaxSteps: f.maxSteps,
+	})
+	if err != nil {
+		return nil, err
+	}
+	o.Agent = a
+	o.warnings = append(o.warnings, warnings...)
+	return o, nil
+}
+
+func run(ctx context.Context, f runFlags, message string, e env) (code int, err error) {
+	// --json is for a program, and a program has no y key.
+	o, err := open(ctx, f, e, e.terminal && !f.asJSON)
 	if err != nil {
 		return exitFailed, err
 	}
 	defer func() {
-		if cerr := log.Close(); cerr != nil && err == nil {
+		if cerr := o.Close(); cerr != nil {
 			fmt.Fprintln(e.err, "codeit:", cerr)
 		}
 	}()
-
-	a, more, err := agent.New(agent.Config{
-		Root: root, Home: home, SessionID: session, Store: store, Model: model, Mode: mode,
-		AllowCommands: settings.AllowCommands,
-		// --json is for a program, and a program has no y key.
-		Attended: e.terminal && !f.asJSON,
-		Trace:    log, MaxSteps: f.maxSteps,
-	})
-	if err != nil {
-		return exitFailed, err
-	}
-	defer a.Close()
-	for _, w := range append(warnings, more...) {
+	for _, w := range o.warnings {
 		fmt.Fprintln(e.err, "codeit:", w)
 	}
-
-	msgs, err := a.Run(ctx, message)
+	msgs, err := o.Run(ctx, message)
 	if err != nil {
 		return exitFailed, err
 	}
@@ -189,7 +232,7 @@ func run(ctx context.Context, f runFlags, message string, e env) (code int, err 
 	if f.asJSON {
 		done = showJSON(msgs, e.out)
 	} else {
-		done = showText(ctx, msgs, e, session)
+		done = showText(ctx, msgs, e, o.id)
 	}
 	switch {
 	case ctx.Err() != nil:

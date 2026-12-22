@@ -1,6 +1,6 @@
 # codeit — Plan
 
-Stand: 2026-12-22 · Status: Phase 1 und 2 gebaut
+Stand: 2026-12-22 · Status: Phase 1 bis 3 gebaut
 
 ## 1. Ziel
 
@@ -334,7 +334,7 @@ die TUI per `teatest`.
 | 0 | Core-Fix `llm.StreamError` (fertig), Modul-Gerüst, dieser Plan | — |
 | 1 ✓ | `agent/` ohne TUI: Loop, Kanal-Protokoll, blockierende Approvals, Modi, Usage-Wrapper; `config/` mit Providern; **`trace/` von Anfang an** (JSONL pro Session); Sessions in SQLite und `--continue` (aus Phase 6 vorgezogen) | Headless `codeit run` funktioniert, jeder Lauf ist nachlesbar |
 | 2 ✓ | `diff/` + `preview.go`; Tabellentests mit festen Erwartungen | Freigaben mit Diff (headless sichtbar) |
-| 3 | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
+| 3 ✓ | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
 | 4 | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
 | 5 | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |
 | 6 | Sessions (SQLite), `/sessions`, `--continue`, `/undo`, `/model` | |
@@ -378,6 +378,20 @@ Beim Bauen entschieden:
 - **Trace = Tape + Events.** Die Modellaufrufe liegen als `llm/tape` vor und sind
   ohne Provider abspielbar. Der Verlauf steht dadurch in jedem Aufruf erneut;
   das kostet Platz, Deduplizieren kommt erst, wenn es stört.
+
+Zur TUI (Phase 3):
+
+- **Ein Bubble-Tea-Model**, Verlauf und Dialoge sind normale Structs. Der
+  Verlauf hält die Zeilen jedes Eintrags vor und zeichnet nur Neues neu.
+- **Ein Dialog hört erst zu, wenn die Tastatur 0,5 s ruhig war.** Er öffnet sich
+  oft mitten im Tippen, und das „y“ eines Satzes darf keinen Befehl freigeben.
+- **`shift+tab` wechselt nie nach `auto`.** Das geht nur mit `/mode auto`.
+- **Eine Nachricht während eines Laufs wartet** und geht danach raus. Beim
+  Abbrechen kommt sie zurück ins Eingabefeld.
+- **Die 16 Terminalfarben** statt eigener Palette, damit helle und dunkle Themes
+  stimmen.
+- Markdown und Highlighting kommen in Phase 4, Skripte und Ergebnisse sind schon
+  gekürzt (`ctrl+o` zeigt alles).
 
 ## 8. Provider: Melious
 
