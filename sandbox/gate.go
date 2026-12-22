@@ -416,9 +416,19 @@ func (g *memoryGrants) Grant(_ context.Context, k GrantKey, label string) error 
 // Approvals is how a policy's Approve reaches a person. question is what to
 // ask; reason is the policy's own explanation. A host that wants to suspend a
 // run until the answer arrives implements this instead of blocking in it.
+//
+// A no is false. A no with a reason is a *DeclinedError; any other error means
+// the question could not be put, which the script is told differently.
 type Approvals interface {
 	RequestApproval(ctx context.Context, c Call, question, reason string) (bool, error)
 }
+
+// DeclinedError is a person's no with what they said about it. The model reads
+// the reason, and "use the staging config instead" saves the turns it would
+// spend guessing at another way.
+type DeclinedError struct{ Reason string }
+
+func (e *DeclinedError) Error() string { return "declined: " + e.Reason }
 
 type inputApprovals struct{ r InputRequester }
 
@@ -859,12 +869,8 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 			return "approved", nil
 		case "denied":
 			s.declined[k.String()] = true
-			msg := fmt.Errorf("%s: the user declined this. Do not ask again; do it another way, or say plainly what you could not do", spec.Name)
-			if r.Reason != "" {
-				msg = fmt.Errorf("%w: %s", msg, r.Reason)
-			}
 			s.Emit(Event{Kind: EventAskResult, Summary: "declined: " + askText(spec, c)})
-			return "declined", msg
+			return "declined", declinedError(spec, r.Reason)
 		}
 	}
 	granted, err := s.gate.Grants.Granted(ctx, k)
@@ -889,6 +895,10 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 		s.halt(c, se)
 		return "suspended", errHalted
 	}
+	var no *DeclinedError
+	if errors.As(err, &no) {
+		yes, err = false, nil
+	}
 	if err != nil {
 		s.Emit(Event{Kind: EventError, Summary: "permission request failed", Detail: err.Error()})
 		return "refused", fmt.Errorf("%s: %s (could not ask: %v)", spec.Name, orDefault(reason, noApprovalReason), err)
@@ -899,13 +909,25 @@ func (s *Sandbox) approve(spec *FuncSpec, c Call, reason string) (string, error)
 		// retrying its way into a yes.
 		s.declined[k.String()] = true
 		s.Emit(Event{Kind: EventAskResult, Summary: "declined: " + question})
-		return "declined", fmt.Errorf("%s: the user declined this. Do not ask again; do it another way, or say plainly what you could not do", spec.Name)
+		reason := ""
+		if no != nil {
+			reason = no.Reason
+		}
+		return "declined", declinedError(spec, reason)
 	}
 	s.Emit(Event{Kind: EventAskResult, Summary: "approved: " + question})
 	if err := s.gate.Grants.Grant(ctx, k, question); err != nil {
 		s.Emit(Event{Kind: EventWarning, Summary: "approval not remembered", Detail: err.Error()})
 	}
 	return "approved", nil
+}
+
+func declinedError(spec *FuncSpec, reason string) error {
+	msg := fmt.Errorf("%s: the user declined this. Do not ask again; do it another way, or say plainly what you could not do", spec.Name)
+	if reason != "" {
+		msg = fmt.Errorf("%w: %s", msg, reason)
+	}
+	return msg
 }
 
 func orDefault(s, def string) string {

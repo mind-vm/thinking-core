@@ -20,6 +20,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/agentloopsql"
+	"github.com/mind-vm/thinking-core/ext"
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/llm/tape"
 	"github.com/mind-vm/thinking-core/projectctx"
@@ -179,6 +180,11 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// answerCheck holds an answer() given over files no command has seen.
+func answerCheck(w *ext.ChangeWatch) func(context.Context, agentloop.AnswerCheckInput) (string, error) {
+	return func(context.Context, agentloop.AnswerCheckInput) (string, error) { return w.Hint(), nil }
 }
 
 // policy is the Policy for this invocation.
@@ -399,7 +405,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	// new session id, so an approval cannot carry across it into a session
 	// the user meant to start clean.
 	prompter := newTerminalPrompter(in, os.Stderr, o.approval)
-	unchecked := &uncheckedChanges{}
+	unchecked := &ext.ChangeWatch{}
 	caps := buildCapabilities(o, client, prompter.asker(), root, unchecked, warn)
 	mcpCaps, closers, err := mcpCapabilities(context.Background(), o)
 	if err != nil {
@@ -427,7 +433,7 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	cfg.Resolver = cliResolver(prompter)
 	if !o.noExec {
 		// Without exec there is no way to check, so asking for it is noise.
-		cfg.AnswerCheck = unchecked.answerCheck
+		cfg.AnswerCheck = answerCheck(unchecked)
 	}
 	sess.loop = agentloop.New(cfg)
 	built = true

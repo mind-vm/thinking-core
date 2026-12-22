@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"github.com/mind-vm/thinking-core/ext"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 // sandbox holding only the ask capability's packs.
 func askSandbox(t *testing.T, p *terminalPrompter) *sandbox.Sandbox {
 	t.Helper()
-	caps := buildCapabilities(&options{}, nil, p.questions(), nil, &uncheckedChanges{}, nil)
+	caps := buildCapabilities(&options{}, nil, p.questions(), nil, &ext.ChangeWatch{}, nil)
 	for _, c := range caps {
 		if c.Name != "ask" {
 			continue
