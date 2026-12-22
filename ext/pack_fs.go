@@ -33,7 +33,9 @@ type WorkspaceOptions struct {
 	// RequireReadBeforeWrite refuses a writeFile or editFile on a path
 	// the run has not read. An edit composed from memory is how
 	// "does not contain that text" happens; reading first is what a
-	// person does and what the refusal asks for.
+	// person does and what the refusal asks for. It also keeps a run from
+	// overwriting a file it did not know was there. A file the run wrote
+	// itself counts as read.
 	RequireReadBeforeWrite bool
 
 	// PreRead are paths the run may write without reading, because
@@ -153,6 +155,14 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				Name:     "readFile",
 				Simulate: w.simulateFor("readFile"),
 				Class:    sandbox.Read,
+				// A read answered from the record never reaches the handler,
+				// but the script has the text, so a write after it may go on.
+				Validate: func(c sandbox.Call) error {
+					if c.Replayed() {
+						w.runFor(c).knows(c.String(0))
+					}
+					return nil
+				},
 				Handler: func(c sandbox.Call) (any, error) {
 					return w.real().readFile(c.String(0), c.Map(1)), nil
 				},

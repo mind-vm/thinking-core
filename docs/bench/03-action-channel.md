@@ -90,12 +90,46 @@ Both causes were named in the prompt and stayed as common as before. The task
 already states the form, and the persona already said "Fetch every page you
 need".
 
+## The real loop
+
+Later the same day, with [ADR-0040](../adr/0040-a-script-may-travel-as-the-argument-of-one-native-tool.md)
+built: the CLI with `--channel text` against `--channel tool`, everything else
+equal. The first round is the CLI as merged; the other two have two guard rules
+added (an existing file must be read before it is changed; an `answer()` given
+after a change no command has seen goes back once).
+
+| round | channel | solved | false success | corrections | prompt tokens not cached, mean | output tokens, mean |
+|---|---|---:|---:|---:|---:|---:|
+| 8 tasks × 2 models × 3 | text | 47/48 | 0 | 11 | 9,993 | 4,642 |
+| | tool | 45/48 | 2 | 0 | 4,685 | 3,148 |
+| the same, with the rules | text | 45/48 | 1 | 10 | 7,804 | 4,229 |
+| | tool | 48/48 | 0 | 0 | 4,688 | 3,276 |
+| 38 tasks × GLM × 2, with the rules | text | 76/76 | 0 | 24 | 10,953 | 6,327 |
+| | tool | 74/76 | 0 | 0 | 5,146 | 3,451 |
+
+- **Solved: no difference.** 168 of 172 on text, 167 of 172 on the tool channel.
+  DeepSeek solved all 48 on each. Both tool failures of the last round are
+  `zebra-puzzle`, stopped at the 20-call cap while fixing the program in small
+  steps; on text it took 10 and 16 calls.
+- **Cost: about half** the uncached prompt tokens, and a quarter to a half less
+  output. In the last round a run took 13 s on average instead of 25.
+- **Invented results happen on text only.** Models write "Execution result:"
+  themselves and go on from it. Across this day's recordings up to the second
+  round: 23 of 2,146 text replies in 13 runs, none of 893 on the tool channel;
+  in the last round, 3 of 76 text runs and no tool run. One of them is the false
+  success on text: GLM made up `ok pov 0.004s` over failing tests.
+- **The two false successes on the tool channel** came before the rules. One run
+  overwrote and then deleted a test file it had never listed; one wrote an empty
+  Go file in the script that answered "tests pass".
+- **The rules did not cause the better second round.** They fired in 3 of its 96
+  runs and in 10 of the last round's 152.
+
 ## Next
 
-1. Native `javascript` tool in the core as a second channel beside the fence.
-   `llm.Client` has no tool surface yet, so this is an ADR, not a patch.
-2. Let the runtime say what the prompt could not: a list result whose further
-   pages were never requested, and a short `answer()` nobody has read, go back
-   to the model once. Not measured yet.
-3. Retry on a host's "failed to parse tool call"; fall back to the fence.
-4. Not covered here: large repositories, where one script can bundle many reads.
+1. Make `tool` the CLI's channel for GLM-5.3 Flash and DeepSeek V4.1 Flash. With
+   the rules both meet ADR-0040's gate: GLM solved 98 of 100 against 97, with no
+   false success against one, and both send fewer uncached tokens.
+2. Stream the script as it is written; the tool channel streams nothing yet.
+3. Let the runtime say what the prompt could not: a list whose further pages
+   were never requested. Not measured.
+4. Large repositories. All of this is one small file per task.

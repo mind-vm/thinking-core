@@ -138,8 +138,12 @@ func (w *wsRun) validateWrite(name string, replayed bool) error {
 	if info, err := w.b.Stat(rel); err == nil && info.IsDir() {
 		return fmt.Errorf("writeFile: %s is a directory", rel)
 	}
-	if err := w.refuse("writeFile", rel); err != nil || replayed {
+	if err := w.refuse("writeFile", rel); err != nil {
 		return err
+	}
+	if replayed {
+		w.markRead(rel) // its handler, which would, does not run again
+		return nil
 	}
 	return w.requireRead("writeFile", rel)
 }
@@ -159,6 +163,7 @@ func (w *wsRun) writeFile(name string, content string) bool {
 	if err := w.b.WriteFile(rel, []byte(content), 0o644); err != nil {
 		w.throw("writeFile: %v", err)
 	}
+	w.markRead(rel)
 
 	w.sb.Emit(sandbox.Event{
 		Kind:    sandbox.EventFileWrite,
