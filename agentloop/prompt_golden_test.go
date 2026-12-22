@@ -33,6 +33,11 @@ func jsReply(code string) llm.CompletionResponse {
 	return llm.CompletionResponse{Content: "```javascript\n" + code + "\n```", InputTokens: 11, OutputTokens: 5}
 }
 
+func toolReply(prose, code string) llm.CompletionResponse {
+	args, _ := json.Marshal(map[string]string{"code": code})
+	return llm.CompletionResponse{Content: prose, ToolCalls: []llm.ToolCall{{ID: "provider-id", Name: "javascript", Arguments: string(args)}}, InputTokens: 11, OutputTokens: 5}
+}
+
 // goldenScenarios covers every message the loop injects into a prompt that
 // is not a persisted turn. Two scenarios because RequireScript allows only
 // maxProseRetries prose corrections per run.
@@ -84,6 +89,22 @@ func goldenScenarios() []goldenScenario {
 				{Content: "```javascript\nanswer(state.text);\n```", InputTokens: 14, OutputTokens: 4},
 			},
 		},
+		{
+			name: "tool_channel",
+			cfg: func(c *agentloop.Config) {
+				c.Channel = agentloop.ChannelTool
+				c.RequireScript = true
+			},
+			seed:    []llm.CompletionResponse{toolReply("", "state.base = 1; log('seeded');"), toolReply("", "answer('seed done');")},
+			message: "third task",
+			replies: []llm.CompletionResponse{
+				{Content: "I would look at the files.", InputTokens: 20, OutputTokens: 7},
+				{Content: "", InputTokens: 21, OutputTokens: 7},
+				toolReply("Counting.", "state.n = 2;\nlog('n < 3');"),
+				toolReply("", "throw new Error('boom');"),
+				{Content: "There are two.", InputTokens: 22, OutputTokens: 6},
+			},
+		},
 	}
 }
 
@@ -91,19 +112,23 @@ type goldenMessage struct {
 	Role              string   `json:"role"`
 	Content           string   `json:"content"`
 	ThoughtSignatures []string `json:"thought_signatures,omitempty"`
+
+	ToolCalls  []llm.ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
 type goldenCall struct {
 	Model    string          `json:"model"`
+	Tools    []llm.Tool      `json:"tools,omitempty"`
 	Messages []goldenMessage `json:"messages"`
 }
 
 func recordCalls(calls []llm.CompletionRequest) []goldenCall {
 	out := make([]goldenCall, 0, len(calls))
 	for _, c := range calls {
-		g := goldenCall{Model: c.Model}
+		g := goldenCall{Model: c.Model, Tools: c.Tools}
 		for _, m := range c.Messages {
-			g.Messages = append(g.Messages, goldenMessage{Role: m.Role, Content: m.Content, ThoughtSignatures: m.ThoughtSignatures})
+			g.Messages = append(g.Messages, goldenMessage{Role: m.Role, Content: m.Content, ThoughtSignatures: m.ThoughtSignatures, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID})
 		}
 		out = append(out, g)
 	}

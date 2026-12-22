@@ -412,7 +412,7 @@ func (l *loop) buildSandbox(ctx context.Context, env *runEnv) (func(), error) {
 		sb.EnableUserOutput()
 	}
 	env.sb = sb
-	env.sysPrompt = composeSystemPrompt(l.cfg.Protocol, l.cfg.UserOutput, env.sess.SystemPrompt, sb.SystemPrompt())
+	env.sysPrompt = composeSystemPrompt(l.cfg.Protocol, l.cfg.Channel, l.cfg.UserOutput, env.sess.SystemPrompt, sb.SystemPrompt())
 	if req.Context != "" {
 		env.sysPrompt += "\n\n" + req.Context
 	}

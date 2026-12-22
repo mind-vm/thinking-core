@@ -127,7 +127,7 @@ func stepToTurn(step RunStep) (role, text string, ok bool) {
 	case "response":
 		return "assistant", step.Content, true
 	case "execute_js":
-		return "assistant", "```javascript\n" + step.Content + "\n```", true
+		return "assistant", fenceScript(step.Content), true
 	case "execute_js_result":
 		return "user", executionResultPrefix + "\n" + step.Content, true
 	default:

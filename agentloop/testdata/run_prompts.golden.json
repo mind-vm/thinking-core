@@ -898,5 +898,486 @@
         }
       ]
     }
+  ],
+  "tool_channel": [
+    {
+      "model": "golden",
+      "tools": [
+        {
+          "Name": "javascript",
+          "Description": "Run one JavaScript script in the sandbox. Returns what the script logs.",
+          "Parameters": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The script."
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You solve tasks by writing JavaScript. Call the javascript tool with one script, then stop: it runs in a sandbox, and what it logs comes back to you as the result. Continue like that until you call answer(result).\n\n- Each script runs in a fresh scope; only `state` carries over.\n- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is.\n\n## Sandbox API\n\n```typescript\n/** End the task and give result (markdown or JSON) to the user. */\ndeclare function answer(result: string | object): void;\n/** Show values to yourself; you read them before writing the next script. */\ndeclare function log(...values: any[]): void;\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record\u003cstring, any\u003e;\n```"
+        },
+        {
+          "role": "user",
+          "content": "seed task"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000002",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.base = 1; log('seeded');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "seeded",
+          "tool_call_id": "s00000002"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000004",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"answer('seed done');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "(the script logged nothing)",
+          "tool_call_id": "s00000004"
+        },
+        {
+          "role": "assistant",
+          "content": "seed done"
+        },
+        {
+          "role": "user",
+          "content": "third task"
+        },
+        {
+          "role": "user",
+          "content": "state (shape only):\n{ base: number }"
+        }
+      ]
+    },
+    {
+      "model": "golden",
+      "tools": [
+        {
+          "Name": "javascript",
+          "Description": "Run one JavaScript script in the sandbox. Returns what the script logs.",
+          "Parameters": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The script."
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You solve tasks by writing JavaScript. Call the javascript tool with one script, then stop: it runs in a sandbox, and what it logs comes back to you as the result. Continue like that until you call answer(result).\n\n- Each script runs in a fresh scope; only `state` carries over.\n- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is.\n\n## Sandbox API\n\n```typescript\n/** End the task and give result (markdown or JSON) to the user. */\ndeclare function answer(result: string | object): void;\n/** Show values to yourself; you read them before writing the next script. */\ndeclare function log(...values: any[]): void;\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record\u003cstring, any\u003e;\n```"
+        },
+        {
+          "role": "user",
+          "content": "seed task"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000002",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.base = 1; log('seeded');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "seeded",
+          "tool_call_id": "s00000002"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000004",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"answer('seed done');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "(the script logged nothing)",
+          "tool_call_id": "s00000004"
+        },
+        {
+          "role": "assistant",
+          "content": "seed done"
+        },
+        {
+          "role": "user",
+          "content": "third task"
+        },
+        {
+          "role": "assistant",
+          "content": "I would look at the files."
+        },
+        {
+          "role": "user",
+          "content": "Your reply did not call the javascript tool, so nothing ran and nothing was looked at. Do not describe what you would do and do not ask for the files: the workspace is already reachable through the Sandbox API. Call the javascript tool with your script, and call answer(result) when you have the result."
+        },
+        {
+          "role": "user",
+          "content": "state (shape only):\n{ base: number }"
+        }
+      ]
+    },
+    {
+      "model": "golden",
+      "tools": [
+        {
+          "Name": "javascript",
+          "Description": "Run one JavaScript script in the sandbox. Returns what the script logs.",
+          "Parameters": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The script."
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You solve tasks by writing JavaScript. Call the javascript tool with one script, then stop: it runs in a sandbox, and what it logs comes back to you as the result. Continue like that until you call answer(result).\n\n- Each script runs in a fresh scope; only `state` carries over.\n- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is.\n\n## Sandbox API\n\n```typescript\n/** End the task and give result (markdown or JSON) to the user. */\ndeclare function answer(result: string | object): void;\n/** Show values to yourself; you read them before writing the next script. */\ndeclare function log(...values: any[]): void;\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record\u003cstring, any\u003e;\n```"
+        },
+        {
+          "role": "user",
+          "content": "seed task"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000002",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.base = 1; log('seeded');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "seeded",
+          "tool_call_id": "s00000002"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000004",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"answer('seed done');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "(the script logged nothing)",
+          "tool_call_id": "s00000004"
+        },
+        {
+          "role": "assistant",
+          "content": "seed done"
+        },
+        {
+          "role": "user",
+          "content": "third task"
+        },
+        {
+          "role": "assistant",
+          "content": "I would look at the files."
+        },
+        {
+          "role": "user",
+          "content": "Your reply did not call the javascript tool, so nothing ran and nothing was looked at. Do not describe what you would do and do not ask for the files: the workspace is already reachable through the Sandbox API. Call the javascript tool with your script, and call answer(result) when you have the result."
+        },
+        {
+          "role": "assistant",
+          "content": "(no text arrived)"
+        },
+        {
+          "role": "user",
+          "content": "Your reply arrived empty: nothing you wrote reached the sandbox. Call the javascript tool with your script."
+        },
+        {
+          "role": "user",
+          "content": "state (shape only):\n{ base: number }"
+        }
+      ]
+    },
+    {
+      "model": "golden",
+      "tools": [
+        {
+          "Name": "javascript",
+          "Description": "Run one JavaScript script in the sandbox. Returns what the script logs.",
+          "Parameters": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The script."
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You solve tasks by writing JavaScript. Call the javascript tool with one script, then stop: it runs in a sandbox, and what it logs comes back to you as the result. Continue like that until you call answer(result).\n\n- Each script runs in a fresh scope; only `state` carries over.\n- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is.\n\n## Sandbox API\n\n```typescript\n/** End the task and give result (markdown or JSON) to the user. */\ndeclare function answer(result: string | object): void;\n/** Show values to yourself; you read them before writing the next script. */\ndeclare function log(...values: any[]): void;\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record\u003cstring, any\u003e;\n```"
+        },
+        {
+          "role": "user",
+          "content": "seed task"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000002",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.base = 1; log('seeded');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "seeded",
+          "tool_call_id": "s00000002"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000004",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"answer('seed done');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "(the script logged nothing)",
+          "tool_call_id": "s00000004"
+        },
+        {
+          "role": "assistant",
+          "content": "seed done"
+        },
+        {
+          "role": "user",
+          "content": "third task"
+        },
+        {
+          "role": "assistant",
+          "content": "I would look at the files."
+        },
+        {
+          "role": "user",
+          "content": "Your reply did not call the javascript tool, so nothing ran and nothing was looked at. Do not describe what you would do and do not ask for the files: the workspace is already reachable through the Sandbox API. Call the javascript tool with your script, and call answer(result) when you have the result."
+        },
+        {
+          "role": "assistant",
+          "content": "(no text arrived)"
+        },
+        {
+          "role": "user",
+          "content": "Your reply arrived empty: nothing you wrote reached the sandbox. Call the javascript tool with your script."
+        },
+        {
+          "role": "assistant",
+          "content": "Counting.",
+          "tool_calls": [
+            {
+              "ID": "s00000012",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.n = 2;\\nlog('n \u003c 3');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "n \u003c 3",
+          "tool_call_id": "s00000012"
+        },
+        {
+          "role": "user",
+          "content": "state (shape only):\n{ base: number; n: number }"
+        }
+      ]
+    },
+    {
+      "model": "golden",
+      "tools": [
+        {
+          "Name": "javascript",
+          "Description": "Run one JavaScript script in the sandbox. Returns what the script logs.",
+          "Parameters": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The script."
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You solve tasks by writing JavaScript. Call the javascript tool with one script, then stop: it runs in a sandbox, and what it logs comes back to you as the result. Continue like that until you call answer(result).\n\n- Each script runs in a fresh scope; only `state` carries over.\n- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is.\n\n## Sandbox API\n\n```typescript\n/** End the task and give result (markdown or JSON) to the user. */\ndeclare function answer(result: string | object): void;\n/** Show values to yourself; you read them before writing the next script. */\ndeclare function log(...values: any[]): void;\n/** Saved with JSON.stringify for your next script; add fields, it cannot be replaced. You see its shape, not its values. */\ndeclare const state: Record\u003cstring, any\u003e;\n```"
+        },
+        {
+          "role": "user",
+          "content": "seed task"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000002",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.base = 1; log('seeded');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "seeded",
+          "tool_call_id": "s00000002"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000004",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"answer('seed done');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "(the script logged nothing)",
+          "tool_call_id": "s00000004"
+        },
+        {
+          "role": "assistant",
+          "content": "seed done"
+        },
+        {
+          "role": "user",
+          "content": "third task"
+        },
+        {
+          "role": "assistant",
+          "content": "I would look at the files."
+        },
+        {
+          "role": "user",
+          "content": "Your reply did not call the javascript tool, so nothing ran and nothing was looked at. Do not describe what you would do and do not ask for the files: the workspace is already reachable through the Sandbox API. Call the javascript tool with your script, and call answer(result) when you have the result."
+        },
+        {
+          "role": "assistant",
+          "content": "(no text arrived)"
+        },
+        {
+          "role": "user",
+          "content": "Your reply arrived empty: nothing you wrote reached the sandbox. Call the javascript tool with your script."
+        },
+        {
+          "role": "assistant",
+          "content": "Counting.",
+          "tool_calls": [
+            {
+              "ID": "s00000012",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"state.n = 2;\\nlog('n \u003c 3');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "n \u003c 3",
+          "tool_call_id": "s00000012"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "ID": "s00000014",
+              "Name": "javascript",
+              "Arguments": "{\"code\":\"throw new Error('boom');\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Error: Error: boom\nat line 1 of your script:\n  throw new Error('boom');\n        ^\n(state is unchanged — fix and retry.)",
+          "tool_call_id": "s00000014"
+        },
+        {
+          "role": "user",
+          "content": "state (shape only):\n{ base: number; n: number }"
+        }
+      ]
+    }
   ]
 }

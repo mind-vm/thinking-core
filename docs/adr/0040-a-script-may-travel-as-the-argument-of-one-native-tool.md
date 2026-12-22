@@ -1,7 +1,7 @@
 # ADR-0040: A script may travel as the argument of one native tool
 
 - **Status:** Exploring
-- **Confidence:** Low — measured with bench agents outside the loop; nothing of it is built in the loop yet
+- **Confidence:** Low — built and off by default; the real loop has solved six live tasks with it, the comparison that decides a default is still to run
 - **Decided:** 2026-12-22
 - **Last reviewed:** 2026-12-22
 - **Consumers:** the `agentloop` CLI and codeit (planned) first; any host of
@@ -41,17 +41,20 @@ stay functions inside the script; they never become tools.
   `ToolCallID`. Wrappers that pass the structs through keep working. `llm/tape`
   records the new fields and omits them when empty, so old tapes keep their
   hashes.
-- **The step log does not change shape.** An `execute_js` step stores the
-  script, as now. The channel only decides how steps are *rendered*, so a
-  session can change model or channel between runs. The call id is derived from
-  the step's `Seq`, never the provider's: any process rebuilds the same prompt,
-  and there is nothing new to store.
-- **A call and its result are one unit.** The history window, the budget trim
-  and the compaction split never separate them; a call without a result, or a
-  result without a call, is rendered as text. Hosts differ: Ministral's answers
-  an orphaned result with HTTP 400.
+- **Only the edges know the channel.** A native call is turned into the reply a
+  text model would have written before it is stored; the conversation is turned
+  into calls and results after rehydration, compaction and the token budget. The
+  step log, a `Compactor` and a resumed run see one form, so a session can
+  change model or channel between runs, and nothing new is stored.
+- **A call and its result are one unit**, because the pair is made last, from
+  what the trims left. Hosts differ here: Ministral's answers an orphaned result
+  with HTTP 400. A result with nothing in it gets a short text.
+- **The call id is the message's position**, never the provider's id. It holds
+  while the conversation only grows, which is while the cached prefix does. It
+  names nothing in the log.
 - **One script per turn stays.** If a reply carries several calls, the first
   runs and only it is stored, so the model sees that the others never happened.
+  Sandbox functions called as if they were tools become one script.
 - **A fence still counts.** On `ChannelTool` the loop takes the native call
   first, then a fence, then the `ReplyAdapter`. A host that silently drops
   `tools` degrades to what we have today.
@@ -76,13 +79,14 @@ stays out of the prompt, and small models that can use it.
 - Native calls fail in ways text cannot: a host could not parse gpt-oss's
   arguments and returned HTTP 400 in 4 of 24 gpt-oss runs. The client's existing
   fallback from `Stream` to `Complete` is one retry; after that the run fails.
-- Script text arrives as argument deltas, which `onChunk` does not carry. A UI
-  that shows code as it is written needs that added.
+- Nothing streams. Script text arrives as argument deltas, which `onChunk` does
+  not carry, and prose cannot be told from a final answer until the reply ends.
+  A UI that shows code as it is written needs that added.
 
 ## Build order and gate
 
-1. `llm` and `llm/tape`: the fields, streamed argument deltas, tests against
-   canned frames.
+1. `llm` and `llm/tape`: the fields, calls assembled from a stream, tests
+   against canned frames.
 2. `agentloop`: rendering, parsing, the pairing rule, golden prompts for both
    channels, resume through `Loop.Step`.
 3. CLI: `--channel text|tool`.
@@ -121,3 +125,7 @@ expensive and is not proposed: it is what works on any endpoint.
   DeepSeek V4.1 Flash, gpt-oss-20b, Qwen3.5-9B, Ministral-8B, Gemma-4-26B,
   Gemini 3.5 Flash-Lite) accept a history with call ids we made up and a user
   message after the tool result, one request per case.
+- 2026-12-22 — Steps 1 to 3 built. The draft rendered native messages from the
+  steps and gave ids from `Seq`, which would have taught compaction, the budget
+  trim and every custom `Compactor` a second message form. Translating at the
+  edges needs none of that.

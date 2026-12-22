@@ -37,21 +37,27 @@ import "strings"
 // code and then its continuations silently never run, so the prompt
 // rules them out rather than leaving the model to find out.
 func TextEmissionSystemPrompt() string {
-	return textEmissionPrompt(false)
+	return emissionPrompt(ChannelText, false)
 }
 
-// textEmissionPrompt names the finish the loop wired: print() and exit()
+// emissionPrompt is the contract for a channel. The channels differ in how a
+// script is sent and in nothing else. It names the finish the loop wired: print() and exit()
 // under Config.UserOutput, answer() otherwise.
-func textEmissionPrompt(userOutput bool) string {
+func emissionPrompt(ch Channel, userOutput bool) string {
 	finish := "you call answer(result)"
 	if userOutput {
 		finish = "you print() the result for the user and call exit()"
 	}
-	return strings.Replace(textEmissionTemplate, "{{finish}}", finish, 1)
+	head := textEmissionTemplate
+	if ch == ChannelTool {
+		head = toolEmissionTemplate
+	}
+	return strings.Replace(head, "{{finish}}", finish, 1) + emissionRules
 }
 
-const textEmissionTemplate = "You solve tasks by writing JavaScript. Reply with exactly one ```javascript block and nothing else, then stop: it runs in a sandbox, and what it logs comes back to you as the next message. Continue like that until {{finish}}.\n\n" +
-	"- Each script runs in a fresh scope; only `state` carries over.\n" +
+const textEmissionTemplate = "You solve tasks by writing JavaScript. Reply with exactly one ```javascript block and nothing else, then stop: it runs in a sandbox, and what it logs comes back to you as the next message. Continue like that until {{finish}}.\n\n"
+
+const emissionRules = "- Each script runs in a fresh scope; only `state` carries over.\n" +
 	"- log() what you need to read yourself: counts, names, small samples, not whole datasets.\n" +
 	"- The runtime is synchronous: no await or Promises, no Node or browser APIs. The functions declared below are all there is."
 
@@ -61,16 +67,16 @@ const textEmissionTemplate = "You solve tasks by writing JavaScript. Reply with 
 // protocol, sandbox API LAST so declarations sit close to the user
 // message.
 func ComposeSystemPrompt(persona, sandboxAPI string) string {
-	return composeSystemPrompt("", false, persona, sandboxAPI)
+	return composeSystemPrompt("", ChannelText, false, persona, sandboxAPI)
 }
 
 // composeSystemPrompt is ComposeSystemPrompt with Config.Protocol in place
 // of the default contract when one is set, and the default contract's
 // finish matching Config.UserOutput when not.
-func composeSystemPrompt(protocol string, userOutput bool, persona, sandboxAPI string) string {
+func composeSystemPrompt(protocol string, ch Channel, userOutput bool, persona, sandboxAPI string) string {
 	out := protocol
 	if out == "" {
-		out = textEmissionPrompt(userOutput)
+		out = emissionPrompt(ch, userOutput)
 	}
 	if persona != "" {
 		out += "\n\n## Persona\n\n" + persona

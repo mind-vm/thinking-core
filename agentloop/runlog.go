@@ -140,6 +140,16 @@ func splitRun(steps []RunStep) (prior, run []RunStep, runID string, ok bool) {
 	return steps[:u], run, runID, true
 }
 
+// ranScript reports whether a script of the run has a result.
+func ranScript(run []RunStep) bool {
+	for _, s := range run {
+		if s.StepType == "execute_js_result" {
+			return true
+		}
+	}
+	return false
+}
+
 // hasUserStep distinguishes "nothing to continue" from "the run's start was
 // not loaded" when splitRun reports !ok.
 func hasUserStep(steps []RunStep) bool {
@@ -253,7 +263,7 @@ func runHistory(run []RunStep) []llm.Message {
 			if reply == "" {
 				// A row written without its reply: the script is the best
 				// reconstruction there is.
-				reply = "```javascript\n" + s.Content + "\n```"
+				reply = fenceScript(s.Content)
 			}
 			out = append(out, llm.Message{Role: "assistant", Content: reply, ThoughtSignatures: a.ThoughtSignatures})
 		case "execute_js_result":

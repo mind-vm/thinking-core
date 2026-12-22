@@ -31,7 +31,13 @@ func (l *loop) prompt(env *runEnv) []llm.Message {
 	// error-retry continuity) plus all logs. Elision starts after the run's
 	// own user turn, so an earlier run's real final answer is never
 	// overwritten by the placeholder (see shape.go).
-	messages := append([]llm.Message{{Role: "system", Content: env.sysPrompt}}, elideStaleCode(history, len(env.prior)+1)...)
+	//
+	// Not on ChannelTool: every elision rewrites a message the provider had
+	// cached, and models copied the placeholder back as their next script.
+	if l.cfg.Channel != ChannelTool {
+		history = elideStaleCode(history, len(env.prior)+1)
+	}
+	messages := append([]llm.Message{{Role: "system", Content: env.sysPrompt}}, history...)
 	// The shape of the state this turn's script will receive is injected
 	// EPHEMERALLY — built fresh each call, never stored — so the digest
 	// appears exactly once.
@@ -110,6 +116,12 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	if l.cfg.Redactor != nil {
 		streamOnEvent = nil
 	}
+	if l.cfg.Channel == ChannelTool {
+		// Prose streams before the call that follows it, so nothing tells a
+		// final reply from a remark until the reply is over. The "response"
+		// event still carries the whole text.
+		streamOnEvent = nil
+	}
 	streamer := newResponseStreamer(streamOnEvent)
 
 	// The single chokepoint where a prompt is bounded in tokens. Everything
@@ -119,6 +131,11 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	messages := l.fitBudget(l.prompt(env), req, turnSpan)
 
 	llmReq := llm.CompletionRequest{Messages: messages, Model: env.model}
+	if l.cfg.Channel == ChannelTool {
+		// After the budget: it drops whole turns of the text form, and the
+		// pairs are made from what it kept.
+		llmReq.Messages, llmReq.Tools = toToolChannel(messages), nativeTools
+	}
 	// Reserve is only a guarantee if the completion is actually held to it;
 	// left unset, a long answer overruns the room the trim just made for it.
 	if outCap, ok := l.cfg.ContextBudget.completionCap(); ok {
@@ -170,6 +187,15 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	replyText := resp.Content
 	sigs := resp.ThoughtSignatures
 	cont := StepResult{Outcome: OutcomeContinue}
+	jsCode, adaptedFrom, problem := "", "", ""
+	native := l.cfg.Channel == ChannelTool && len(resp.ToolCalls) > 0
+	if native {
+		r := fromToolCalls(replyText, resp.ToolCalls, env.functions())
+		replyText, jsCode, adaptedFrom, problem = r.text, r.script, r.adapted, r.problem
+		if r.dropped > 0 && problem == "" {
+			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: fmt.Sprintf("reply had more than one script call, the first one runs and %d are dropped", r.dropped)})
+		}
+	}
 
 	// An empty completion (e.g. a reasoning model returning a 0-token reply
 	// on a large prompt) is usually transient. Don't mislabel it as a
@@ -190,6 +216,9 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 			reply, correction := "", ""
 			if resp.OutputTokens > 0 {
 				reply, correction = noTextArrived, emptyReplyCorrection
+				if l.cfg.Channel == ChannelTool {
+					correction = toolEmptyCorrection
+				}
 			}
 			// The step is written even for a silent retry: it is what makes
 			// the call count against MaxIterations and the empty budget.
@@ -209,13 +238,14 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	// defensive fallback for a model that emits the old marker. Checked
 	// before JS extraction so an accidental ```javascript inside the final
 	// answer doesn't loop.
-	if done, final := ExtractDoneMarker(replyText); done {
+	if done, final := ExtractDoneMarker(replyText); done && !native {
 		return l.respond(ctx, env, final, sigs, spent)
 	}
 
-	jsCode := ExtractJSBlock(replyText)
-	adaptedFrom := ""
-	if jsCode == "" && l.cfg.ReplyAdapter != nil {
+	if !native {
+		jsCode = ExtractJSBlock(replyText)
+	}
+	if jsCode == "" && !native && l.cfg.ReplyAdapter != nil {
 		if out, ok := l.cfg.ReplyAdapter.Adapt(replyText, env.functions()); ok {
 			if js := ExtractJSBlock(out); js != "" {
 				adaptedFrom, replyText, jsCode = replyText, out, js
@@ -226,8 +256,21 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	// corrected like a reply with no script rather than executed.
 	copiedMarker := l.cfg.RequireScript && isStaleCodeCopy(jsCode)
 	if jsCode == "" || copiedMarker {
-		if l.cfg.RequireScript && view.proseRetries < maxProseRetries {
+		// On ChannelTool a reply without a call is how a model says it is
+		// done; before any script has run it can only be a description of
+		// what it would do. A call that carried no script is neither.
+		mustScript := l.cfg.RequireScript
+		if l.cfg.Channel == ChannelTool {
+			mustScript = problem != "" || copiedMarker || (mustScript && !ranScript(env.run))
+		}
+		if mustScript && view.proseRetries < maxProseRetries {
 			kind, warning, correction := correctionNoScript, "reply had no script, asking again", correctionFor(replyText, finishInstruction(l.cfg))
+			switch {
+			case problem != "":
+				correction = problem + " Call the javascript tool with your script, and " + finishInstruction(l.cfg) + "."
+			case l.cfg.Channel == ChannelTool:
+				correction = toolProseCorrection(finishInstruction(l.cfg))
+			}
 			if copiedMarker {
 				kind, warning, correction = correctionStaleCode, "reply copied an elided earlier script, asking again", staleCodeCorrection(finishInstruction(l.cfg))
 			}
@@ -240,7 +283,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 			}
 			return cont, nil
 		}
-		if l.cfg.RequireScript {
+		if mustScript {
 			return l.failThink(ctx, env, ErrNoScript.Error(), ErrNoScript)
 		}
 		// Model answered directly without a fence or a DONE marker. Treat
