@@ -26,6 +26,7 @@ type fake struct {
 	sent  []string
 	ctx   context.Context
 	out   chan agent.Msg
+	undo  []string
 	tail  string // more text in every file
 }
 
@@ -46,6 +47,12 @@ func (f *fake) ReadFile(rel string) (string, error) {
 	}
 	return "# text of " + rel + "\n" + f.tail, nil
 }
+func (f *fake) Undo() ([]string, error) {
+	if f.undo == nil {
+		return nil, agent.ErrNothingToUndo
+	}
+	return f.undo, nil
+}
 func (f *fake) Changes() []agent.Preview {
 	h := diff.Texts("old\n", "new\n", 3)
 	return []agent.Preview{{Path: "src/a.go", Hunks: h, Added: 1, Removed: 1}}
@@ -63,7 +70,16 @@ type screen struct {
 func newScreen(t *testing.T) *screen {
 	s := &screen{t: t, f: &fake{mode: agent.ModeAsk, model: config.Resolved{ID: "glm", Provider: "p"}}, now: time.Unix(1000, 0)}
 	s.Model = New(context.Background(), Options{
-		Session: s.f, Title: "proj", Now: func() time.Time { return s.now },
+		Opened: Opened{Session: s.f}, Title: "proj", Now: func() time.Time { return s.now },
+		OpenSession: func(id string) (Opened, error) {
+			if id == "gone" {
+				return Opened{}, errors.New("no session gone")
+			}
+			return Opened{Session: &fake{mode: s.f.mode, model: s.f.model}, History: []agentloop.RunStep{{StepType: "user", Content: "opening of <" + id + ">"}}}, nil
+		},
+		Sessions: func() ([]Stored, error) {
+			return []Stored{{ID: "s1", Opening: "same"}, {ID: "s2", Opening: "same"}, {ID: "gone", Opening: "third"}}, nil
+		},
 		Open: func(u string) error { s.opened = append(s.opened, u); return nil },
 		Resolve: func(spec string) (config.Resolved, error) {
 			if spec == "bad" {
@@ -412,9 +428,9 @@ func TestTheScreenAlwaysFits(t *testing.T) {
 
 func TestHistoryOfAContinuedSession(t *testing.T) {
 	f := &fake{mode: agent.ModeAsk}
-	m := New(context.Background(), Options{Session: f, History: []agentloop.RunStep{
+	m := New(context.Background(), Options{Opened: Opened{Session: f, History: []agentloop.RunStep{
 		{StepType: "user", Content: "hello"}, {StepType: "execute_js", Content: "log(1)"}, {StepType: "execute_js_result", Content: "1"}, {StepType: "response", Content: "bye"},
-	}, Notes: []string{"a warning"}})
+	}, Notes: []string{"a warning"}}})
 	text := ansi.Strip(strings.Join(m.screen(), "\n"))
 	for _, want := range []string{"› hello", "log(1)", "▸ result", "bye", "! a warning"} {
 		if !strings.Contains(text, want) {
@@ -532,4 +548,45 @@ func TestAnAnswerIsNotShownTwice(t *testing.T) {
 	}
 	s.press("ctrl+o")
 	s.has("answer(`All done`)")
+}
+
+func TestNewAndEarlierSessions(t *testing.T) {
+	s := newScreen(t)
+	s.press("hello", "enter", "/new", "enter")
+	s.has("a run is going")
+	s.run(ev("response", "hi"), agent.Usage{Tokens: agent.Tokens{Calls: 1, In: 5}}, agent.Done{})
+	s.do("/new", "enter")
+	s.has("opening of <>")
+	s.lacks("hello")
+	s.lacks("in 5")
+	s.do("/sessions", "enter")
+	s.has("Go back to", "same", "third")
+	s.do("2")
+	s.has("opening of <s2>")
+	s.do("/sessions", "enter")
+	s.do("3")
+	s.has("no session gone", "opening of <s2>")
+}
+
+func TestUndoReports(t *testing.T) {
+	s := newScreen(t)
+	s.press("/undo", "enter")
+	s.has("changed no file")
+	s.f.undo = []string{"a.go", "b.go"}
+	s.press("/undo", "enter")
+	s.has("undone: a.go, b.go")
+}
+
+func TestNothingIsSentToASessionThatIsBeingLeft(t *testing.T) {
+	s := newScreen(t)
+	cmd := s.press("/new", "enter")
+	s.press("early", "enter")
+	if len(s.f.sent) != 0 || s.input.Value() != "early" {
+		t.Errorf("sent %q, input %q", s.f.sent, s.input.Value())
+	}
+	s.Update(cmd())
+	s.press("enter")
+	if got := s.opt.Session.(*fake).sent; len(got) != 1 || got[0] != "early" {
+		t.Errorf("the new session got %q", got)
+	}
 }

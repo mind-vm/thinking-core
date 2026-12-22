@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -39,22 +41,74 @@ func screenCmd(ctx context.Context, args []string, e env) int {
 }
 
 func screen(ctx context.Context, f runFlags, e env) (err error) {
-	o, err := open(ctx, f, e, true)
+	p, err := openPlace(f.cwd, e)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, o.Close()) }()
-	history, err := o.store.Steps(ctx, o.id)
+	defer func() { err = errors.Join(err, p.store.Close()) }()
+	first, err := p.flags(ctx, f, e)
 	if err != nil {
 		return err
 	}
+	first.attended = true
 	// Ends a run that is still going when the program has to leave at once.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	var mu sync.Mutex // the callbacks below run beside each other
+	var o *opened     // the one on the screen
+	defer func() {
+		if o != nil {
+			err = errors.Join(err, o.Close())
+		}
+	}()
+	open := func(s start) (tui.Opened, error) {
+		next, err := p.open(ctx, s)
+		if err != nil {
+			return tui.Opened{}, err
+		}
+		history, err := p.store.Steps(ctx, next.id)
+		if err != nil {
+			next.Close()
+			return tui.Opened{}, err
+		}
+		notes := next.warnings
+		if o != nil {
+			if err := o.Close(); err != nil {
+				notes = append(notes, err.Error())
+			}
+		}
+		o = next
+		return tui.Opened{Session: next.Agent, History: history, Notes: notes}, nil
+	}
+	begin, err := open(first)
+	if err != nil {
+		return err
+	}
+	begin.Notes = append(slices.Clone(p.warnings), begin.Notes...)
 	_, err = tea.NewProgram(tui.New(ctx, tui.Options{
-		Session: o.Agent, Title: filepath.Base(o.root), History: history, Notes: o.warnings,
-		Resolve: func(spec string) (config.Resolved, error) { return o.settings.Resolve(spec, e.getenv) },
-		Git:     func() string { return gitLine(ctx, o.root) },
+		Opened: begin, Title: filepath.Base(p.root),
+		OpenSession: func(id string) (tui.Opened, error) {
+			// Model and mode are how the user works right now, not part of
+			// what is left behind.
+			mu.Lock()
+			defer mu.Unlock()
+			return open(start{id: id, model: o.Model(), mode: o.Mode(), maxSteps: f.maxSteps, attended: true})
+		},
+		Sessions: func() ([]tui.Stored, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			list, err := workspaceSessions(ctx, p.store, p.root)
+			var out []tui.Stored
+			for _, s := range list {
+				if s.ID != o.id {
+					out = append(out, tui.Stored{ID: s.ID, Updated: s.UpdatedAt, Opening: s.Opening})
+				}
+			}
+			return out, err
+		},
+		Resolve: func(spec string) (config.Resolved, error) { return p.settings.Resolve(spec, e.getenv) },
+		Git:     func() string { return gitLine(ctx, p.root) },
 		Open:    openBrowser,
 	}), tea.WithContext(ctx)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
