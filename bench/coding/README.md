@@ -54,6 +54,7 @@ Start with the cheapest one that can answer the question.
 |---|---|---|
 | Can the harness run what models send? | `-replies DIR` | about a second, no provider |
 | Did a harness change alter a run? | `-replay DIR` | no provider |
+| Does a change to the prompt or the API change what a model writes next? | [`bench/cmd/probe`](../cmd/probe/main.go) on recorded tapes | under a minute |
 | Does a change work with a live model? | `-only @bench/coding/quick.txt -parallel 8` | about a minute |
 | How good is the agent? | every exercise, `-reps 3` | over half an hour |
 
