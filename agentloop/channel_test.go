@@ -140,7 +140,7 @@ func TestToolChannel_ASessionCanChangeChannel(t *testing.T) {
 		{Role: "assistant", ToolCalls: call("s00000002", `{"code":"log(1);"}`)},
 		{Role: "tool", ToolCallID: "s00000002", Content: "1"},
 		{Role: "assistant", ToolCalls: call("s00000004", `{"code":"answer('first');"}`)},
-		{Role: "tool", ToolCallID: "s00000004", Content: "(the script logged nothing)"},
+		{Role: "tool", ToolCallID: "s00000004", Content: "(the script logged nothing; only what you pass to log() comes back)"},
 		{Role: "assistant", Content: "first"},
 		{Role: "user", Content: "two"},
 	})

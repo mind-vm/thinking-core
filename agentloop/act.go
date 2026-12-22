@@ -133,6 +133,11 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		if !final {
 			resultContent += "\n(state is unchanged — fix and retry.)"
 		}
+		// Last, so that the error stays the first thing read. The log is
+		// often what explains it, and reading it again costs a turn.
+		if strings.TrimSpace(logs) != "" {
+			resultContent += "\n\nLogged before the error:\n" + logs
+		}
 	} else {
 		env.state = ret // thread full-fidelity state into the next turn
 		// Remarks about what the turn did to state (a Map saved as {}): not
