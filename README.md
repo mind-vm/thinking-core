@@ -234,6 +234,13 @@ instructions to retrieval mode (excerpt in the prompt, the rest behind
 of those settings keeps a default that assumes a large window. An
 explicit `--history-window` overrides the derived one.
 
+`--channel` says how the model sends its scripts: `text`, a code block in
+the reply, or `tool`, a native tool call. Without it GLM-5.3 Flash and
+DeepSeek V4.1 Flash use `tool`, where they
+[measured](docs/bench/03-action-channel.md#the-real-loop) as reliable at
+about half the uncached prompt tokens; every other model uses `text`. The
+reply does not stream on `tool`, so `--json-stream` keeps `text`.
+
 ```sh
 agentloop --context-window 8192 --timeout 30m "..."
 ```

@@ -1,7 +1,7 @@
 # ADR-0040: A script may travel as the argument of one native tool
 
 - **Status:** Exploring
-- **Confidence:** Low — built and off by default; the real loop has solved six live tasks with it, the comparison that decides a default is still to run
+- **Confidence:** Low — measured on two models and small coding tasks; large repositories and other models are open
 - **Decided:** 2026-12-22
 - **Last reviewed:** 2026-12-22
 - **Consumers:** the `agentloop` CLI and codeit (planned) first; any host of
@@ -95,6 +95,15 @@ stays out of the prompt, and small models that can use it.
 `ChannelTool` becomes the CLI default only for models where step 4 shows no
 fewer solved tasks, no more false successes, and fewer uncached prompt tokens.
 The library default stays text.
+
+**Result (2026-12-22):** GLM-5.3 Flash and DeepSeek V4.1 Flash meet it on coding
+tasks, with the CLI's two guard rules on
+([bench step 3](../bench/03-action-channel.md#the-real-loop)); the CLI uses
+`tool` for them when `--channel` is not given. For GLM that rests on both rounds
+together (98 of 100 against 97); in the larger one alone it solved 74 of 76
+against 76. The data tasks ran only on the bench's own agent, not on the real
+loop. `--json-stream` and `serve` stay on text, because nothing streams on
+`tool`; `--replay` follows the tape.
 
 ## What would change our mind
 

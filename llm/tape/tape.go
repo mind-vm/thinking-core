@@ -389,6 +389,19 @@ func Open(path string) (*Player, error) {
 // never mistaken for a call that reached a provider.
 func (p *Player) Name() string { return "tape" }
 
+// OffersTools reports whether any recorded request offered the model native
+// tools. A host that can prompt with or without them has to ask the same way
+// again, or no request matches. Any, not the first: calls made by ai() share
+// the tape and never offer tools.
+func (p *Player) OffersTools() bool {
+	for _, e := range p.entries {
+		if len(e.Request.Tools) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Remaining is how many recorded calls have not been played. A replay test
 // asserts zero at the end: a run that stopped early is a changed run too.
 func (p *Player) Remaining() int {
