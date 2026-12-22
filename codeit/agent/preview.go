@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,19 @@ type Preview struct {
 	Args string
 	// Note says why there is less to see than expected.
 	Note string
+}
+
+// Command is Argv on one line, quoted where an argument's edges would not be
+// clear.
+func (p Preview) Command() string {
+	argv := make([]string, len(p.Argv))
+	for i, a := range p.Argv {
+		argv[i] = a
+		if len(p.Argv) > 1 && (a == "" || strings.ContainsAny(a, " \t\n\"'")) {
+			argv[i] = strconv.Quote(a)
+		}
+	}
+	return strings.Join(argv, " ")
 }
 
 // previewContext is how many unchanged lines surround a change.

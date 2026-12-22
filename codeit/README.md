@@ -2,25 +2,34 @@
 
 A coding agent for the terminal, built on thinking-core: the model works by
 writing JavaScript, and every call its scripts make passes a gate. The plan is
-in [PLAN.md](PLAN.md) (German). Built so far: the agent and a headless command.
-The TUI is next.
+in [PLAN.md](PLAN.md) (German). Built so far: the agent, a full-screen session
+and a headless command.
 
 ```sh
 cd codeit && go build -o /tmp/codeit ./cmd/codeit
 export MELIOUS_API_KEY=...
 
+codeit                                     # a session on the full screen
+codeit --continue                          # this workspace's latest session
+
 codeit run "fix the failing test"          # asks before changes and commands
 codeit run --mode auto-edit "..."          # changes files, asks before commands
 codeit run --mode plan "how would you ..." # changes nothing, runs no commands
-codeit run --continue "now add a test"     # this workspace's latest session
+codeit run --continue "now add a test"
 codeit sessions
 ```
+
+On the screen, `enter` sends, `esc` stops the run, `shift+tab` changes the mode,
+`ctrl+o` shows scripts and output in full and `/help` lists the rest. A message
+written during a run is sent when it ends. An approval ignores the keyboard
+until it has been quiet for half a second, so that typing cannot approve
+anything.
 
 Before you decide, you see what the call would do: a file change as a diff, a
 command with its directory, environment and input. Control characters are
 spelled out, so a file cannot paint over the change you are approving.
 
-The answer goes to stdout, the work to stderr. Without a terminal nobody can
+With `codeit run` the answer goes to stdout, the work to stderr. Without a terminal nobody can
 be asked, so what needs a yes is refused; `--mode auto` is for that. It still
 stops at a fixed list (`rm -r`, `sudo`, shells, `git push`, ...), which
 catches a model's bad idea and is no protection against hostile code: a
