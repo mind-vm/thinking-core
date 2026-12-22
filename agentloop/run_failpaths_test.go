@@ -606,3 +606,33 @@ func TestRun_FinalErrorIsNotTurnedIntoARetry(t *testing.T) {
 		t.Errorf("an ordinary error lost its retry footer: %q", results[1])
 	}
 }
+
+// ctxSessions refuses a cancelled context, as a database does.
+type ctxSessions struct{ *memorySessions }
+
+func (s ctxSessions) Finalize(ctx context.Context, id string, sum agentloop.FinalizeSummary) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.memorySessions.Finalize(ctx, id, sum)
+}
+
+// The person who stops a run still finds it in their session list, with how
+// it ended and what it cost.
+func TestRun_ACancelledRunIsStillFinalized(t *testing.T) {
+	r := newStepRig(llm.CompletionResponse{Content: "```javascript\nlog(1)\n```", InputTokens: 7})
+	sessions := ctxSessions{newMemorySessions()}
+	r.cfg.Sessions = sessions
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := r.loop().Run(ctx, agentloop.RunRequest{SessionID: "s1", Message: "go", OnEvent: func(e agentloop.RunEvent) {
+		if e.Type == "execute_js" {
+			cancel()
+		}
+	}})
+	if err == nil {
+		t.Fatal("the cancelled run reported success")
+	}
+	if got := sessions.finalised("s1"); got == nil || got.Status != "error" || got.PromptTokens != 7 {
+		t.Errorf("summary = %+v, want status error and 7 prompt tokens", got)
+	}
+}
