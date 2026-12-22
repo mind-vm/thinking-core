@@ -1,11 +1,20 @@
 package bench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/mind-vm/thinking-core/bench/trace"
 )
 
 // Result is one (task, agent, model, repetition) measurement — one JSONL
@@ -25,6 +34,8 @@ type Result struct {
 	WallMS           int64  `json:"wall_ms"`
 	Error            string `json:"error,omitempty"`
 	Answer           string `json:"answer,omitempty"`
+	// Trace is the run's full record, relative to Plan.Traces.
+	Trace string `json:"trace,omitempty"`
 }
 
 // Plan is one benchmark run: every agent on every task for every model,
@@ -40,6 +51,10 @@ type Plan struct {
 	// OnResult, when set, sees each result as it completes, in completion
 	// order (the slice Run returns is in plan order).
 	OnResult func(Result)
+	// Traces is where each run's requests and replies go, complete, one
+	// .jsonl per run, plus a .md for each run that was not right. The agents'
+	// HTTPClient has to use a trace.Transport. Empty keeps none.
+	Traces string
 }
 
 // Run executes the plan. Agents are interleaved within each repetition
@@ -97,7 +112,8 @@ func (p Plan) Run(ctx context.Context) []Result {
 
 func (p Plan) one(ctx context.Context, t Task, a Agent, model string, rep int) Result {
 	start := time.Now()
-	o := a.Run(ctx, model, p.Data, t)
+	rec := &trace.Recorder{}
+	o := a.Run(trace.With(ctx, rec), model, p.Data, t)
 	r := Result{
 		Task: t.ID, Agent: a.Name(), Model: model, Rep: rep, Seed: p.Data.Seed,
 		Turns: o.Turns, ToolCalls: o.ToolCalls,
@@ -111,7 +127,67 @@ func (p Plan) one(ctx context.Context, t Task, a Agent, model string, rep int) R
 	// A run that errored can still have answered (a turn cap hit after
 	// answer, say); the answer is what is scored, the error is reported.
 	r.Correct, r.CheckDetail = t.Check(o.Final)
+	if p.Traces != "" {
+		if err := p.writeTrace(&r, t, o, rec.Calls()); err != nil {
+			// The run was paid for and is scored; say its trace is missing.
+			r.Error = strings.TrimPrefix(r.Error+"; trace: "+err.Error(), "; ")
+		}
+	}
 	return r
+}
+
+func (p Plan) writeTrace(r *Result, t Task, o Outcome, calls []trace.Call) error {
+	name := filepath.Join(strings.NewReplacer("/", "_", ":", "_").Replace(r.Model), fmt.Sprintf("%s-%s-%d", r.Task, r.Agent, r.Rep))
+	r.Trace = name + ".jsonl"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(p.Traces, name)), 0o755); err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	if err := trace.WriteJSONL(&b, calls); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(p.Traces, r.Trace), b.Bytes(), 0o644); err != nil {
+		return err
+	}
+	if r.Correct {
+		return nil
+	}
+	want, _ := json.Marshal(t.Expected)
+	b.Reset()
+	if err := trace.WriteMarkdown(&b, fmt.Sprintf("%s, %s, %s, run %d", r.Task, r.Agent, r.Model, r.Rep), []trace.Field{
+		{Name: "What was wrong", Value: r.CheckDetail}, {Name: "Error", Value: r.Error},
+		{Name: "Expected", Value: string(want)}, {Name: "Answered", Value: o.Final},
+	}, calls); err != nil {
+		return err
+	}
+	r.Trace = name + ".md"
+	return os.WriteFile(filepath.Join(p.Traces, r.Trace), b.Bytes(), 0o644)
+}
+
+// WriteFailures lists every run that was not right with a link to its trace,
+// the same wrong answers together: many models failing alike points at the
+// prompt or the tools, one failing alone at the model.
+func WriteFailures(w io.Writer, dir string, results []Result) error {
+	bad := filter(results, func(r Result) bool { return !r.Correct })
+	sort.SliceStable(bad, func(i, j int) bool {
+		a, b := bad[i], bad[j]
+		if a.Task != b.Task {
+			return a.Task < b.Task
+		}
+		return a.Answer < b.Answer
+	})
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Failed runs: %d of %d\n\n| task | what was wrong | agent | model | turns | trace |\n|---|---|---|---|---:|---|\n", len(bad), len(results))
+	for _, r := range bad {
+		why := r.CheckDetail
+		if r.Error != "" {
+			why = r.Error
+		}
+		why = strings.NewReplacer("|", "\\|", "\n", " ").Replace(clip(why, 160))
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | [%s](%s) |\n", r.Task, why, r.Agent, r.Model, r.Turns, "run "+fmt.Sprint(r.Rep), path.Join(dir, filepath.ToSlash(r.Trace)))
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func clip(s string, n int) string {

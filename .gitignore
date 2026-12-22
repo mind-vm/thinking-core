@@ -6,3 +6,6 @@
 .DS_Store
 /cmd/agentloop/agentloop
 /ext/mcp/cmd/agentloop/agentloop
+
+# Full traces of benchmark runs: large, and they hold whole prompts.
+/bench-results/

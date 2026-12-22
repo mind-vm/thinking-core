@@ -200,3 +200,29 @@ func TestRunCatchesATestEditedToPass(t *testing.T) {
 		t.Errorf("summary does not count the false success and the edit:\n%s", sum.String())
 	}
 }
+
+// counter asks for the test file the runner protects, so it can only be
+// scored wrong. A bench.json task of that name is somebody's own and stays.
+func TestLoadTasksLeavesOutCounter(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, content string) {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"counter", "wordy"} {
+		write(id+"/.docs/instructions.md", "do it")
+		write(id+"/.meta/config.json", `{"files":{"solution":["a.go"],"test":["a_test.go"]}}`)
+	}
+	tasks, err := coding.LoadTasks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].ID != "wordy" {
+		t.Errorf("loaded %+v, want only wordy", tasks)
+	}
+}
