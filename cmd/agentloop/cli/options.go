@@ -21,6 +21,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloopmem"
 	"github.com/mind-vm/thinking-core/agentloopsql"
 	"github.com/mind-vm/thinking-core/llm"
+	"github.com/mind-vm/thinking-core/llm/tape"
 	"github.com/mind-vm/thinking-core/projectctx"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/skills"
@@ -76,6 +77,12 @@ type options struct {
 	allowMCP  string
 	mcpSpecs  []MCPSpec
 	mcpGrants []string
+
+	// record and replay name a tape (see llm/tape): record appends every
+	// model call of the run to it, replay answers the run from it instead
+	// of a provider.
+	record string
+	replay string
 }
 
 // bind registers the shared flags on fs. Every subcommand binds the
@@ -101,6 +108,8 @@ func (o *options) bind(fs *flag.FlagSet) {
 	fs.Var(&o.mcp, "mcp", "an MCP server whose tools become functions: name=command args... (stdio) or name=https://url; repeatable")
 	fs.StringVar(&o.allowMCP, "allow-mcp", "", "comma-separated --mcp server names whose tools may change things without asking")
 	fs.BoolVar(&o.allowShell, "dangerously-allow-shell", false, "let exec() take a shell string as well as an argv array")
+	fs.StringVar(&o.record, "record", "", "append every model call to this tape file (JSONL), to replay the run later")
+	fs.StringVar(&o.replay, "replay", "", "answer model calls from this tape file instead of a provider; fails on a call the tape does not hold")
 }
 
 // resolve fills in the defaults that need the process to compute them,
@@ -112,6 +121,9 @@ func (o *options) resolve() error {
 			return fmt.Errorf("cannot determine the working directory: %w", err)
 		}
 		o.cwd = wd
+	}
+	if o.record != "" && o.replay != "" {
+		return errors.New("--record and --replay are two different runs: record against a provider, replay without one")
 	}
 	if o.jsonStream && !o.asJSON {
 		return errors.New("--json-stream has no meaning without --json")
@@ -313,10 +325,16 @@ func (s *session) close() {
 // would race for buffered bytes, and an approval prompt would swallow
 // the user's next message.
 func newSession(o *options, warn func(string), in *bufio.Reader) (*session, error) {
-	client, err := llm.NewOpenAI(llm.ConfigFromEnv())
+	client, tapeFile, err := o.client()
 	if err != nil {
 		return nil, err
 	}
+	built := false
+	defer func() {
+		if !built && tapeFile != nil {
+			tapeFile.Close()
+		}
+	}()
 
 	// Project instructions and skills are layered capabilities: the loop
 	// knows nothing about either. The chat surface discovers them and
@@ -381,6 +399,9 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	}
 	caps = append(caps, mcpCaps...)
 	sess.closers = closers
+	if tapeFile != nil {
+		sess.closers = append(sess.closers, tapeFile)
+	}
 	caps = append(caps, skills.Capabilities(sk)...)
 	if o.sized() {
 		// RenderCatalog writes pointers to projectGet(); without these
@@ -393,7 +414,54 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	// broker and leaves Resolver nil.
 	cfg.Resolver = cliResolver(prompter)
 	sess.loop = agentloop.New(cfg)
+	built = true
 	return sess, nil
+}
+
+// client is the model the session talks to: the provider, the provider
+// behind a tape recorder, or a tape player. A replay needs no key, which is
+// what lets a recorded run serve as a test anywhere.
+func (o *options) client() (llm.Client, io.Closer, error) {
+	if o.replay != "" {
+		p, err := tape.Open(o.replay)
+		if err != nil {
+			return nil, nil, fmt.Errorf("--replay: %w", err)
+		}
+		// The tools run for real in a replay, and their timings differ.
+		p.Normalize = tape.Volatile
+		return p, nil, nil
+	}
+	c, err := llm.NewOpenAI(llm.ConfigFromEnv())
+	if err != nil || o.record == "" {
+		return c, nil, err
+	}
+	// Appended, not truncated: chat's /new and --continue extend the same
+	// file, and a tape of one session in several pieces is still a tape.
+	f, err := os.OpenFile(o.record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, nil, fmt.Errorf("--record: %w", err)
+	}
+	rec := tape.NewRecorder(c, f, nil)
+	return rec, tapeCloser{f: f, rec: rec, path: o.record}, nil
+}
+
+// tapeCloser closes a --record file and says when the tape is incomplete:
+// the run itself went on, but a tape missing a call replays a different run.
+type tapeCloser struct {
+	f    *os.File
+	rec  *tape.Recorder
+	path string
+}
+
+func (t tapeCloser) Close() error {
+	err := t.f.Close()
+	if werr := t.rec.Err(); werr != nil {
+		err = werr
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentloop: the tape %s is incomplete: %v\n", t.path, err)
+	}
+	return err
 }
 
 // profile is the context settings --context-window implies. Pure in o,

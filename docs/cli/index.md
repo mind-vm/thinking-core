@@ -172,6 +172,26 @@ variables, never your API keys, and may still reach the network under
 `--no-network` pairs with the ungated reads: it is how a sensitive tree gets
 worked on with no way for its contents to leave the machine.
 
+### Recording and replaying a run
+
+`--record run.jsonl` appends every model call of the run to a tape: the
+request, the reply or error, tokens and duration, one JSON line each.
+`--replay run.jsonl` answers the run from that tape instead of a provider,
+so it needs no key and costs nothing:
+
+```sh
+agentloop run --record fix.jsonl --cwd ./copy-a "make the tests pass"
+agentloop run --replay fix.jsonl --cwd ./copy-b "make the tests pass"
+```
+
+Only the model is replayed. The scripts and the tools they call run for
+real, so start the replay from the same workspace the recording began in.
+Timestamps and durations in tool output (`go test`'s timings) are ignored
+when a request is matched. Anything else that changed (another message,
+another `--model`, a test that prints in random order) stops the replay
+with the turn and the place where the two runs part, rather than answering
+a question the tape never recorded.
+
 ## Pointing at another provider
 
 Any OpenAI-wire-compatible endpoint works — set the base URL and a model name
