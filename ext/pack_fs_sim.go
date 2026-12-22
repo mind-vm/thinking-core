@@ -141,6 +141,8 @@ func (w *workspace) simulateFor(name string) func(sandbox.Call, *sandbox.SimStat
 		switch name {
 		case "readFile":
 			return r.readFile(c.String(0), c.Map(1)), nil
+		case "readFiles":
+			return r.readFiles(pathList(c.Arg(0))), nil
 		case "writeFile":
 			return r.writeFile(c.String(0), c.String(1)), nil
 		case "editFile":

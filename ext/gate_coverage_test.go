@@ -173,7 +173,7 @@ func TestEveryPackFunctionCanBeSimulated(t *testing.T) {
 	}
 	// The packs that own their semantics must answer; the rest must say why not.
 	want := map[string]bool{ // true: Simulate
-		"readFile": true, "writeFile": true, "editFile": true, "listDir": true, "glob": true, "grep": true,
+		"readFile": true, "readFiles": true, "writeFile": true, "editFile": true, "listDir": true, "glob": true, "grep": true,
 		"sendEmail": true, "secret": true,
 		"exec": false, "documentSearch": false, "stores.list": false, "stores.read": false,
 		"mcp.gh.create_issue": false, "mcp.gh.ping": false,

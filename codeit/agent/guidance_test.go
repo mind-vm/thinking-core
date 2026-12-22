@@ -18,7 +18,7 @@ func TestTheModelKnowsWhereItWorks(t *testing.T) {
 	}
 	r.say(t, "go")
 	system := r.model.reqs[0].Messages[0].Content
-	for _, want := range []string{"not a git repository", "- Top level: AGENTS.md a.txt src/\n", "One script can make many calls"} {
+	for _, want := range []string{"not a git repository", "- Top level: AGENTS.md a.txt src/\n", "Read everything you need in one go"} {
 		if !strings.Contains(system, want) {
 			t.Errorf("the prompt lacks %q", want)
 		}

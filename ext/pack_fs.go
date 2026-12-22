@@ -90,7 +90,7 @@ func (o WorkspaceOptions) skipDirs() []string {
 	return o.SkipDirs
 }
 
-// WorkspacePack exposes a project directory to the agent: readFile,
+// WorkspacePack exposes a project directory to the agent: readFile, readFiles,
 // writeFile, editFile, listDir, glob, and grep.
 //
 // Every path is resolved by root, an *os.Root, so ".." and symlinks
@@ -111,11 +111,13 @@ func WorkspacePack(ctx context.Context, root *os.Root, opts WorkspaceOptions) sa
 
 	return sandbox.Pack{
 		Name:        "workspace",
-		Description: "Read and change files in the project — readFile, writeFile, editFile, listDir, glob, grep",
+		Description: "Read and change files in the project — readFile, readFiles, writeFile, editFile, listDir, glob, grep",
 		Prompt: `// --- Workspace ---
 // Paths are relative to the project root. ".." and absolute paths are refused.
 /** Read a text file. offset is a 1-based LINE number, limit a line count. */
 declare function readFile(path: string, opts?: { offset?: number; limit?: number }): string;
+/** Read many files at once: { path: content }. "a.go:100-180" reads only those lines. log() prints the result readably. */
+declare function readFiles(paths: string[]): Record<string, string>;
 /** Create or replace a file, making parent directories as needed. Returns true. */
 declare function writeFile(path: string, content: string): boolean;
 /** Replace find with replace in a file. find must appear EXACTLY once unless {all:true}. Returns the number of replacements. */
@@ -131,6 +133,10 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
   opts.offset is a 1-based LINE number; opts.limit is a count of lines.
   A file over the size cap comes back truncated, with a marker saying so.
   Example: readFile("src/main.go", { offset: 40, limit: 20 });`,
+			"readFiles": `readFiles(paths) — Read many files in one call. Returns { path: content }.
+  "path:first-last" reads only those lines, counted from 1; the key keeps the range.
+  A path that cannot be read has the reason as its entry; it throws only when none can.
+  Example: log(readFiles(["src/main.go:40-90", "src/util.go"]));`,
 			"writeFile": `writeFile(path, content) — Create or replace a file. Parent directories are created.
   Needs permission the first time it touches a given path.
   Example: writeFile("docs/notes.md", "# Notes\n");`,
@@ -165,6 +171,24 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				},
 				Handler: func(c sandbox.Call) (any, error) {
 					return w.real().readFile(c.String(0), c.Map(1)), nil
+				},
+			},
+			{
+				Name:     "readFiles",
+				Simulate: w.simulateFor("readFiles"),
+				Class:    sandbox.Read,
+				Validate: func(c sandbox.Call) error {
+					if c.Replayed() {
+						r := w.runFor(c)
+						for _, name := range pathList(c.Arg(0)) {
+							path, _, _ := r.splitRange(name)
+							r.knows(path)
+						}
+					}
+					return nil
+				},
+				Handler: func(c sandbox.Call) (any, error) {
+					return w.real().readFiles(pathList(c.Arg(0))), nil
 				},
 			},
 			{

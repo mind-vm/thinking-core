@@ -73,7 +73,7 @@ failing the run.
 ## The workspace
 
 `--cwd` (default: the current directory) is the project the agent reads and
-edits, through `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and
+edits, through `readFile`, `readFiles`, `writeFile`, `editFile`, `listDir`, `glob`, and
 `grep`. Every path resolves through an `os.Root` handle, so `..`, an
 absolute path, and a symlink pointing outside are all refused by the runtime
 rather than by path arithmetic that has to be got right. `.git` is never
