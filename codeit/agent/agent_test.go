@@ -40,6 +40,9 @@ func (s *script) Stream(ctx context.Context, req llm.CompletionRequest, _ func(s
 	}
 	js := s.js[0]
 	s.js = s.js[1:]
+	if text, ok := strings.CutPrefix(js, "TEXT "); ok {
+		return llm.CompletionResponse{Content: text, InputTokens: 100, OutputTokens: 10}, nil
+	}
 	return llm.CompletionResponse{Content: "```javascript\n" + js + "\n```", InputTokens: 100, CachedTokens: 60, OutputTokens: 10}, nil
 }
 
@@ -308,5 +311,25 @@ func TestInstructionsFallBackToClaude(t *testing.T) {
 	write(root, "AGENTS.md", "agents")
 	if got := text(root, home); got != "global;agents;" {
 		t.Errorf("both: %q", got)
+	}
+}
+
+// A run that ends in text is checked like one that calls answer(): a plan is
+// no result, and neither is a change nothing ran on.
+func TestATextEndingIsHeldWhenWorkIsLeft(t *testing.T) {
+	r := newRig(t, ModeAuto, false,
+		edit+`exec(["true"]); log("ok")`, "TEXT The cause is clear. Now I'll add the test.", `answer("done")`,
+		`readFile("a.txt"); editFile("a.txt", "two", "three")`, "TEXT Changed it.", "TEXT Changed it, and that is all.")
+	r.SetModel(config.Resolved{ID: "m", Client: r.model, Model: config.Model{Channel: "tool"}})
+	if d, _ := r.say(t, "one"); d.Result.FinalText != "done" {
+		t.Errorf("a plan ended the run: %q", d.Result.FinalText)
+	}
+	d, _ := r.say(t, "two")
+	last := r.model.reqs[len(r.model.reqs)-1].Messages
+	if got := last[len(last)-1].Content; !strings.Contains(got, "a.txt changed after the last command") {
+		t.Errorf("the model read %q", got)
+	}
+	if d.Result.FinalText != "Changed it, and that is all." {
+		t.Errorf("answer = %q", d.Result.FinalText)
 	}
 }

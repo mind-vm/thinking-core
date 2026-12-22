@@ -53,9 +53,10 @@ type Config struct {
 	MaxSteps int
 }
 
-// DefaultMaxSteps is above the loop's own 20, which cut off runs that were
-// getting there (docs/bench/03-action-channel.md, zebra-puzzle).
-const DefaultMaxSteps = 50
+// DefaultMaxSteps leaves room for a real repository. With 50, runs on
+// thinking-core were cut off in the middle of a working fix
+// (docs/bench/05-real-bugs.md). Nearly all of a late call is cached prompt.
+const DefaultMaxSteps = 120
 
 // runTimeout bounds a run including the time a person takes to answer, so
 // the loop's 15 minutes would end a run over lunch.
@@ -194,7 +195,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 		res, err := loop.Run(ctx, agentloop.RunRequest{
 			SessionID: a.cfg.SessionID,
 			Message:   message,
-			Context:   a.context,
+			Context:   workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context,
 			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
 		})
 		a.seal()
@@ -239,6 +240,12 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 		CallCache: a.cache,
 		AnswerCheck: func(context.Context, agentloop.AnswerCheckInput) (string, error) {
 			return a.watch.Hint(), nil
+		},
+		ProseCheck: func(_ context.Context, in agentloop.AnswerCheckInput) (string, error) {
+			if hint := a.watch.Hint(); hint != "" {
+				return hint, nil
+			}
+			return ext.UnfinishedHint(in.Answer), nil
 		},
 	}
 	if cfg.MaxIterations <= 0 {
