@@ -14,10 +14,11 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 )
 
-// timeLayout is how instants are written. RFC3339 with nanoseconds
-// sorts lexicographically the same way it sorts chronologically, and
-// stays readable to anyone who opens the file with the sqlite3 CLI.
-const timeLayout = time.RFC3339Nano
+// timeLayout is how instants are written: RFC3339 with all nine digits.
+// Sessions are ordered by this text, and time.RFC3339Nano drops trailing
+// zeros: "05.12Z" then sorts after "05.123Z", and MostRecent named the older
+// session about once in 250 times. Parsing accepts rows written that way.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 // schema is applied on every Open. Every statement is idempotent, so
 // opening an existing database is the same code path as creating one.

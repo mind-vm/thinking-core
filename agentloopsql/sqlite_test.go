@@ -578,3 +578,31 @@ func TestDeleteTakesGrantsWithIt(t *testing.T) {
 		t.Error("a deleted session must not leave its approvals behind")
 	}
 }
+
+// Times are compared as text, so one with fewer digits must not sort after a
+// later one with more.
+func TestSessionOrderHoldsForRoundTimes(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 12, 22, 20, 0, 5, 0, time.UTC)
+	for _, ns := range [][2]time.Duration{{0, 1}, {120 * time.Millisecond, 123 * time.Millisecond}, {999 * time.Millisecond, time.Second}} {
+		now := base
+		s, err := agentloopsql.Open(":memory:", func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []string{"z-older", "a-newer"} {
+			now = base.Add(ns[i])
+			if err := s.UpdateData(ctx, id, json.RawMessage(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := s.MostRecent(ctx); err != nil || got != "a-newer" {
+			t.Errorf("after %v and %v the most recent is %q, %v", ns[0], ns[1], got, err)
+		}
+		list, err := s.List(ctx, 0)
+		if err != nil || !list[0].UpdatedAt.Equal(now) {
+			t.Errorf("the time read back is %v, %v; want %v", list[0].UpdatedAt, err, now)
+		}
+		s.Close()
+	}
+}
