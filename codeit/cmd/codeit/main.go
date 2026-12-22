@@ -22,6 +22,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloopsql"
 	"github.com/mind-vm/thinking-core/codeit/agent"
 	"github.com/mind-vm/thinking-core/codeit/config"
+	"github.com/mind-vm/thinking-core/codeit/herdr"
 	"github.com/mind-vm/thinking-core/codeit/trace"
 )
 
@@ -60,6 +61,8 @@ type env struct {
 	out, err io.Writer
 	getenv   func(string) string
 	terminal bool
+	// waiting is told the question a person has to answer, and "" when they did.
+	waiting func(question string)
 }
 
 func cli(ctx context.Context, args []string, e env) int {
@@ -243,6 +246,17 @@ func run(ctx context.Context, f runFlags, message string, e env) (code int, err 
 	}()
 	for _, w := range append(p.warnings, o.warnings...) {
 		fmt.Fprintln(e.err, "codeit:", w)
+	}
+	outside := herdr.New(e.getenv)
+	defer outside.Close()
+	outside.Session(o.id)
+	outside.Report(herdr.Working, "")
+	e.waiting = func(question string) {
+		if question == "" {
+			outside.Report(herdr.Working, "")
+			return
+		}
+		outside.Report(herdr.Blocked, question)
 	}
 	msgs, err := o.Run(ctx, message)
 	if err != nil {

@@ -68,9 +68,21 @@ type Options struct {
 	Git func() string
 	// Open shows a web address in the browser.
 	Open func(url string) error
+	// State is told when the session starts working, waits for the person or
+	// is done; waiting names the question. It must not block.
+	State func(s State, waiting string)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
+
+// State is what the session is doing, for whoever watches from outside.
+type State int
+
+const (
+	Idle State = iota
+	Working
+	Waiting
+)
 
 // Model is the program's state.
 type Model struct {
@@ -100,6 +112,10 @@ type Model struct {
 	switching bool
 	// picked is what the choice in a list of the user's own leads to.
 	picked tea.Cmd
+
+	// told is the last state reported.
+	told        State
+	toldWaiting string
 
 	tokens  agent.Tokens
 	latency time.Duration
@@ -196,6 +212,33 @@ func tick() tea.Cmd {
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	m.tellState()
+	return model, cmd
+}
+
+// tellState derives the state after every message, so no path through the
+// program can forget to report it.
+func (m *Model) tellState() {
+	state, waiting := Idle, ""
+	if m.msgs != nil {
+		state = Working
+	}
+	switch d := m.dialog.(type) {
+	case *approval:
+		state, waiting = Waiting, d.Question
+	case *question:
+		if !d.own {
+			state, waiting = Waiting, d.title
+		}
+	}
+	if m.opt.State != nil && (state != m.told || waiting != m.toldWaiting) {
+		m.told, m.toldWaiting = state, waiting
+		m.opt.State(state, waiting)
+	}
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(msg.Width, 20), max(msg.Height, 8)

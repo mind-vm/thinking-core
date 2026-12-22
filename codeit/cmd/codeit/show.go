@@ -52,9 +52,13 @@ func showText(ctx context.Context, msgs <-chan agent.Msg, e env, session string)
 		case agent.Event:
 			showEvent(m, say)
 		case agent.Approval:
+			e.waiting(m.Question)
 			m.Reply(askApproval(ctx, m, e.err, keys))
+			e.waiting("")
 		case agent.Question:
+			e.waiting(m.Message)
 			m.Reply(askQuestion(ctx, m, e.err, keys))
+			e.waiting("")
 		case agent.Done:
 			done = m
 		}
