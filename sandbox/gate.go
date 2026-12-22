@@ -659,7 +659,23 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	start := time.Now()
 	defer func() { s.emitCall(spec, c, out, start) }()
 
-	if spec.Validate != nil {
+	// The cache is asked first, but only to decide whether Validate runs:
+	// a call it answers already ran, before a suspension re-ran the script,
+	// and was validated then. Its own run has since changed what Validate
+	// would read (an edit's text is gone once the edit is made), so a
+	// second Validate refuses the replay of a call that succeeded, and the
+	// script never gets back to the call it stopped at. The policy still
+	// decides below, and the answer is used only after it has.
+	obs := s.observer()
+	var (
+		result any
+		hit    bool
+		oerr   error
+	)
+	if obs != nil {
+		result, hit, oerr = obs.Before(ctx, c)
+	}
+	if spec.Validate != nil && !hit {
 		if err := spec.Validate(c); err != nil {
 			out.err = err.Error()
 			s.throw(out.err)
@@ -686,14 +702,7 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 		s.throw(out.err)
 	}
 
-	obs := s.observer()
-	var (
-		result any
-		hit    bool
-	)
 	if obs != nil {
-		var oerr error
-		result, hit, oerr = obs.Before(ctx, c)
 		var re *replayedError
 		switch {
 		case errors.As(oerr, &re):
