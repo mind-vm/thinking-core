@@ -35,7 +35,8 @@ Two formats load from `-tasks DIR`, one task per subdirectory:
   ships them (`.docs/`, `.meta/config.json`). The prompt is `.docs/`
   followed by Aider's own instruction, word for word. The test and editor
   files plus `go.mod` are protected, and `.meta/` (the example solution) is
-  not copied. Only the Go track loads for now, 39 exercises.
+  not copied. Only the Go track loads for now: 38 of its 39
+  exercises, without `counter`, whose task is to write the protected test file.
 
 The numbers are **not comparable with Aider's leaderboard**. There, the model
 sees the test output after a first attempt. Here, the agent can run `go test`
@@ -44,6 +45,25 @@ itself as often as it likes.
 ```sh
 git clone --depth 1 https://github.com/Aider-AI/polyglot-benchmark /tmp/polyglot
 ```
+
+## Which run to use
+
+Start with the cheapest one that can answer the question.
+
+| Question | Run | Takes |
+|---|---|---|
+| Can the harness run what models send? | `-replies DIR` | about a second, no provider |
+| Did a harness change alter a run? | `-replay DIR` | no provider |
+| Does a change work with a live model? | `-only @bench/coding/quick.txt -parallel 8` | about a minute |
+| How good is the agent? | every exercise, `-reps 3` | over half an hour |
+
+`-replies DIR` reads the tapes of an earlier `-out DIR` and judges each reply
+with this build's parser and adapter: a script, native markup the adapter
+rewrites, a copied placeholder, or lost. It lists the last two kinds. It says
+nothing about what a model would have done next.
+
+[`quick.txt`](quick.txt) was chosen by its failures, so compare two builds on
+it, not its score with a full run's.
 
 ## Running
 
@@ -58,7 +78,7 @@ go run ./bench/cmd/coding -agent /tmp/agentloop \
 
 Flags:
 
-- `-only` takes a comma-separated list of task ids.
+- `-only` takes a comma-separated list of task ids, or `@FILE` with one per line.
 - `-reps` (default 1) and `-parallel` (default 1).
 - `-timeout` (per agent run, default 10m).
 - `-list` prints the tasks.
@@ -72,6 +92,11 @@ Results are appended to `results.jsonl` as each run completes. The
 tests, the median calls and tokens (prompt, cached, completion, summed from
 the tapes), corrections (replies sent back for carrying no script), adapted
 native tool calls and errors. It then has a solved count per task and model.
+
+Every unsolved run is written out in full as Markdown under `traces/`:
+prompts, the model's reasoning, replies, tool output and the final test
+output. `failures.md` is the index. `-traces DIR` does the same for an earlier
+or interrupted measurement.
 
 ## Replaying a measurement
 

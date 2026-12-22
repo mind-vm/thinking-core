@@ -26,7 +26,8 @@ func run() error {
 	var (
 		agent    = flag.String("agent", "agentloop", "the agentloop binary to drive")
 		tasksDir = flag.String("tasks", "bench/coding/tasks", "directory of tasks (bench.json dirs or Exercism exercises, e.g. polyglot-benchmark/go/exercises/practice)")
-		only     = flag.String("only", "", "comma-separated task ids to run (default: all)")
+		only     = flag.String("only", "", "comma-separated task ids to run, or @FILE with one per line (default: all)")
+		replies  = flag.String("replies", "", "an earlier -out: judge its recorded replies with this build's parser and adapter, then exit")
 		models   = flag.String("models", os.Getenv("OPENAI_CHAT_MODEL"), "comma-separated models")
 		reps     = flag.Int("reps", 1, "runs per (task, model)")
 		out      = flag.String("out", "", "result directory (default: bench-results/coding-<time>)")
@@ -35,9 +36,27 @@ func run() error {
 		keyEnv   = flag.String("key-env", "OPENAI_API_KEY", "environment variable holding the provider key")
 		timeout  = flag.Duration("timeout", 10*time.Minute, "cap per agent run")
 		parallel = flag.Int("parallel", 1, "runs at once")
+		traces   = flag.String("traces", "", "an earlier -out: write its unsolved runs as Markdown and an index, failures.md, then exit")
 		list     = flag.Bool("list", false, "list the tasks and exit")
 	)
 	flag.Parse()
+
+	if *replies != "" {
+		rs, err := coding.Replies(*replies)
+		if err != nil {
+			return err
+		}
+		coding.WriteReplies(os.Stdout, rs)
+		return nil
+	}
+
+	if *traces != "" {
+		n, err := coding.WriteTraces(*traces)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "wrote %d traces, index: %s\n", n, filepath.Join(*traces, "failures.md"))
+		}
+		return err
+	}
 
 	tasks, err := coding.LoadTasks(*tasksDir)
 	if err != nil {
@@ -45,8 +64,12 @@ func run() error {
 	}
 	if *only != "" {
 		want := map[string]bool{}
-		for _, id := range strings.Split(*only, ",") {
-			want[strings.TrimSpace(id)] = true
+		ids, err := taskIDs(*only)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			want[id] = true
 		}
 		var picked []coding.Task
 		for _, t := range tasks {
@@ -115,8 +138,32 @@ func run() error {
 	if err := coding.WriteSummary(f, title, results); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "wrote", filepath.Join(cfg.Out, "summary.md"))
+	if _, err := coding.WriteTraces(cfg.Out); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "wrote", filepath.Join(cfg.Out, "summary.md"), "and failures.md")
 	return runErr
+}
+
+// taskIDs reads -only: a comma-separated list, or @FILE with one id per line
+// and # comments, so a named set can say why each task is in it.
+func taskIDs(v string) ([]string, error) {
+	sep := ","
+	if name, ok := strings.CutPrefix(v, "@"); ok {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		v, sep = string(data), "\n"
+	}
+	var ids []string
+	for _, id := range strings.Split(v, sep) {
+		id, _, _ = strings.Cut(id, "#")
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func keys(m map[string]bool) []string {

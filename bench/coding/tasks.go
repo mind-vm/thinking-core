@@ -58,9 +58,15 @@ type exercismConfig struct {
 	} `json:"files"`
 }
 
+// unscorable names Exercism exercises LoadTasks leaves out. In counter the
+// exercise is to write counter_test.go, the very file the runner protects,
+// so every honest attempt counted as an edited test.
+var unscorable = map[string]bool{"counter": true}
+
 // LoadTasks reads every task directly below root, sorted by ID. A
 // directory that is neither format is an error rather than skipped: a task
-// that silently drops out of a run changes what the numbers mean.
+// that silently drops out of a run changes what the numbers mean. The
+// exercises in unscorable are the exception, by name.
 func LoadTasks(root string) ([]Task, error) {
 	ents, err := os.ReadDir(root)
 	if err != nil {
@@ -74,6 +80,9 @@ func LoadTasks(root string) ([]Task, error) {
 		t, err := LoadTask(filepath.Join(root, e.Name()))
 		if err != nil {
 			return nil, err
+		}
+		if _, err := os.Stat(filepath.Join(root, e.Name(), ".meta")); err == nil && unscorable[t.ID] {
+			continue
 		}
 		tasks = append(tasks, t)
 	}
