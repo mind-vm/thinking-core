@@ -368,8 +368,10 @@ täglich nutzen willst.
 
 Beim Bauen entschieden:
 
-- **Kein eigener Systemprompt.** Gemessen ist der Prompt des Cores; jeder Satz
-  mehr müsste sich in `bench/coding` beweisen.
+- **Ein kurzer eigener Prompt-Teil, weil er gemessen ist:** Umgebung und „viele
+  Stellen in einem Script lesen“. An drei echten Fehlern dieses Repos braucht GLM
+  damit 56 statt 93 Aufrufe (`docs/bench/05-real-bugs.md`). Jeder weitere Satz
+  muss sich genauso beweisen. Das Limit steht jetzt bei 120 statt 50 Aufrufen.
 - **Projekt-Einstellungen dürfen nur das Modell wählen.** `.codeit/settings.json`
   kommt mit dem Checkout. Ein Provider darin könnte den Schlüssel umleiten, ein
   Modus oder erlaubter Befehl fremden Code ohne Freigabe starten.
