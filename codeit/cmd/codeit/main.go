@@ -29,6 +29,8 @@ import (
 const usage = `usage: codeit [flags]                    a session on the full screen
        codeit run [flags] "what to do"   one message, answer on stdout
        codeit sessions                   this workspace's sessions
+       codeit prompt [--review]          what the model is told, or its own
+                                         reading of that as a JS developer
 
 codeit run sends one message and prints the answer to stdout; what the agent
 does on the way goes to stderr. At a terminal it asks before changes and
@@ -73,6 +75,8 @@ func cli(ctx context.Context, args []string, e env) int {
 	switch args[0] {
 	case "run":
 		return runCmd(ctx, args[1:], e)
+	case "prompt":
+		return promptCmd(ctx, args[1:], e)
 	case "sessions":
 		return sessionsCmd(ctx, args[1:], e)
 	case "help", "-h", "--help":

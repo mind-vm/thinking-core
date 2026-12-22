@@ -39,6 +39,18 @@ stops at a fixed list (`rm -r`, `sudo`, shells, `git push`, ...), which
 catches a model's bad idea and is no protection against hostile code: a
 command that runs can do whatever you can.
 
+## What the model is told
+
+`codeit prompt` prints the whole system prompt of this workspace and model,
+taken from the request a run would send. No provider is called and no session
+is left. Read it as a whole now and then: it grows a line at a time in many
+places.
+
+`codeit prompt --review` has the model read it as a JavaScript developer who has
+to use the API today, and say where it stumbles. `--by glm-5.3` picks another
+reader. A review names what is unclear; whether a rewrite helps is for a
+measurement ([`bench/cmd/probe`](../bench/cmd/probe)).
+
 ## In herdr
 
 Inside a [herdr](https://herdr.dev) pane codeit reports whether it works, waits
