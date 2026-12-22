@@ -39,6 +39,10 @@ is kept verbatim) and large data never appears in the context window twice.
   protocol. Rate limits (429) and upstream failures (5xx) are retried
   with exponential backoff plus jitter, honouring a `Retry-After` header
   when the upstream sends one — see `Config.MaxRetries`.
+- **`llm/tape`** — record every call a `Client` answers to a JSONL tape
+  (`NewRecorder`), and answer a later run from it (`Player`), so a run
+  recorded against a real model becomes a test of the loop, the adapters
+  and the sandbox with no key and no variance.
 - **`agentloopmem`** — in-memory `SessionStore` / `StepStore` for local
   dev, one-shot CLIs, and eval suites. Not for production traffic (no
   durability, no cross-process visibility).
