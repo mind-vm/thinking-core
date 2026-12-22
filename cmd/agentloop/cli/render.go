@@ -98,6 +98,10 @@ func (h *humanRenderer) event(evt agentloop.RunEvent) {
 		h.frame("script", evt.Content)
 	case "execute_js_result":
 		h.frame("result", evt.Content)
+	case "reply_adapted":
+		// Said once, before the script frame, so a run log shows that the
+		// script below is a rewrite and not what the model typed.
+		h.line("rewrote a native tool call into a script")
 	case "compacted":
 		h.line("compacted history: %v → %v messages", evt.Args["messages_before"], evt.Args["messages_after"])
 	case "budget_trimmed":

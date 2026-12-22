@@ -427,7 +427,10 @@ func (o *options) loopConfig(client llm.Client, caps []agentloop.Capability, ses
 			MaxLogBytes:  o.profile().MaxLogBytes,
 			Gate:         gate,
 		},
-		Policy:        o.policy(),
+		Policy: o.policy(),
+		// Open models fall back to their native tool-call markup; running
+		// the call they meant beats correcting them, which DeepSeek ignores.
+		ReplyAdapter:  agentloop.NativeToolCalls,
 		Model:         o.model,
 		MaxIterations: o.maxSteps,
 		RunTimeout:    o.timeout,

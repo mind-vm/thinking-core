@@ -57,8 +57,11 @@ func (l *loop) turnArgs(kind, reply string, sigs []string, tokens CallTokens) js
 // scriptArgs is turnArgs for a script step, which also carries the clock and
 // seed its run will see. They are drawn here, when the script is stored,
 // because the step is the only thing a later re-run can read them from.
-func (l *loop) scriptArgs(reply string, sigs []string, tokens CallTokens) json.RawMessage {
+func (l *loop) scriptArgs(reply, adaptedFrom string, sigs []string, tokens CallTokens) json.RawMessage {
 	a := assistantTurnArgs{Reply: l.cfg.Redactor.Apply(reply), ThoughtSignatures: sigs, CallTokens: &tokens}
+	if adaptedFrom != "" {
+		a.AdaptedFrom = l.cfg.Redactor.Apply(adaptedFrom)
+	}
 	a.ClockMs = l.cfg.Now().UnixMilli()
 	var b [8]byte
 	if _, err := io.ReadFull(l.cfg.Entropy, b[:]); err == nil {
@@ -211,6 +214,14 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	}
 
 	jsCode := ExtractJSBlock(replyText)
+	adaptedFrom := ""
+	if jsCode == "" && l.cfg.ReplyAdapter != nil {
+		if out, ok := l.cfg.ReplyAdapter.Adapt(replyText, env.functions()); ok {
+			if js := ExtractJSBlock(out); js != "" {
+				adaptedFrom, replyText, jsCode = replyText, out, js
+			}
+		}
+	}
 	// A copied marker runs as a no-op, so under RequireScript it is
 	// corrected like a reply with no script rather than executed.
 	copiedMarker := l.cfg.RequireScript && isStaleCodeCopy(jsCode)
@@ -242,9 +253,12 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	// blocks around the fence, and the prompt replays the prose.
 	if err := l.write(ctx, env, RunStep{
 		StepType: "execute_js", Content: jsCode,
-		ToolArgs: l.scriptArgs(replyText, sigs, spent),
+		ToolArgs: l.scriptArgs(replyText, adaptedFrom, sigs, spent),
 	}); err != nil {
 		return StepResult{Outcome: OutcomeContinue}, err
+	}
+	if adaptedFrom != "" {
+		l.emit(req.OnEvent, RunEvent{Type: "reply_adapted", Content: jsCode, Args: map[string]any{"reply": adaptedFrom}})
 	}
 	l.emit(req.OnEvent, RunEvent{Type: "execute_js", Content: jsCode})
 	return cont, nil
