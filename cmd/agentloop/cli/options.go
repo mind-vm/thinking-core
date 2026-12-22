@@ -395,7 +395,8 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	// new session id, so an approval cannot carry across it into a session
 	// the user meant to start clean.
 	prompter := newTerminalPrompter(in, os.Stderr, o.approval)
-	caps := buildCapabilities(o, client, prompter.asker(), root, warn)
+	unchecked := &uncheckedChanges{}
+	caps := buildCapabilities(o, client, prompter.asker(), root, unchecked, warn)
 	mcpCaps, closers, err := mcpCapabilities(context.Background(), o)
 	if err != nil {
 		root.Close()
@@ -420,6 +421,10 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	// Only the terminal path resolves in-call; serve keeps its blocking
 	// broker and leaves Resolver nil.
 	cfg.Resolver = cliResolver(prompter)
+	if !o.noExec {
+		// Without exec there is no way to check, so asking for it is noise.
+		cfg.AnswerCheck = unchecked.answerCheck
+	}
 	sess.loop = agentloop.New(cfg)
 	built = true
 	return sess, nil

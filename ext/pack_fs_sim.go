@@ -98,6 +98,13 @@ func (w *wsRun) markRead(rel string) {
 	_ = w.sim.Put(simReadPrefix+rel, true)
 }
 
+// knows is markRead for a path as the script gave it.
+func (w *wsRun) knows(name string) {
+	if rel, err := w.rel(name); err == nil {
+		w.markRead(rel)
+	}
+}
+
 func (w *wsRun) wasRead(rel string) bool {
 	if w.read[rel] { // PreRead
 		return true

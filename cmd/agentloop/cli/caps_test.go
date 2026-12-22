@@ -13,7 +13,7 @@ import (
 // sandbox holding only the ask capability's packs.
 func askSandbox(t *testing.T, p *terminalPrompter) *sandbox.Sandbox {
 	t.Helper()
-	caps := buildCapabilities(&options{}, nil, p.questions(), nil, nil)
+	caps := buildCapabilities(&options{}, nil, p.questions(), nil, &uncheckedChanges{}, nil)
 	for _, c := range caps {
 		if c.Name != "ask" {
 			continue

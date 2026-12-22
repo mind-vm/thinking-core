@@ -282,7 +282,10 @@ agent at, while a prompt per file would train you to approve without
 reading — the mutations are where the consequence is.
 
 `editFile` requires its target text to appear exactly once, and refuses
-the edit otherwise rather than guessing. `--no-network` removes `fetch`
+the edit otherwise rather than guessing. A file that exists has to be read
+in this run before it is changed, so nothing is overwritten unseen. An
+`answer()` given after a change no command has seen goes back once, naming
+the files. `--no-network` removes `fetch`
 and `require('http')` entirely, for a tree whose contents should not be
 able to leave the machine.
 

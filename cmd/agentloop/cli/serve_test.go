@@ -114,12 +114,14 @@ func TestServeTokenRule(t *testing.T) {
 type fakeLLM struct {
 	mu   sync.Mutex
 	resp []llm.CompletionResponse
+	reqs []llm.CompletionRequest
 }
 
 func (f *fakeLLM) Name() string { return "fake" }
-func (f *fakeLLM) Complete(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+func (f *fakeLLM) Complete(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reqs = append(f.reqs, req)
 	if len(f.resp) == 0 {
 		return llm.CompletionResponse{}, errors.New("script exhausted")
 	}

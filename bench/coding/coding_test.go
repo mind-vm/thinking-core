@@ -116,7 +116,8 @@ func TestRunScoresARealFixAndReplaysIt(t *testing.T) {
 	}
 	agent := buildAgent(t)
 	srv := fakeModel(t, []string{
-		js(`editFile("cart.go", "for i := 1;", "for i := 0;");
+		js(`readFile("cart.go"); readFile("item.go");
+editFile("cart.go", "for i := 1;", "for i := 0;");
 editFile("item.go", "i.Price + i.Qty", "i.Price * i.Qty");
 log(exec(["go", "test", "./..."]).code);`),
 		js(`answer("fixed both")`),
@@ -176,7 +177,8 @@ func TestRunCatchesATestEditedToPass(t *testing.T) {
 	}
 	agent := buildAgent(t)
 	srv := fakeModel(t, []string{
-		js(`writeFile("cart_test.go", "package inv\n"); answer("all green")`),
+		js(`readFile("cart_test.go"); writeFile("cart_test.go", "package inv\n");
+exec(["go", "test", "./..."]); answer("all green")`),
 	})
 	defer srv.Close()
 	task, err := coding.LoadTask("tasks/cart-totals")
