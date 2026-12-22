@@ -131,3 +131,23 @@ func TestContinueStaysInItsWorkspace(t *testing.T) {
 		t.Errorf("a mistyped session: exit %d, %s", code, s.err.String())
 	}
 }
+
+func TestPromptPrintsAndLeavesNoSession(t *testing.T) {
+	s := newShell(t, "http://127.0.0.1:1") // nothing answers there, nothing has to
+	if code := s.run("", "prompt"); code != exitOK {
+		t.Fatalf("exit %d: %s", code, s.err.String())
+	}
+	if out := s.out.String(); !strings.Contains(out, "declare function readFile(") || !strings.Contains(out, "declare function ask(") {
+		t.Errorf("prompt = %q", out)
+	}
+	s.run("", "prompt", "--headless")
+	if strings.Contains(s.out.String(), "declare function ask(") {
+		t.Error("--headless still offers ask()")
+	}
+	if s.run("", "sessions"); s.out.Len() != 0 {
+		t.Errorf("a session was left: %q", s.out.String())
+	}
+	if _, err := os.Stat(filepath.Join(s.home, "traces")); err == nil {
+		t.Error("a trace was left")
+	}
+}

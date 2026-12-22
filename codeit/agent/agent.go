@@ -195,7 +195,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 		res, err := loop.Run(ctx, agentloop.RunRequest{
 			SessionID: a.cfg.SessionID,
 			Message:   message,
-			Context:   workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context,
+			Context:   a.runContext(),
 			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
 		})
 		a.seal()
@@ -209,6 +209,11 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 		out <- done
 	}()
 	return out, nil
+}
+
+// runContext is what codeit adds to the core's prompt.
+func (a *Agent) runContext() string {
+	return workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context
 }
 
 func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter, send func(Msg)) agentloop.Config {
