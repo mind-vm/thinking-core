@@ -197,7 +197,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 		res, err := loop.Run(ctx, agentloop.RunRequest{
 			SessionID: a.cfg.SessionID,
 			Message:   message,
-			Context:   a.runContext(),
+			Context:   a.runContext(model.Model),
 			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
 		})
 		a.seal()
@@ -214,8 +214,12 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 }
 
 // runContext is what codeit adds to the core's prompt.
-func (a *Agent) runContext() string {
-	return workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context
+func (a *Agent) runContext(model config.Model) string {
+	notes := ""
+	if keepsNotes(model) {
+		notes = takesNotes
+	}
+	return notes + workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context
 }
 
 func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter, send func(Msg)) agentloop.Config {
@@ -231,7 +235,7 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 		Sessions: a.cfg.Store,
 		Steps:    a.cfg.Store,
 		SandboxBuilder: &agentloop.DefaultSandboxBuilder{
-			Capabilities: a.capabilities(m, model.ID, who),
+			Capabilities: a.capabilities(m, model, who),
 			MaxLogBytes:  profile.MaxLogBytes,
 			Gate:         func(agentloop.BuildContext) (sandbox.GateConfig, error) { return gate, nil },
 		},
@@ -279,17 +283,20 @@ func (a *Agent) wrote(ctx context.Context, rel string) {
 	a.streak.act()
 }
 
-func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Capability {
+func (a *Agent) capabilities(m *meter, model config.Resolved, who *person) []agentloop.Capability {
 	pack := func(name, desc string, build func(agentloop.BuildContext) sandbox.Pack) agentloop.Capability {
 		return agentloop.Capability{Name: name, Description: desc, Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
 			return []sandbox.Pack{build(bc)}, nil
 		}}
 	}
-	caps := agentloop.DefaultCapabilities(m, model)
+	caps := agentloop.DefaultCapabilities(m, model.ID)
 	if a.cfg.Attended {
 		caps = append(caps, pack("ask", "ask the user a question and wait for the answer", func(agentloop.BuildContext) sandbox.Pack {
 			return sandbox.InputPack(who)
 		}))
+	}
+	if keepsNotes(model.Model) {
+		caps = append(caps, pack("notes", "keep notes", func(agentloop.BuildContext) sandbox.Pack { return notesPack() }))
 	}
 	caps = append(caps,
 		pack("workspace", "read and change files in the project directory", func(bc agentloop.BuildContext) sandbox.Pack {
