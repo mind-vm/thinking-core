@@ -126,6 +126,14 @@ func scriptLocation(raw, code string, preludeLines int) (line, col int, pastEnd,
 	return line, col, line > len(lines), true
 }
 
+// blockAdvice ends a hint about a broken literal; pieceAdvice replaces it on
+// ChannelTool, where a reply is a call and has no text to put a block in. One
+// of 5593 recorded calls did it anyway.
+const (
+	blockAdvice = ", or put the text (Go code, markdown) in its own fenced block after the script and read it as blocks[0]."
+	pieceAdvice = ", or write the file without that piece and add it with a second call in quotes of another kind."
+)
+
 // describeScriptError is the error a model sees for a failed script: the
 // message with the engine's line number replaced by the script's, the
 // offending line with a caret under the column, and a hint for the two
@@ -148,8 +156,7 @@ func describeScriptError(raw, code string, preludeLines int) (message, location,
 		location = "at the end of your script"
 		if isSyntax {
 			hint = "The script ended while a template literal, string, bracket or brace was still open. " +
-				"A backtick inside a template literal closes it early: escape it as \\`, or put the text " +
-				"(Go code, markdown) in its own fenced block after the script and read it as blocks[0]."
+				"A backtick inside a template literal closes it early: escape it as \\`" + blockAdvice
 		}
 		return message, location, hint
 	}
@@ -160,8 +167,7 @@ func describeScriptError(raw, code string, preludeLines int) (message, location,
 	}
 	location = fmt.Sprintf("at line %d of your script:\n  %s%s", line, src, caret)
 	if isSyntax && strings.Count(src, "`") > 0 {
-		hint = "A backtick inside a template literal closes it early. Escape it as \\`, or put the text " +
-			"(Go code, markdown) in its own fenced block after the script and read it as blocks[0]."
+		hint = "A backtick inside a template literal closes it early. Escape it as \\`" + blockAdvice
 	}
 	return message, location, hint
 }
