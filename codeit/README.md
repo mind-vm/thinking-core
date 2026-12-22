@@ -39,6 +39,12 @@ stops at a fixed list (`rm -r`, `sudo`, shells, `git push`, ...), which
 catches a model's bad idea and is no protection against hostile code: a
 command that runs can do whatever you can.
 
+## In herdr
+
+Inside a [herdr](https://herdr.dev) pane codeit reports whether it works, waits
+for you or is idle, and which session it shows. There is nothing to set up;
+`codeit` has to be in the `PATH` for herdr to reopen a session.
+
 ## Settings
 
 `~/.codeit/settings.json`, all optional:

@@ -590,3 +590,21 @@ func TestNothingIsSentToASessionThatIsBeingLeft(t *testing.T) {
 		t.Errorf("the new session got %q", got)
 	}
 }
+
+func TestTheStateIsToldOutside(t *testing.T) {
+	s := newScreen(t)
+	var got []string
+	s.opt.State = func(st State, waiting string) { got = append(got, fmt.Sprint(st, waiting)) }
+	s.press("go", "enter")
+	s.run(ev("script_chunk", "x"))
+	s.run(agent.Approval{Question: "Run it?", Reply: func(agent.Answer) {}})
+	s.wait()
+	s.press("y")
+	s.run(agent.Question{InputRequestData: sandbox.InputRequestData{InputType: "confirm", Message: "Sure?"}, Reply: func(any) {}})
+	s.press("esc")
+	s.run(ev("response", "see https://x.example"), agent.Done{Err: context.Canceled})
+	s.press("ctrl+l") // the user's own list is nobody waiting for them
+	if want := "1 2Run it? 1 2Sure? 1 0"; strings.Join(got, " ") != want {
+		t.Errorf("states = %q, want %q", strings.Join(got, " "), want)
+	}
+}

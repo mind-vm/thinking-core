@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/mind-vm/thinking-core/codeit/config"
+	"github.com/mind-vm/thinking-core/codeit/herdr"
 	"github.com/mind-vm/thinking-core/codeit/tui"
 )
 
@@ -55,6 +56,9 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	outside := herdr.New(e.getenv)
+	defer outside.Close()
+
 	var mu sync.Mutex // the callbacks below run beside each other
 	var o *opened     // the one on the screen
 	defer func() {
@@ -79,6 +83,7 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 			}
 		}
 		o = next
+		outside.Session(next.id)
 		return tui.Opened{Session: next.Agent, History: history, Notes: notes}, nil
 	}
 	begin, err := open(first)
@@ -110,6 +115,9 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 		Resolve: func(spec string) (config.Resolved, error) { return p.settings.Resolve(spec, e.getenv) },
 		Git:     func() string { return gitLine(ctx, p.root) },
 		Open:    openBrowser,
+		State: func(s tui.State, waiting string) {
+			outside.Report(map[tui.State]herdr.State{tui.Idle: herdr.Idle, tui.Working: herdr.Working, tui.Waiting: herdr.Blocked}[s], waiting)
+		},
 	}), tea.WithContext(ctx)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		err = nil // a signal, not a failure
