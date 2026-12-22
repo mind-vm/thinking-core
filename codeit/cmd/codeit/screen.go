@@ -5,8 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,12 +55,36 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 		Session: o.Agent, Title: filepath.Base(o.root), History: history, Notes: o.warnings,
 		Resolve: func(spec string) (config.Resolved, error) { return o.settings.Resolve(spec, e.getenv) },
 		Git:     func() string { return gitLine(ctx, o.root) },
+		Open:    openBrowser,
 	}), tea.WithContext(ctx)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		err = nil // a signal, not a failure
 	}
 	fmt.Fprintf(e.err, "session %s\n", o.id)
 	return err
+}
+
+// openBrowser hands an address to the system. Only web addresses: what the
+// system opens for any other kind can be a program.
+func openBrowser(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%q is no web address", address)
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", u.String())
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u.String())
+	default:
+		cmd = exec.Command("xdg-open", u.String())
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // gitLine is the branch and how many files differ from it, empty where git

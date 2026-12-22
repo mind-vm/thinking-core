@@ -1,6 +1,6 @@
 # codeit — Plan
 
-Stand: 2026-12-22 · Status: Phase 1 bis 3 gebaut
+Stand: 2026-12-22 · Status: Phase 1 bis 4 gebaut
 
 ## 1. Ziel
 
@@ -335,7 +335,7 @@ die TUI per `teatest`.
 | 1 ✓ | `agent/` ohne TUI: Loop, Kanal-Protokoll, blockierende Approvals, Modi, Usage-Wrapper; `config/` mit Providern; **`trace/` von Anfang an** (JSONL pro Session); Sessions in SQLite und `--continue` (aus Phase 6 vorgezogen) | Headless `codeit run` funktioniert, jeder Lauf ist nachlesbar |
 | 2 ✓ | `diff/` + `preview.go`; Tabellentests mit festen Erwartungen | Freigaben mit Diff (headless sichtbar) |
 | 3 ✓ | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
-| 4 | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
+| 4 ✓ | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
 | 5 | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |
 | 6 | Sessions (SQLite), `/sessions`, `--continue`, `/undo`, `/model` | |
 | 7 | herdr-Integration (Zustand, Session, Benachrichtigungen) | läuft sauber in herdr |
@@ -390,8 +390,12 @@ Zur TUI (Phase 3):
   Abbrechen kommt sie zurück ins Eingabefeld.
 - **Die 16 Terminalfarben** statt eigener Palette, damit helle und dunkle Themes
   stimmen.
-- Markdown und Highlighting kommen in Phase 4, Skripte und Ergebnisse sind schon
-  gekürzt (`ctrl+o` zeigt alles).
+- **Markdown erst, wenn die Antwort fertig ist.** Halbe Tabellen und offene
+  Codeblöcke würden beim Schreiben springen; gestreamt wird Klartext.
+- **Gerendertes wird noch einmal gesäubert.** Markdown kann Zeichen per Nummer
+  nennen (`&#27;`), eine Prüfung nur vor dem Rendern reicht also nicht.
+- **Links öffnen nur aus einer Liste mit voller Adresse** (`ctrl+l`), und nur
+  `http(s)`: Der Text eines Links kann etwas anderes sagen als sein Ziel.
 
 ## 8. Provider: Melious
 

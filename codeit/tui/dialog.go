@@ -190,6 +190,8 @@ type step struct {
 const otherOption = "something else …"
 
 type question struct {
+	// own is a list the user opened, which esc closes.
+	own    bool
 	reply  func(any)
 	title  string
 	steps  []step
@@ -341,14 +343,18 @@ func (d *question) view(width, height int) []string {
 	if st.title != "" {
 		out = append(out, prefix(wrap(st.title, width-2, lipgloss.NewStyle()), "  ", "  ")...)
 	}
-	hint := "↑↓ enter · esc stop the run"
+	stop := " · esc stop the run"
+	if d.own {
+		stop = " · esc close"
+	}
+	hint := "↑↓ enter" + stop
 	if d.text != nil {
 		d.text.SetWidth(width)
 		out = append(out, strings.Split(d.text.View(), "\n")...)
-		hint = "enter send · esc stop the run"
+		hint = "enter send" + stop
 	} else {
 		if st.multi {
-			hint = "↑↓ space mark · enter done · esc stop the run"
+			hint = "↑↓ space mark · enter done" + stop
 		}
 		for i, o := range d.rows() {
 			mark := "  "

@@ -45,6 +45,8 @@ type Options struct {
 	// Git describes the checkout ("main +2"), empty outside one. It may run a
 	// command and is called off the main loop.
 	Git func() string
+	// Open shows a web address in the browser.
+	Open func(url string) error
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -70,6 +72,8 @@ type Model struct {
 	// queued is a message written during a run, sent when it ends.
 	queued   string
 	quitting bool
+	// picked is the link chosen in the list, on its way to the browser.
+	picked string
 
 	tokens  agent.Tokens
 	latency time.Duration
@@ -114,8 +118,9 @@ type (
 		msgs   []agent.Msg
 		closed bool
 	}
-	gitMsg  string
-	tickMsg struct{}
+	gitMsg    string
+	tickMsg   struct{}
+	openedMsg struct{ err error }
 )
 
 // Init implements tea.Model.
@@ -180,6 +185,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.stream.scroll(-3)
 		}
 		return m, nil
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			m.stream.toggle(msg.Y - headLines)
+		}
+		return m, nil
+	case openedMsg:
+		if msg.err != nil {
+			m.note("cannot open the browser: "+msg.err.Error(), true)
+		}
+		return m, nil
 	case runMsg:
 		return m, m.take(msg)
 	case gitMsg:
@@ -204,17 +219,25 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+c":
 		return m.interrupt()
 	case "esc":
+		if d, ok := m.dialog.(*question); ok && d.own {
+			m.dialog = nil // the user's own list, not the run's question
+			return nil
+		}
 		m.abort()
 		return nil
 	case "ctrl+o":
-		m.stream.expanded = !m.stream.expanded
+		m.stream.expand()
 		return nil
 	}
 	if m.dialog != nil {
-		if !m.guard.swallow(now) && m.dialog.key(k) {
+		if m.guard.swallow(now) {
+			return nil
+		}
+		d := m.dialog
+		if d.key(k) {
 			m.dialog = nil
 		}
-		return nil
+		return m.openPicked()
 	}
 	switch k.String() {
 	case "enter":
@@ -226,6 +249,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "shift+tab":
 		m.opt.Session.SetMode(nextMode(m.opt.Session.Mode()))
 		return nil
+	case "ctrl+l":
+		m.pickLink()
+		return nil
 	case "pgup":
 		m.stream.scroll(m.height / 2)
 		return nil
@@ -236,6 +262,32 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
 	return cmd
+}
+
+// pickLink lists the addresses of the transcript. Which one opens is always
+// chosen from its full text: the words of a link may say something else.
+func (m *Model) pickLink() {
+	links := m.stream.links(9)
+	switch {
+	case m.opt.Open == nil:
+	case len(links) == 0:
+		m.note("there is no link in this session yet", false)
+	default:
+		m.dialog = &question{
+			own: true, title: "Open in the browser", steps: []step{{options: links}}, picked: map[int]bool{},
+			finish: func(a []any) any { return a[0] },
+			reply:  func(v any) { m.picked, _ = v.(string) },
+		}
+		m.guard = guard{armed: true}
+	}
+}
+
+func (m *Model) openPicked() tea.Cmd {
+	url := m.picked
+	if m.picked = ""; url == "" {
+		return nil
+	}
+	return func() tea.Msg { return openedMsg{m.opt.Open(url)} }
 }
 
 // nextMode leaves auto out: a mode that hardly asks is not one to land in by
@@ -325,7 +377,8 @@ func (m *Model) send(text string) tea.Cmd {
 const help = `/mode ask|auto-edit|auto|plan   how much runs without asking (shift+tab)
 /model NAME                     the model for the next message
 /quit                           leave (ctrl+d)
-enter send · shift+enter or ctrl+j new line · esc stop · ctrl+o show all · pgup/pgdn scroll`
+enter send · shift+enter or ctrl+j new line · esc stop · pgup/pgdn scroll
+ctrl+o show all, or click one entry · ctrl+l open a link`
 
 func (m *Model) command(name, arg string) tea.Cmd {
 	switch name {
@@ -433,6 +486,9 @@ func (m *Model) View() tea.View {
 	return v
 }
 
+// headLines are the lines above the transcript.
+const headLines = 2
+
 // screen is exactly height lines.
 func (m *Model) screen() []string {
 	var foot []string
@@ -450,6 +506,7 @@ func (m *Model) screen() []string {
 	out := append([]string{m.status(), rule}, m.stream.view(m.width, room)...)
 	out = append(append(out, rule), foot...)
 	if len(out) > m.height {
+		m.stream.shown = nil // cut off, so no line is where a click expects it
 		out = append(out[:1:1], out[len(out)-m.height+1:]...)
 	}
 	return out
