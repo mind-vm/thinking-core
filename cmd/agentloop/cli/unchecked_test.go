@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"github.com/mind-vm/thinking-core/ext"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,12 +30,12 @@ func codingRun(t *testing.T, replies ...llm.CompletionResponse) (*fakeLLM, strin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	o, unchecked := &options{approval: approvalAuto}, &uncheckedChanges{}
+	o, unchecked := &options{approval: approvalAuto}, &ext.ChangeWatch{}
 	p, _ := prompterFor(t, o.approval, "")
 	fake := &fakeLLM{resp: replies}
 	cfg := o.loopConfig(fake, buildCapabilities(o, nil, p.questions(), root, unchecked, nil), agentloopmem.NewSessionStore(nil), agentloopmem.NewStepStore(), o.gateFor(p, nil))
 	cfg.Resolver = cliResolver(p)
-	cfg.AnswerCheck = unchecked.answerCheck
+	cfg.AnswerCheck = answerCheck(unchecked)
 	res, err := agentloop.New(cfg).Run(context.Background(), agentloop.RunRequest{SessionID: "s1", Message: "go"})
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"github.com/mind-vm/thinking-core/ext"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +29,7 @@ func gatedSandbox(t *testing.T, o *options, grants sandbox.GrantStore) (*sandbox
 
 	p, _ := prompterFor(t, o.approval, "")
 	b := &agentloop.DefaultSandboxBuilder{
-		Capabilities: buildCapabilities(o, nil, p.questions(), root, &uncheckedChanges{}, nil),
+		Capabilities: buildCapabilities(o, nil, p.questions(), root, &ext.ChangeWatch{}, nil),
 		Gate:         o.gateFor(p, grants),
 	}
 	sb, cleanup, err := b.Build(context.Background(), agentloop.Session{ID: "s1"}, agentloop.Scope{}, nil)

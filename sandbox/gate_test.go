@@ -595,3 +595,23 @@ func TestHostResultsKeepAStableKeyOrder(t *testing.T) {
 		}
 	}
 }
+
+// "No" and "no, do it this way" are both a decline: neither runs the call,
+// neither is asked again. Any other error is a question that was never put.
+func TestGateADeclineCanCarryAReason(t *testing.T) {
+	var ran, asked int
+	s := gateSandbox(t, approveAll(), echo("w", Write, &ran))
+	s.SetGate(GateConfig{Approvals: approvalsFunc(func(Call, string, string) (bool, error) {
+		asked++
+		return false, &DeclinedError{Reason: "edit config.go instead"}
+	})})
+	got := run(t, s, `try { w() } catch (e) { log(e.message) } try { w() } catch (e) { log(e.message) }`)
+	want := "w: the user declined this. Do not ask again; do it another way, or say plainly what you could not do: edit config.go instead\n" +
+		"w: the user declined this earlier in this run; do not retry, do it another way or say what you could not do"
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if asked != 1 || ran != 0 {
+		t.Errorf("asked %d, ran %d", asked, ran)
+	}
+}

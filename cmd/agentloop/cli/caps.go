@@ -26,7 +26,7 @@ var networkCapabilities = []string{"fetch", "http"}
 // one — see terminalPrompter.questions for why those differ. Who is
 // asked to approve a call is not a capability's business: the sandbox's
 // gate holds the prompter (see gateFor).
-func buildCapabilities(o *options, client llm.Client, asker sandbox.InputRequester, root *os.Root, unchecked *uncheckedChanges, warn func(string)) []agentloop.Capability {
+func buildCapabilities(o *options, client llm.Client, asker sandbox.InputRequester, root *os.Root, unchecked *ext.ChangeWatch, warn func(string)) []agentloop.Capability {
 	caps := agentloop.DefaultCapabilities(client, o.model)
 
 	caps = append(caps, agentloop.Capability{
@@ -54,7 +54,7 @@ func buildCapabilities(o *options, client llm.Client, asker sandbox.InputRequest
 						// was in it: 44 times in 299 recorded coding runs,
 						// existing tests among them.
 						RequireReadBeforeWrite: true,
-						BeforeWrite:            unchecked.wrote,
+						BeforeWrite:            unchecked.Wrote,
 					}),
 				}, nil
 			},
@@ -67,7 +67,7 @@ func buildCapabilities(o *options, client llm.Client, asker sandbox.InputRequest
 			Description: "run commands and read their output",
 			Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
 				return []sandbox.Pack{
-					unchecked.watchExec(ext.ExecPack(bc.Ctx, root, ext.ExecOptions{AllowShell: o.allowShell})),
+					unchecked.WatchExec(ext.ExecPack(bc.Ctx, root, ext.ExecOptions{AllowShell: o.allowShell})),
 				}, nil
 			},
 		})

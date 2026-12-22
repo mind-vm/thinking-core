@@ -53,6 +53,9 @@ var ErrNoScript = errors.New("agentloop: model replied without a script after ev
 // benchmark run after.
 const RunTimeout = 15 * time.Minute
 
+// finalizeTimeout bounds writing a finished run's summary.
+const finalizeTimeout = 5 * time.Second
+
 // ErrRunTimeout is returned when a Run reaches Config.RunTimeout. It is
 // distinct from the caller's own cancellation, and from a model call
 // that failed, so a run cut off by the cap is not read as a stall.
@@ -490,7 +493,12 @@ func (l *loop) Run(ctx context.Context, req RunRequest) (result RunResult, err e
 			DurationMs:       int32(time.Since(runStart).Milliseconds()),
 			DataBytesCarried: env.dataBytes,
 		}
-		if err := l.cfg.Sessions.Finalize(ctx, req.SessionID, summary); err != nil {
+		// A cancelled run is over too, and its status and cost are what a
+		// session list shows of it. Bounded, because the caller that
+		// cancelled is waiting.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+		defer cancel()
+		if err := l.cfg.Sessions.Finalize(fctx, req.SessionID, summary); err != nil {
 			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: "finalize failed: " + err.Error()})
 		}
 		return RunResult{
