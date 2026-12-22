@@ -76,6 +76,10 @@ type Agent struct {
 	model config.Resolved
 	busy  bool
 	runs  int
+	// current collects what the running message overwrites; see Undo.
+	current     *checkpoint
+	checkpoints []*checkpoint
+	undone      []string
 }
 
 // New opens the workspace. Warnings are what could not be read of its
@@ -170,6 +174,8 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	a.runs++
 	run := fmt.Sprintf("%d", a.runs)
 	model := a.model
+	a.current = &checkpoint{before: map[string]snapshot{}, after: map[string]snapshot{}}
+	message = a.withUndone(message)
 	a.mu.Unlock()
 	// What an aborted run left unchecked is not this message's business.
 	_ = a.watch.Hint()
@@ -191,6 +197,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 			Context:   a.context,
 			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
 		})
+		a.seal()
 		// Not busy before Done is out: a host sends the next message on it.
 		a.mu.Lock()
 		a.busy = false
@@ -246,6 +253,7 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 
 // wrote is told of a write that is about to happen.
 func (a *Agent) wrote(ctx context.Context, rel string) {
+	a.keep(rel)
 	a.changes.note(a.root, rel)
 	a.watch.Wrote(ctx, rel)
 }

@@ -32,17 +32,35 @@ type Session interface {
 	Files(ctx context.Context) ([]string, error)
 	ReadFile(rel string) (string, error)
 	Changes() []agent.Preview
+	Undo() ([]string, error)
 }
 
-// Options are what the screen needs besides the session.
-type Options struct {
+// Opened is a session to show.
+type Opened struct {
 	Session Session
-	// Title names the workspace in the status line.
-	Title string
 	// History is what was said before, for a continued session.
 	History []agentloop.RunStep
 	// Notes are shown first: what could not be loaded.
 	Notes []string
+}
+
+// Stored is a session of this workspace that can be gone back to.
+type Stored struct {
+	ID      string
+	Updated time.Time
+	Opening string // its first message
+}
+
+// Options are what the screen needs besides the session.
+type Options struct {
+	Opened
+	// OpenSession starts another session, or goes back to the one with this id. The
+	// one on the screen is over once it succeeds.
+	OpenSession func(id string) (Opened, error)
+	// Sessions lists the stored ones, the newest first.
+	Sessions func() ([]Stored, error)
+	// Title names the workspace in the status line.
+	Title string
 	// Resolve finds a model for /model.
 	Resolve func(spec string) (config.Resolved, error)
 	// Git describes the checkout ("main +2"), empty outside one. It may run a
@@ -77,8 +95,11 @@ type Model struct {
 	// queued is a message written during a run, sent when it ends.
 	queued   string
 	quitting bool
-	// picked is the link chosen in the list, on its way to the browser.
-	picked string
+	// switching is true until another session is open. The one on the screen
+	// is being closed, so nothing may be sent to it.
+	switching bool
+	// picked is what the choice in a list of the user's own leads to.
+	picked tea.Cmd
 
 	tokens  agent.Tokens
 	latency time.Duration
@@ -126,6 +147,15 @@ type (
 	gitMsg    string
 	tickMsg   struct{}
 	openedMsg struct{ err error }
+	// sessionMsg is another session, opened.
+	sessionMsg struct {
+		Opened
+		err error
+	}
+	sessionsMsg struct {
+		list []Stored
+		err  error
+	}
 )
 
 // Init implements tea.Model.
@@ -207,6 +237,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.click(msg.X, msg.Y-headLines)
 		}
 		return m, nil
+	case sessionMsg:
+		m.switching = false
+		if msg.err != nil {
+			m.note(msg.err.Error(), true)
+			return m, nil
+		}
+		return m, m.show(msg.Opened)
+	case sessionsMsg:
+		if msg.err != nil {
+			m.note(msg.err.Error(), true)
+		} else if m.dialog == nil && m.msgs == nil {
+			m.pickSession(msg.list)
+		}
+		return m, nil
 	case filesMsg:
 		m.files.loaded(msg)
 		if msg.err != nil {
@@ -272,7 +316,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		if d.key(k) {
 			m.dialog = nil
 		}
-		return m.openPicked()
+		cmd := m.picked
+		m.picked = nil
+		return cmd
 	}
 	if k.String() == "ctrl+b" {
 		f := &m.files
@@ -363,21 +409,58 @@ func (m *Model) pickLink() {
 	case len(links) == 0:
 		m.note("there is no link in this session yet", false)
 	default:
-		m.dialog = &question{
-			own: true, title: "Open in the browser", steps: []step{{options: links}}, picked: map[int]bool{},
-			finish: func(a []any) any { return a[0] },
-			reply:  func(v any) { m.picked, _ = v.(string) },
-		}
-		m.guard = guard{armed: true}
+		m.pick("Open in the browser", links, func(url string) tea.Cmd {
+			return func() tea.Msg { return openedMsg{m.opt.Open(url)} }
+		})
 	}
 }
 
-func (m *Model) openPicked() tea.Cmd {
-	url := m.picked
-	if m.picked = ""; url == "" {
-		return nil
+// pick shows a list of the user's own asking, not of the run's.
+func (m *Model) pick(title string, options []string, then func(string) tea.Cmd) {
+	m.dialog = &question{
+		own: true, title: title, steps: []step{{options: options}}, picked: map[int]bool{},
+		finish: func(a []any) any { return a[0] },
+		reply:  func(v any) { m.picked = then(v.(string)) },
 	}
-	return func() tea.Msg { return openedMsg{m.opt.Open(url)} }
+	m.guard = guard{armed: true}
+}
+
+// openSession leaves the session on the screen for a new one, or for the
+// stored one with this id.
+func (m *Model) openSession(id string) tea.Cmd {
+	m.switching = true
+	return func() tea.Msg {
+		o, err := m.opt.OpenSession(id)
+		return sessionMsg{o, err}
+	}
+}
+
+func (m *Model) show(o Opened) tea.Cmd {
+	m.opt.Opened = o
+	m.stream, m.files, m.tokens, m.latency = stream{}, newFiles(), agent.Tokens{}, 0
+	m.stream.history(o.History)
+	for _, n := range o.Notes {
+		m.note(n, false)
+	}
+	return loadFiles(m.ctx, o.Session)
+}
+
+func (m *Model) pickSession(list []Stored) {
+	if len(list) == 0 {
+		m.note("there is no other session in this workspace", false)
+		return
+	}
+	ids := map[string]string{}
+	var labels []string
+	for _, s := range list[:min(len(list), 9)] {
+		label := s.Updated.Local().Format("2006-01-02 15:04") + "  " + strings.Join(strings.Fields(s.Opening), " ")
+		for ids[label] != "" {
+			label += " ·" // two alike must stay two
+		}
+		ids[label] = s.ID
+		labels = append(labels, label)
+	}
+	m.pick("Go back to", labels, func(l string) tea.Cmd { return m.openSession(ids[l]) })
 }
 
 // nextMode leaves auto out: a mode that hardly asks is not one to land in by
@@ -435,7 +518,7 @@ var command = regexp.MustCompile(`^/([a-z]*)(?:\s+(.*))?$`)
 
 func (m *Model) submit() tea.Cmd {
 	text := strings.TrimSpace(m.input.Value())
-	if text == "" {
+	if text == "" || m.switching {
 		return nil
 	}
 	if c := command.FindStringSubmatch(text); c != nil {
@@ -468,6 +551,8 @@ func (m *Model) send(text string) tea.Cmd {
 const help = `/mode ask|auto-edit|auto|plan   how much runs without asking (shift+tab)
 /model NAME                     the model for the next message
 /diff                           what the agent changed in this session
+/undo                           take back the files of the last message that changed any
+/new · /sessions                start afresh · go back to an earlier session
 /quit                           leave (ctrl+d)
 @name                           names a file in a message
 enter send · shift+enter or ctrl+j new line · esc stop · pgup/pgdn scroll
@@ -475,7 +560,27 @@ ctrl+o show all, or click one entry · ctrl+l open a link
 ctrl+b files: enter open · d changes or file · c only changed · @ name it in the message · tab back`
 
 func (m *Model) command(name, arg string) tea.Cmd {
+	if m.msgs != nil && (name == "new" || name == "sessions" || name == "undo") {
+		m.note("a run is going; stop it with esc before /"+name, true)
+		return nil
+	}
 	switch name {
+	case "new":
+		return m.openSession("")
+	case "sessions":
+		return func() tea.Msg {
+			list, err := m.opt.Sessions()
+			return sessionsMsg{list, err}
+		}
+	case "undo":
+		paths, err := m.opt.Session.Undo()
+		if err != nil {
+			m.note(err.Error(), true)
+		}
+		if len(paths) > 0 {
+			m.note("undone: "+strings.Join(paths, ", ")+". The model learns of it with your next message.", false)
+		}
+		return tea.Batch(m.readGit(), loadFiles(m.ctx, m.opt.Session))
 	case "mode":
 		mode, err := agent.ParseMode(arg)
 		if err != nil {

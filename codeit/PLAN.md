@@ -1,6 +1,6 @@
 # codeit — Plan
 
-Stand: 2026-12-22 · Status: Phase 1 bis 5 gebaut
+Stand: 2026-12-22 · Status: Phase 1 bis 6 gebaut
 
 ## 1. Ziel
 
@@ -337,7 +337,7 @@ die TUI per `teatest`.
 | 3 ✓ | TUI-Grundgerüst: Verlauf live, Eingabe, Statuszeile mit Tokens, Freigabe-Dialog, `ask()`-Fragen, Abbrechen | **erstmals benutzbar** |
 | 4 ✓ | Rendering: glamour, chroma, Einklappen, Links/Browser, Theme | |
 | 5 ✓ | Dateibaum, Datei-/Markdown-Vorschau, Session-Diff, `@datei` | |
-| 6 | Sessions (SQLite), `/sessions`, `--continue`, `/undo`, `/model` | |
+| 6 ✓ | Sessions (SQLite), `/sessions`, `--continue`, `/undo`, `/model` | |
 | 7 | herdr-Integration (Zustand, Session, Benachrichtigungen) | läuft sauber in herdr |
 | 8 | Erweiterbarkeit: Skills mit `index.js` (Core), Kommandos als Text und JS, Hooks (JS + Shell), MCP, Claude-kompatibles Lesen | |
 | 8b | Pakete und Marktplätze: `package.json`, lokale Pakete, `/marketplace add`, `/install`, Lockfile mit SHA, `/update` mit Diff | |
@@ -407,6 +407,16 @@ Zu Dateien (Phase 5):
 - **`@datei` hängt keinen Inhalt an**, sondern nennt nur den Pfad. Das Modell
   muss die Datei vor einer Änderung ohnehin selbst lesen, der Text ginge sonst
   doppelt hinein.
+
+Zu Sessions und `/undo` (Phase 6):
+
+- **`/undo` nimmt eine Nachricht zurück**, nicht eine einzelne Änderung, und nur
+  Dateien, die der Agent selbst geschrieben hat. Wirkungen von Befehlen bleiben.
+- **Hat sich eine der Dateien seither geändert, passiert gar nichts.** Das ist
+  die Arbeit von jemandem.
+- **Das Modell erfährt davon** am Anfang der nächsten Nachricht. Im Verlauf stehen
+  seine Änderungen noch, es würde sonst darauf aufbauen.
+- `/new` und `/sessions` behalten Modell und Modus.
 
 ## 8. Provider: Melious
 

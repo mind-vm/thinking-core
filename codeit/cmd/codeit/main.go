@@ -129,90 +129,110 @@ func runCmd(ctx context.Context, args []string, e env) int {
 	return code
 }
 
+// place is the workspace with what all its sessions share.
+type place struct {
+	home, root string
+	settings   config.Settings
+	store      *agentloopsql.Store
+	warnings   []string
+}
+
+func openPlace(cwd string, e env) (*place, error) {
+	home, root, err := places(cwd, e)
+	if err != nil {
+		return nil, err
+	}
+	p := &place{home: home, root: root}
+	if p.settings, p.warnings, err = config.Load(home, root); err != nil {
+		return nil, err
+	}
+	p.store, err = openStore(home)
+	return p, err
+}
+
+// start is how a session begins.
+type start struct {
+	id       string // empty starts a new one
+	model    config.Resolved
+	mode     agent.Mode
+	maxSteps int
+	attended bool // a person answers
+}
+
+// flags turns what the user typed into a start.
+func (p *place) flags(ctx context.Context, f runFlags, e env) (s start, err error) {
+	s = start{id: f.session, maxSteps: f.maxSteps}
+	if s.model, err = p.settings.Resolve(f.model, e.getenv); err != nil {
+		return s, err
+	}
+	if f.mode == "" {
+		f.mode = p.settings.Mode
+	}
+	if s.mode, err = agent.ParseMode(f.mode); err != nil {
+		return s, err
+	}
+	if f.cont {
+		s.id, err = latest(ctx, p.store, p.root)
+	}
+	return s, err
+}
+
 // opened is a session ready to run.
 type opened struct {
 	*agent.Agent
 	id       string
-	root     string
-	settings config.Settings
-	store    *agentloopsql.Store
 	log      *trace.Log
 	warnings []string
 }
 
 func (o *opened) Close() error {
 	o.Agent.Close()
-	return errors.Join(o.log.Close(), o.store.Close())
+	return o.log.Close()
 }
 
-// open does what the flags say. attended is whether a person answers.
-func open(ctx context.Context, f runFlags, e env, attended bool) (_ *opened, err error) {
-	home, root, err := places(f.cwd, e)
-	if err != nil {
-		return nil, err
-	}
-	o := &opened{root: root}
-	if o.settings, o.warnings, err = config.Load(home, root); err != nil {
-		return nil, err
-	}
-	model, err := o.settings.Resolve(f.model, e.getenv)
-	if err != nil {
-		return nil, err
-	}
-	if f.mode == "" {
-		f.mode = o.settings.Mode
-	}
-	mode, err := agent.ParseMode(f.mode)
-	if err != nil {
-		return nil, err
-	}
-	if o.store, err = openStore(home); err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			o.log.Close()
-			o.store.Close()
-		}
-	}()
-	switch {
-	case f.session != "":
+func (p *place) open(ctx context.Context, s start) (*opened, error) {
+	if s.id == "" {
+		s.id = newSession(p.root)
+	} else {
 		// A mistyped id must not quietly start an empty session.
-		ok, err := o.store.Exists(ctx, f.session)
+		ok, err := p.store.Exists(ctx, s.id)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			return nil, fmt.Errorf("no session %s", f.session)
+			return nil, fmt.Errorf("no session %s", s.id)
 		}
-		o.id = f.session
-	case f.cont:
-		if o.id, err = latest(ctx, o.store, root); err != nil {
-			return nil, err
-		}
-	default:
-		o.id = newSession(root)
 	}
-	if o.log, err = trace.Open(filepath.Join(home, "traces"), o.id, nil); err != nil {
-		return nil, err
-	}
-	a, warnings, err := agent.New(agent.Config{
-		Root: root, Home: home, SessionID: o.id, Store: o.store, Model: model, Mode: mode,
-		AllowCommands: o.settings.AllowCommands,
-		Attended:      attended,
-		Trace:         o.log, MaxSteps: f.maxSteps,
-	})
+	log, err := trace.Open(filepath.Join(p.home, "traces"), s.id, nil)
 	if err != nil {
 		return nil, err
 	}
-	o.Agent = a
-	o.warnings = append(o.warnings, warnings...)
-	return o, nil
+	a, warnings, err := agent.New(agent.Config{
+		Root: p.root, Home: p.home, SessionID: s.id, Store: p.store, Model: s.model, Mode: s.mode,
+		AllowCommands: p.settings.AllowCommands,
+		Attended:      s.attended,
+		Trace:         log, MaxSteps: s.maxSteps,
+	})
+	if err != nil {
+		log.Close()
+		return nil, err
+	}
+	return &opened{Agent: a, id: s.id, log: log, warnings: warnings}, nil
 }
 
 func run(ctx context.Context, f runFlags, message string, e env) (code int, err error) {
+	p, err := openPlace(f.cwd, e)
+	if err != nil {
+		return exitFailed, err
+	}
+	defer p.store.Close()
+	s, err := p.flags(ctx, f, e)
+	if err != nil {
+		return exitFailed, err
+	}
 	// --json is for a program, and a program has no y key.
-	o, err := open(ctx, f, e, e.terminal && !f.asJSON)
+	s.attended = e.terminal && !f.asJSON
+	o, err := p.open(ctx, s)
 	if err != nil {
 		return exitFailed, err
 	}
@@ -221,7 +241,7 @@ func run(ctx context.Context, f runFlags, message string, e env) (code int, err 
 			fmt.Fprintln(e.err, "codeit:", cerr)
 		}
 	}()
-	for _, w := range o.warnings {
+	for _, w := range append(p.warnings, o.warnings...) {
 		fmt.Fprintln(e.err, "codeit:", w)
 	}
 	msgs, err := o.Run(ctx, message)
