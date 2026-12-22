@@ -79,6 +79,7 @@ type options struct {
 	mcpGrants []string
 
 	// channel is how scripts travel, "text" or "tool"; see channelFor.
+	// Empty until newSession settles it with defaultChannel.
 	channel string
 
 	// record and replay name a tape (see llm/tape): record appends every
@@ -111,7 +112,7 @@ func (o *options) bind(fs *flag.FlagSet) {
 	fs.Var(&o.mcp, "mcp", "an MCP server whose tools become functions: name=command args... (stdio) or name=https://url; repeatable")
 	fs.StringVar(&o.allowMCP, "allow-mcp", "", "comma-separated --mcp server names whose tools may change things without asking")
 	fs.BoolVar(&o.allowShell, "dangerously-allow-shell", false, "let exec() take a shell string as well as an argv array")
-	fs.StringVar(&o.channel, "channel", "text", "how the model sends its scripts: text (a code block in the reply) or tool (a native tool call; the model and its host must support them)")
+	fs.StringVar(&o.channel, "channel", "", "how the model sends its scripts: text (a code block in the reply) or tool (a native tool call; the model and its host must support them) (default: tool for models measured to do as well with it, else text)")
 	fs.StringVar(&o.record, "record", "", "append every model call to this tape file (JSONL), to replay the run later")
 	fs.StringVar(&o.replay, "replay", "", "answer model calls from this tape file instead of a provider; fails on a call the tape does not hold")
 }
@@ -335,6 +336,9 @@ func newSession(o *options, warn func(string), in *bufio.Reader) (*session, erro
 	client, tapeFile, err := o.client()
 	if err != nil {
 		return nil, err
+	}
+	if o.channel == "" {
+		o.channel = o.defaultChannel(client)
 	}
 	built := false
 	defer func() {
@@ -636,8 +640,50 @@ func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
 }
 
-// channelFor reads --channel. Empty is the default, for an options value that
-// no flag set filled.
+// toolChannelModels are the models whose scripts travel as native tool calls
+// unless --channel says otherwise. A name gets here by a measurement that
+// meets ADR-0040's gate (docs/bench/03-action-channel.md), not by the model
+// claiming tool support: hosts of other models have dropped or refused calls.
+var toolChannelModels = map[string]bool{
+	"glm-5.3-flash":       true,
+	"deepseek-v4.1-flash": true,
+}
+
+// defaultChannel is the channel of a run started without --channel.
+func (o *options) defaultChannel(client llm.Client) string {
+	// A tape answers only the prompts it recorded, and the channel shapes
+	// every one of them. Following the tape keeps recordings playable when a
+	// model joins or leaves the list above.
+	if p, ok := client.(*tape.Player); ok {
+		if p.OffersTools() {
+			return "tool"
+		}
+		return "text"
+	}
+	// The tool channel emits no response_chunk yet, and --json-stream asks
+	// for exactly those.
+	if o.jsonStream {
+		return "text"
+	}
+	if toolChannelModels[modelFamily(modelOr(o.model, llm.ConfigFromEnv().ChatModel))] {
+		return "tool"
+	}
+	return "text"
+}
+
+// modelFamily strips what a router puts around a model's name: the vendor
+// path before it and a variant or region after it. The rest must match
+// exactly. A different spelling is a different host, and one nobody measured.
+func modelFamily(id string) string {
+	id = id[strings.LastIndex(id, "/")+1:]
+	if i := strings.IndexAny(id, ":@"); i >= 0 {
+		id = id[:i]
+	}
+	return strings.ToLower(id)
+}
+
+// channelFor reads --channel. Empty is text, for a caller that settles no
+// default: serve, whose clients watch the reply stream.
 func channelFor(name string) (agentloop.Channel, error) {
 	switch name {
 	case "", "text":

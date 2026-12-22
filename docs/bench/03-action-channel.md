@@ -126,8 +126,8 @@ after a change no command has seen goes back once).
 
 ## Next
 
-1. Make `tool` the CLI's channel for GLM-5.3 Flash and DeepSeek V4.1 Flash. With
-   the rules both meet ADR-0040's gate: GLM solved 98 of 100 against 97, with no
+1. Done: `tool` is the CLI's channel for GLM-5.3 Flash and DeepSeek V4.1 Flash.
+   With the rules both meet ADR-0040's gate: GLM solved 98 of 100 against 97, with no
    false success against one, and both send fewer uncached tokens.
 2. Stream the script as it is written; the tool channel streams nothing yet.
 3. Let the runtime say what the prompt could not: a list whose further pages

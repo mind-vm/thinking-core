@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -40,6 +41,8 @@ func cmdDoctor(argv []string) int {
 	}
 	d.info("base URL", "%s", cfg.BaseURL)
 	d.info("model", "%s", modelOr(o.model, cfg.ChatModel))
+
+	d.info("scripts travel as", "%s", cmp.Or(o.channel, o.defaultChannel(nil)))
 
 	// A missing key already failed above; reporting NewOpenAI's refusal
 	// as a second failure says the same thing twice.
