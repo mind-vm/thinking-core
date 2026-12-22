@@ -57,3 +57,11 @@ func TestParseGit(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyWebAddressesAreOpened(t *testing.T) {
+	for _, a := range []string{"file:///etc/passwd", "vscode://x", "https:", "-a Calculator", "javascript:alert(1)"} {
+		if openBrowser(a) == nil {
+			t.Errorf("%q was handed to the system", a)
+		}
+	}
+}

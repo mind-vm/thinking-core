@@ -42,12 +42,15 @@ type screen struct {
 	*Model
 	f   *fake
 	now time.Time
+	// opened are the addresses given to the browser.
+	opened []string
 }
 
 func newScreen(t *testing.T) *screen {
 	s := &screen{t: t, f: &fake{mode: agent.ModeAsk, model: config.Resolved{ID: "glm", Provider: "p"}}, now: time.Unix(1000, 0)}
 	s.Model = New(context.Background(), Options{
 		Session: s.f, Title: "proj", Now: func() time.Time { return s.now },
+		Open: func(u string) error { s.opened = append(s.opened, u); return nil },
 		Resolve: func(spec string) (config.Resolved, error) {
 			if spec == "bad" {
 				return config.Resolved{}, errors.New("unknown model")
@@ -62,7 +65,7 @@ func newScreen(t *testing.T) *screen {
 var named = map[string]tea.KeyPressMsg{
 	"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "down": {Code: tea.KeyDown}, "pgup": {Code: tea.KeyPgUp},
 	"space": {Code: tea.KeySpace, Text: " "}, "shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift},
-	"ctrl+c": {Code: 'c', Mod: tea.ModCtrl}, "ctrl+o": {Code: 'o', Mod: tea.ModCtrl}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl},
+	"ctrl+c": {Code: 'c', Mod: tea.ModCtrl}, "ctrl+o": {Code: 'o', Mod: tea.ModCtrl}, "ctrl+l": {Code: 'l', Mod: tea.ModCtrl}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl},
 }
 
 // press sends named keys, or the letters of anything else.
@@ -431,4 +434,76 @@ func TestAnErrorIsShownOnce(t *testing.T) {
 	s.run(ev("error", "context cancelled: context canceled"), agent.Done{Err: context.Canceled})
 	s.has("stopped")
 	s.lacks("context")
+}
+
+func TestThinkingIsFoldedAndAClickOpensIt(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter")
+	s.run(ev("script_chunk", "log(1)"), ev("llm_call", "first idea\nsecond idea"), ev("execute_js", "log(1)"), ev("llm_call", " "))
+	s.has("▸ thought, 2 lines", "log(1)")
+	s.lacks("second idea")
+	click := func(what string) {
+		t.Helper()
+		for y, l := range strings.Split(s.text(), "\n") {
+			if strings.Contains(l, what) {
+				s.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 3, Y: y})
+				return
+			}
+		}
+		t.Fatalf("no %q to click", what)
+	}
+	click("▸ thought")
+	s.has("second idea")
+	if text := s.text(); strings.Index(text, "second idea") > strings.Index(text, "log(1)") {
+		t.Error("the thinking is shown after the script it led to")
+	}
+	click("▸ thought")
+	s.lacks("second idea")
+	s.Update(tea.MouseClickMsg{Button: tea.MouseLeft, Y: 23})
+	s.press("ctrl+o")
+	s.has("second idea")
+}
+
+func TestTheAnswerIsMarkdownOnceItIsComplete(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter")
+	s.run(ev("response_chunk", "It is **bo"))
+	s.has("It is **bo")
+	s.run(ev("response", "It is **bold**"), agent.Done{})
+	s.has("It is bold")
+	s.lacks("**")
+}
+
+func TestOpeningALink(t *testing.T) {
+	s := newScreen(t)
+	s.press("ctrl+l")
+	s.has("no link in this session")
+	s.press("go", "enter")
+	s.run(ev("execute_js_result", "see https://a.example/x_(y)."), ev("response", "[docs](https://b.example/p?q=1), file:///etc/passwd and https://a.example/x_(y)"), agent.Done{})
+	s.press("ctrl+l")
+	s.has("Open in the browser", "1. https://a.example/x_(y)", "2. https://b.example/p?q=1", "esc close")
+	s.lacks("3. ")
+	s.press("esc")
+	s.lacks("Open in the browser")
+	s.press("ctrl+l")
+	if cmd := s.press("2"); cmd == nil {
+		t.Fatal("nothing was opened")
+	} else {
+		cmd()
+	}
+	if len(s.opened) != 1 || s.opened[0] != "https://b.example/p?q=1" {
+		t.Errorf("opened %q", s.opened)
+	}
+}
+
+func TestAnAnswerIsNotShownTwice(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter")
+	s.run(ev("execute_js", "answer(`All done`)"), ev("response", "All done"), agent.Done{})
+	s.has("▸ script, 1 lines")
+	if n := strings.Count(s.text(), "All done"); n != 1 {
+		t.Errorf("shown %d times:\n%s", n, s.text())
+	}
+	s.press("ctrl+o")
+	s.has("answer(`All done`)")
 }

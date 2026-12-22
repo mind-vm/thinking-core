@@ -20,7 +20,8 @@ codeit sessions
 ```
 
 On the screen, `enter` sends, `esc` stops the run, `shift+tab` changes the mode,
-`ctrl+o` shows scripts and output in full and `/help` lists the rest. A message
+`ctrl+o` shows scripts, thinking and output in full (a click opens one),
+`ctrl+l` lists the links to open in the browser and `/help` has the rest. A message
 written during a run is sent when it ends. An approval ignores the keyboard
 until it has been quiet for half a second, so that typing cannot approve
 anything.

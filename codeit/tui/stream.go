@@ -3,17 +3,22 @@ package tui
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/codeit/tui/render"
+	"github.com/mind-vm/thinking-core/codeit/visible"
 )
 
 type kind int
 
 const (
 	kindUser kind = iota
+	kindThought
 	kindScript
 	kindCall
 	kindResult
@@ -32,9 +37,14 @@ type item struct {
 	// failed is a call that did not run or an error.
 	failed bool
 
-	lines    []string
-	width    int
-	expanded bool
+	// said is a script that only gave the answer shown below it.
+	said bool
+	// toggled turns the general expanded setting around for this one.
+	toggled bool
+
+	lines []string
+	width int
+	open  bool
 }
 
 // How much of a script and its output is shown until ctrl+o asks for all.
@@ -44,20 +54,31 @@ const (
 )
 
 func (it *item) render(width int, expanded bool) []string {
-	if it.lines != nil && it.width == width && it.expanded == expanded {
+	expanded = expanded != it.toggled
+	if it.lines != nil && it.width == width && it.open == expanded {
 		return it.lines
 	}
-	it.width, it.expanded = width, expanded
+	it.width, it.open = width, expanded
 	inner := width - 2
 	switch it.kind {
 	case kindUser:
 		it.lines = append([]string{""}, prefix(wrap(it.text, inner, bold), accent.Render("› "), "  ")...)
+	case kindThought:
+		body := wrap(strings.TrimSpace(it.text), inner, dim)
+		it.lines = []string{"", dim.Render(cut(fmt.Sprintf("▸ thought, %d lines", len(body)), width))}
+		if expanded {
+			it.lines = append(it.lines, prefix(body, "  ", "  ")...)
+		}
 	case kindScript:
 		title := "▸ script"
 		if it.live {
 			title += " …"
 		}
-		body := wrap(it.text, inner, lipgloss.NewStyle())
+		body := render.Code(it.text, "javascript", inner)
+		if it.said && !expanded {
+			it.lines = []string{"", dim.Render(cut(fmt.Sprintf("%s, %d lines", title, len(body)), width))}
+			break
+		}
 		if !expanded {
 			// While it is written the end is what is new.
 			body = clip(body, scriptLines, it.live)
@@ -79,7 +100,13 @@ func (it *item) render(width int, expanded bool) []string {
 		}
 		it.lines = append([]string{dim.Render("▸ result")}, prefix(body, "  ", "  ")...)
 	case kindAnswer:
-		it.lines = append([]string{""}, wrap(it.text, width, lipgloss.NewStyle())...)
+		body := wrap(it.text, width, lipgloss.NewStyle())
+		if !it.live {
+			// Half a table or an open code block would jump about while it
+			// is written, so Markdown waits for the end.
+			body = render.Markdown(it.text, width)
+		}
+		it.lines = append([]string{""}, body...)
 	case kindNote:
 		style := warn
 		if it.failed {
@@ -95,7 +122,7 @@ func clip(lines []string, n int, tail bool) []string {
 	if len(lines) <= n {
 		return lines
 	}
-	more := dim.Render(fmt.Sprintf("… %d more lines, ctrl+o", len(lines)-n))
+	more := dim.Render(fmt.Sprintf("… %d more lines, click or ctrl+o", len(lines)-n))
 	if tail {
 		return append([]string{more}, lines[len(lines)-n:]...)
 	}
@@ -112,6 +139,8 @@ type stream struct {
 	// total is the line count of the last drawing, to keep the window still
 	// while lines are added below it.
 	total int
+	// shown is whose line each line of the last drawing is.
+	shown []*item
 }
 
 func (s *stream) add(it *item) { s.items = append(s.items, it) }
@@ -168,8 +197,11 @@ func (s *stream) scroll(lines int) { s.up = max(s.up+lines, 0) }
 // view is exactly height lines.
 func (s *stream) view(width, height int) []string {
 	var all []string
+	var owner []*item
 	for _, it := range s.items {
-		all = append(all, it.render(width, s.expanded)...)
+		for _, l := range it.render(width, s.expanded) {
+			all, owner = append(all, l), append(owner, it)
+		}
 	}
 	if s.up > 0 && s.total > 0 {
 		s.up = max(s.up+len(all)-s.total, 0)
@@ -178,8 +210,66 @@ func (s *stream) view(width, height int) []string {
 	s.up = min(s.up, max(len(all)-height, 0))
 	end := len(all) - s.up
 	out := append([]string(nil), all[max(end-height, 0):end]...)
+	s.shown = owner[max(end-height, 0):end]
 	for len(out) < height {
 		out = append(out, "")
+	}
+	return out
+}
+
+// toggle opens or closes the item drawn at line y of the window.
+func (s *stream) toggle(y int) {
+	if y < 0 || y >= len(s.shown) {
+		return
+	}
+	switch it := s.shown[y]; it.kind {
+	case kindThought, kindScript, kindResult:
+		it.toggled = !it.toggled
+	}
+}
+
+// expand opens or closes everything, the ones toggled by hand included.
+func (s *stream) expand() {
+	s.expanded = !s.expanded
+	for _, it := range s.items {
+		it.toggled = false
+	}
+}
+
+// think puts the model's thinking before the script it led to, which may
+// have been streamed already when the thinking is known.
+func (s *stream) think(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	at := len(s.items)
+	if at > 0 && s.items[at-1].live {
+		at--
+	}
+	s.items = slices.Insert(s.items, at, &item{kind: kindThought, text: text})
+}
+
+var urlRe = regexp.MustCompile("https?://[^\\s<>\"'`\\\\|{}\\x00-\\x20]+")
+
+// links are the web addresses in the transcript, the newest first.
+func (s *stream) links(limit int) []string {
+	var out []string
+	for i := len(s.items) - 1; i >= 0; i-- {
+		found := urlRe.FindAllString(visible.Text(s.items[i].text), -1)
+		for j := len(found) - 1; j >= 0; j-- {
+			u := strings.TrimRight(found[j], ".,;:!?*_")
+			// A closing bracket belongs to the sentence unless it was opened.
+			for _, b := range []string{"()", "[]"} {
+				for strings.HasSuffix(u, b[1:]) && strings.Count(u, b[1:]) > strings.Count(u, b[:1]) {
+					u = strings.TrimRight(u[:len(u)-1], ".,;:!?*_")
+				}
+			}
+			if !slices.Contains(out, u) {
+				if out = append(out, u); len(out) == limit {
+					return out
+				}
+			}
+		}
 	}
 	return out
 }
@@ -187,6 +277,8 @@ func (s *stream) view(width, height int) []string {
 // event puts one event of the loop into the transcript.
 func (s *stream) event(e agentloop.RunEvent) {
 	switch e.Type {
+	case "llm_call":
+		s.think(e.Content)
 	case "script_chunk":
 		s.grow(kindScript, e.Content)
 	case "response_chunk":
@@ -201,6 +293,9 @@ func (s *stream) event(e agentloop.RunEvent) {
 			s.add(&item{kind: kindResult, text: e.Content})
 		}
 	case "response":
+		if n := len(s.items); n > 0 && s.items[n-1].kind == kindScript && strings.HasPrefix(strings.TrimSpace(s.items[n-1].text), "answer(") {
+			s.items[n-1].said, s.items[n-1].lines = true, nil
+		}
 		s.settle(kindAnswer, e.Content)
 	case "warning", "error":
 		if strings.Contains(e.Content, context.Canceled.Error()) {
@@ -267,7 +362,7 @@ func (s *stream) history(steps []agentloop.RunStep) {
 				s.add(&item{kind: kindResult, text: st.Content})
 			}
 		case "response":
-			s.add(&item{kind: kindAnswer, text: st.Content})
+			s.event(agentloop.RunEvent{Type: "response", Content: st.Content})
 		case "error":
 			s.add(&item{kind: kindNote, text: st.Content, failed: true})
 		}
