@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -276,21 +277,23 @@ func TestCallRecordAnswers(t *testing.T) {
 
 // A call validates against the world before it runs, and running it changes
 // that world: an edit's text is gone once the edit is made. When a later
-// suspension re-runs the script, the call is answered from the cache; its
-// Validate must not run again, or it refuses the replay of an edit that
+// suspension re-runs the script, the call is answered from the cache, and
+// Validate must be able to tell, or it refuses the replay of an edit that
 // succeeded and the script never reaches the call it stopped at. The CLI met
-// this as two editFile calls in one script: the second one's approval
-// suspended, and the first then failed with "does not contain that text".
-func TestReplayDoesNotRevalidateACallThatAlreadyRan(t *testing.T) {
+// this as two editFile calls in one script. Validate still runs on the
+// replay: a migration check relies on it reading what is true now.
+func TestValidateSeesAReplayedCall(t *testing.T) {
 	cache := NewMemoryCallCache()
 	s := New(SleepPack())
 	s.SetSession(Session{ID: "sess", Seq: 1})
 	s.SetReplayCache(cache)
+	var seen []bool
 	edited, runs := false, 0
 	s.Func(FuncSpec{
 		Name: "edit", Class: Write,
 		Validate: func(c Call) error {
-			if edited {
+			seen = append(seen, c.Replayed())
+			if edited && !c.Replayed() {
 				return errors.New("edit: the file does not contain that text")
 			}
 			return nil
@@ -308,5 +311,8 @@ func TestReplayDoesNotRevalidateACallThatAlreadyRan(t *testing.T) {
 	}
 	if runs != 1 {
 		t.Errorf("the edit ran %d times, want 1", runs)
+	}
+	if fmt.Sprint(seen) != "[false true]" {
+		t.Errorf("Validate saw Replayed() = %v, want [false true]", seen)
 	}
 }

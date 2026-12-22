@@ -177,10 +177,21 @@ type Call struct {
 	// stores results can leave this one out: a secret must not land in a log.
 	Sensitive bool
 
+	// replayed: see Replayed.
+	replayed bool
+
 	ctx    context.Context
 	sb     *Sandbox
 	values []goja.Value
 }
+
+// Replayed says the call's result comes from the record of an earlier run
+// of this script (a re-run after a suspension, or a migration check), so its
+// handler will not run now. A Validate whose check reads state the handler
+// itself changes (a file it edits, pack-local state an earlier handler set)
+// skips that check on a replay: the call already ran, and the record vouches
+// for it. Checks of what is true now (a refused path, a retired version) stay.
+func (c Call) Replayed() bool { return c.replayed }
 
 // Context is the run's context at the time of the call.
 func (c Call) Context() context.Context {
@@ -659,13 +670,12 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	start := time.Now()
 	defer func() { s.emitCall(spec, c, out, start) }()
 
-	// The cache is asked first, but only to decide whether Validate runs:
-	// a call it answers already ran, before a suspension re-ran the script,
-	// and was validated then. Its own run has since changed what Validate
-	// would read (an edit's text is gone once the edit is made), so a
-	// second Validate refuses the replay of a call that succeeded, and the
-	// script never gets back to the call it stopped at. The policy still
-	// decides below, and the answer is used only after it has.
+	// The cache is asked before Validate so Validate can tell a replay from a
+	// first run (Call.Replayed): a call the record answers already ran, and
+	// its own run may have changed what Validate reads (an edit's text is
+	// gone once the edit is made). Validate still runs on a replay, because a
+	// migration check replays a record under new code and needs it to read
+	// what production reads now. The answer is used only after the policy.
 	obs := s.observer()
 	var (
 		result any
@@ -675,7 +685,8 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	if obs != nil {
 		result, hit, oerr = obs.Before(ctx, c)
 	}
-	if spec.Validate != nil && !hit {
+	c.replayed = hit && oerr == nil
+	if spec.Validate != nil {
 		if err := spec.Validate(c); err != nil {
 			out.err = err.Error()
 			s.throw(out.err)

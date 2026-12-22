@@ -126,7 +126,11 @@ func joinRel(dir, name string) string {
 // validateWrite is everything about a writeFile that can be known before
 // anyone is asked: a path that resolves, is not a directory, is not refused,
 // and has been read when the run must read first.
-func (w *wsRun) validateWrite(name string) error {
+//
+// A replayed write (see sandbox.Call.Replayed) already ran: the file is the
+// one it wrote, and the read before it may have been answered from the cache
+// in another process, so only the checks of what is allowed now stay.
+func (w *wsRun) validateWrite(name string, replayed bool) error {
 	rel, err := w.rel(name)
 	if err != nil {
 		return fmt.Errorf("writeFile: %v", err)
@@ -134,7 +138,7 @@ func (w *wsRun) validateWrite(name string) error {
 	if info, err := w.b.Stat(rel); err == nil && info.IsDir() {
 		return fmt.Errorf("writeFile: %s is a directory", rel)
 	}
-	if err := w.refuse("writeFile", rel); err != nil {
+	if err := w.refuse("writeFile", rel); err != nil || replayed {
 		return err
 	}
 	return w.requireRead("writeFile", rel)
@@ -187,7 +191,9 @@ func (w *wsRun) editText(rel, find string, all bool) (text string, count int, er
 	return text, count, nil
 }
 
-func (w *wsRun) validateEdit(name, find string, opts map[string]any) error {
+// validateEdit is validateWrite's counterpart; on a replay the text it would
+// count is the text the recorded edit replaced, so it is not looked for.
+func (w *wsRun) validateEdit(name, find string, opts map[string]any, replayed bool) error {
 	rel, err := w.rel(name)
 	if err != nil {
 		return fmt.Errorf("editFile: %v", err)
@@ -195,7 +201,7 @@ func (w *wsRun) validateEdit(name, find string, opts map[string]any) error {
 	if find == "" {
 		return fmt.Errorf("editFile: the text to find must not be empty")
 	}
-	if err := w.refuse("editFile", rel); err != nil {
+	if err := w.refuse("editFile", rel); err != nil || replayed {
 		return err
 	}
 	if err := w.requireRead("editFile", rel); err != nil {
