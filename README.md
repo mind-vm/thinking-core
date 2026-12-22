@@ -275,7 +275,7 @@ writes nothing, for a turn that should leave no trace.
 ### The workspace
 
 `--cwd` (default: the current directory) is the project the agent reads
-and edits. It gets `readFile`, `writeFile`, `editFile`, `listDir`,
+and edits. It gets `readFile`, `readFiles`, `writeFile`, `editFile`, `listDir`,
 `glob`, and `grep`, all resolved through an `os.Root` handle — so `..`,
 an absolute path, and a symlink pointing outside are refused by the
 runtime rather than by path arithmetic that has to be got right. `.git`

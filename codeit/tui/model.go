@@ -851,6 +851,10 @@ func short(n int) string {
 // firstArg is the first argument of a call from its clipped JSON list, when
 // it is a plain string.
 func firstArg(detail string) string {
+	if list, ok := strings.CutPrefix(detail, `[["`); ok { // readFiles
+		list, _, _ = strings.Cut(list, "]")
+		return strings.ReplaceAll(strings.TrimSuffix(list, `"`), `","`, ", ")
+	}
 	s, ok := strings.CutPrefix(detail, `["`)
 	if !ok {
 		return ""

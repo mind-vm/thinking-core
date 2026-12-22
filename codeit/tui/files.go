@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,6 +64,11 @@ type (
 	}
 )
 
+var (
+	quoted    = regexp.MustCompile(`"([^"\\]+)"`)
+	lineRange = regexp.MustCompile(`:\d+(-\d+)?$`)
+)
+
 func newFiles() files {
 	return files{known: map[string]bool{}, changed: map[string]agent.Preview{}, read: map[string]bool{}, open: map[string]bool{}}
 }
@@ -106,6 +112,13 @@ func (f *files) event(e agentloop.RunEvent) (wrote bool) {
 		return false
 	}
 	switch p["name"] {
+	case "readFiles":
+		// The names carry line ranges, and a long list is clipped: what is
+		// missing from it stays unmarked.
+		detail, _ := e.Args["detail"].(string)
+		for _, m := range quoted.FindAllStringSubmatch(detail, -1) {
+			f.read[path.Clean(lineRange.ReplaceAllString(m[1], ""))] = true
+		}
 	case "readFile":
 		detail, _ := e.Args["detail"].(string)
 		if a := firstArg(detail); a != "" {

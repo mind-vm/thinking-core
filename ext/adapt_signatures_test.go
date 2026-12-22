@@ -29,6 +29,7 @@ func TestWorkspaceAndExecSignaturesAreReadable(t *testing.T) {
 	fns := agentloop.FunctionsFromPrompt(sb.SystemPrompt())
 	for name, want := range map[string][]string{
 		"readFile":  {"path", "opts"},
+		"readFiles": {"paths"},
 		"writeFile": {"path", "content"},
 		"editFile":  {"path", "find", "replace", "opts"},
 		"listDir":   {"path"},

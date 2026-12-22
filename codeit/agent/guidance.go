@@ -14,9 +14,11 @@ import (
 // bones read one file per script, and in a repository of any size that is
 // where their calls went: on three past bugs of thinking-core glm-5.3-flash
 // needed 56 calls with this text and 93 without
-// (docs/bench/05-real-bugs.md). Change it only with a measurement.
+// (docs/bench/05-real-bugs.md). The first line names readFiles because the
+// function alone changes nothing: a model uses it, one file at a time. Change
+// the text only with a measurement; bench/cmd/probe takes a minute.
 const workingOnCode = "## Working on code\n\n" +
-	"- One script can make many calls. Find the places with grep, then read all of them in the same script: `for (const [p, offset] of [[\"a.go\", 120], [\"b.go\", 40]]) log(p, readFile(p, {offset, limit: 80}));`\n" +
+	"- Read everything you need in one go. Find the places with grep, then `log(readFiles([\"a.go:120-200\", \"b.go:40-90\", \"c.go\"]))`.\n" +
 	"- Once you know the cause, make the change. Several edits and the test run fit into one script.\n" +
 	"- Answer when the tests that cover the change pass.\n\n"
 

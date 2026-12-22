@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/codeit/agent"
 )
 
@@ -128,5 +129,18 @@ func TestMatchRanks(t *testing.T) {
 	list := []string{"x/main_test.go", "main/other.go", "main.go", "domain.go", "m/a/i/n.txt"}
 	if got := strings.Join(match(list, "main", 9), " "); got != "main.go x/main_test.go domain.go main/other.go m/a/i/n.txt" {
 		t.Errorf("order = %s", got)
+	}
+}
+
+func TestAGroupedReadShowsAndMarksEveryFile(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter")
+	s.run(agent.Event{RunEvent: agentloop.RunEvent{Type: "sandbox_event", Args: map[string]any{
+		"kind": "call", "detail": `[["src/a.go:10-60","README.md"]]`,
+		"payload": map[string]any{"name": "readFiles", "verdict": "allow"},
+	}}})
+	s.has("✓ readFiles src/a.go:10-60, README.md")
+	if !s.files.read["src/a.go"] || !s.files.read["README.md"] {
+		t.Errorf("read = %v", s.files.read)
 	}
 }

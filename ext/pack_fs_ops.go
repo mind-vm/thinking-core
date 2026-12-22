@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mind-vm/thinking-core/sandbox"
@@ -16,23 +17,31 @@ import (
 // --- reading --------------------------------------------------------
 
 func (w *wsRun) readFile(name string, opts map[string]any) string {
-	rel, err := w.rel(name)
+	text, err := w.readText(name, optInt(opts, "offset"), optInt(opts, "limit"))
 	if err != nil {
 		w.throw("readFile: %v", err)
+	}
+	return text
+}
+
+func (w *wsRun) readText(name string, offset, limit int) (string, error) {
+	rel, err := w.rel(name)
+	if err != nil {
+		return "", err
 	}
 
 	info, err := w.b.Stat(rel)
 	if err != nil {
-		w.throw("readFile: %v", err)
+		return "", err
 	}
 	if info.IsDir() {
-		w.throw("readFile: %s is a directory — use listDir", rel)
+		return "", fmt.Errorf("%s is a directory — use listDir", rel)
 	}
 	w.markRead(rel)
 
 	data, err := w.b.ReadFile(rel)
 	if err != nil {
-		w.throw("readFile: %v", err)
+		return "", err
 	}
 
 	text := string(data)
@@ -48,7 +57,6 @@ func (w *wsRun) readFile(name string, opts map[string]any) string {
 		truncated = true
 	}
 
-	offset, limit := optInt(opts, "offset"), optInt(opts, "limit")
 	if offset > 0 || limit > 0 {
 		text = sliceLines(text, offset, limit)
 	}
@@ -57,7 +65,87 @@ func (w *wsRun) readFile(name string, opts map[string]any) string {
 	}
 
 	w.sb.Emit(sandbox.Event{Kind: sandbox.EventFileRead, Summary: "readFile: " + rel})
-	return text
+	return text, nil
+}
+
+// readFiles reads each path, or "path:first-last" for some of its lines, and
+// returns the texts under the names it was given. The range stays in the
+// name: a part under the bare path would look like the whole file to a script
+// that writes it back.
+//
+// One path that cannot be read does not cost the others: its entry says why.
+// Only when none can be read is it an error.
+func (w *wsRun) readFiles(names []string) map[string]any {
+	if len(names) == 0 {
+		w.throw("readFiles: pass an array of paths, e.g. readFiles([\"a.go\", \"b.go:10-60\"])")
+	}
+	if max := w.opts.maxResults(); len(names) > max {
+		w.throw("readFiles: %d paths, at most %d at once", len(names), max)
+	}
+	out := make(map[string]any, len(names))
+	var failed []string
+	for _, name := range names {
+		path, first, last := w.splitRange(name)
+		var text string
+		err := error(nil)
+		limit := 0
+		if last > 0 {
+			if limit = last - first + 1; limit < 1 {
+				err = fmt.Errorf("the lines %d-%d are none", first, last)
+			}
+		}
+		if err == nil {
+			text, err = w.readText(path, first, limit)
+		}
+		if err != nil {
+			text = fmt.Sprintf("(not read: %v)", err)
+			failed = append(failed, fmt.Sprintf("%s: %v", name, err))
+		}
+		out[name] = text
+	}
+	if len(failed) == len(names) {
+		w.throw("readFiles: %s", strings.Join(failed, "; "))
+	}
+	return out
+}
+
+var lineRange = regexp.MustCompile(`^(.+):(\d+)(?:-(\d+))?$`)
+
+// splitRange takes "a.go:10-60" apart. A file that really has such a name
+// wins over the reading as a range.
+func (w *wsRun) splitRange(name string) (path string, first, last int) {
+	m := lineRange.FindStringSubmatch(name)
+	if m == nil {
+		return name, 0, 0
+	}
+	if rel, err := w.rel(name); err == nil {
+		if _, err := w.b.Stat(rel); err == nil {
+			return name, 0, 0
+		}
+	}
+	first, _ = strconv.Atoi(m[2])
+	last, _ = strconv.Atoi(m[3])
+	return m[1], first, last
+}
+
+// pathList is the argument of readFiles. One bare string is taken as a list
+// of one, which is what a model that forgets the brackets means.
+func pathList(arg any) []string {
+	switch v := arg.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, x := range v {
+			s, ok := x.(string)
+			if !ok {
+				return nil
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	return nil
 }
 
 // sliceLines takes limit lines starting at the 1-based line offset.
