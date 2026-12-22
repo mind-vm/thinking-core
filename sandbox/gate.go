@@ -768,7 +768,7 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 	if result == nil {
 		return goja.Undefined()
 	}
-	return s.runtime.ToValue(result)
+	return s.jsValue(result)
 }
 
 // runHandler runs the handler and turns a Go panic into a JS error. A goja
