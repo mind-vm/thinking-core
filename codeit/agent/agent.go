@@ -69,6 +69,7 @@ type Agent struct {
 	context string
 	skills  []skills.Skill
 	watch   ext.ChangeWatch
+	streak  lookStreak
 	changes changes
 	cache   sandbox.CallCache
 
@@ -180,6 +181,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	a.mu.Unlock()
 	// What an aborted run left unchecked is not this message's business.
 	_ = a.watch.Hint()
+	a.streak.reset()
 
 	// Buffered so a burst of small chunks does not hand each one over singly.
 	out := make(chan Msg, 64)
@@ -246,6 +248,12 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 		AnswerCheck: func(context.Context, agentloop.AnswerCheckInput) (string, error) {
 			return a.watch.Hint(), nil
 		},
+		CheckIn: func(context.Context, agentloop.CheckInInput) string {
+			if a.Mode() == ModePlan {
+				return "" // nothing may be changed, and reading is the work
+			}
+			return a.streak.next()
+		},
 		ProseCheck: func(_ context.Context, in agentloop.AnswerCheckInput) (string, error) {
 			if hint := a.watch.Hint(); hint != "" {
 				return hint, nil
@@ -268,6 +276,7 @@ func (a *Agent) wrote(ctx context.Context, rel string) {
 	a.keep(rel)
 	a.changes.note(a.root, rel)
 	a.watch.Wrote(ctx, rel)
+	a.streak.act()
 }
 
 func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Capability {
@@ -288,7 +297,7 @@ func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Ca
 		}),
 		pack("exec", "run commands and read their output", func(bc agentloop.BuildContext) sandbox.Pack {
 			// A real project's test suite takes longer than the pack's two minutes.
-			return a.watch.WatchExec(ext.ExecPack(bc.Ctx, a.root, ext.ExecOptions{MaxTimeout: 10 * time.Minute}))
+			return a.streak.watchExec(a.watch.WatchExec(ext.ExecPack(bc.Ctx, a.root, ext.ExecOptions{MaxTimeout: 10 * time.Minute})))
 		}))
 	return append(caps, skills.Capabilities(a.skills)...)
 }

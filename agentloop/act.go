@@ -167,6 +167,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 			finishInstruction(l.cfg) + "), saying what is finished and what is not."
 	}
 
+	if l.cfg.CheckIn != nil && !answered && !doneCalled && iter+1 < l.cfg.MaxIterations {
+		result.CheckIn = l.cfg.Redactor.Apply(l.cfg.CheckIn(ctx, CheckInInput{Request: req, Turn: iter + 1}))
+	}
+
 	// The state goes to the store before the result does. A Step that fails
 	// here has written nothing, so its retry runs the script again; the
 	// other order would leave a result whose state never arrived.
@@ -192,6 +196,9 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		return StepResult{Outcome: OutcomeContinue}, err
 	}
 	l.emit(req.OnEvent, RunEvent{Type: "execute_js_result", Content: resultContent, Tokens: &spent})
+	if result.CheckIn != "" {
+		l.emit(req.OnEvent, RunEvent{Type: "check_in", Content: result.CheckIn})
+	}
 	// Nobody can re-run this script now, so its records are dead weight (and
 	// may hold results). Best-effort: a leftover only costs memory.
 	_ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq)
