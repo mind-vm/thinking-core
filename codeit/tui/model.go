@@ -29,6 +29,9 @@ type Session interface {
 	SetMode(agent.Mode)
 	Model() config.Resolved
 	SetModel(config.Resolved)
+	Files(ctx context.Context) ([]string, error)
+	ReadFile(rel string) (string, error)
+	Changes() []agent.Preview
 }
 
 // Options are what the screen needs besides the session.
@@ -59,6 +62,8 @@ type Model struct {
 	height int
 
 	stream stream
+	files  files
+	offer  completion
 	input  textarea.Model
 	dialog dialog
 	guard  guard
@@ -86,7 +91,7 @@ func New(ctx context.Context, opt Options) *Model {
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	m := &Model{opt: opt, ctx: ctx, width: 80, height: 24, input: *newInput("What should be done?", 8)}
+	m := &Model{opt: opt, ctx: ctx, width: 80, height: 24, input: *newInput("What should be done?", 8), files: newFiles()}
 	m.stream.history(opt.History)
 	for _, n := range opt.Notes {
 		m.note(n, false)
@@ -124,7 +129,7 @@ type (
 )
 
 // Init implements tea.Model.
-func (m *Model) Init() tea.Cmd { return m.readGit() }
+func (m *Model) Init() tea.Cmd { return tea.Batch(m.readGit(), loadFiles(m.ctx, m.opt.Session)) }
 
 func (m *Model) readGit() tea.Cmd {
 	if m.opt.Git == nil {
@@ -175,20 +180,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		m.files.focused = false
 		m.input.InsertString(msg.Content)
+		m.offer.update(m.input.Value(), m.files.list)
 		return m, nil
 	case tea.MouseWheelMsg:
+		n := 0
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			m.stream.scroll(3)
+			n = 3
 		case tea.MouseWheelDown:
-			m.stream.scroll(-3)
+			n = -3
 		}
+		if left, pane := m.columns(); pane > 0 && msg.X >= left {
+			if m.files.showing && msg.Y-headLines >= m.files.treeH {
+				m.files.bodyTop -= n
+			} else {
+				m.files.move(-n)
+			}
+			return m, nil
+		}
+		m.stream.scroll(n)
 		return m, nil
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
-			m.stream.toggle(msg.Y - headLines)
+			return m, m.click(msg.X, msg.Y-headLines)
 		}
+		return m, nil
+	case filesMsg:
+		m.files.loaded(msg)
+		if msg.err != nil {
+			m.note("the files cannot be listed: "+msg.err.Error(), true)
+		}
+		return m, nil
+	case fileMsg:
+		m.files.arrived(msg)
 		return m, nil
 	case openedMsg:
 		if msg.err != nil {
@@ -223,6 +249,15 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			m.dialog = nil // the user's own list, not the run's question
 			return nil
 		}
+		// What lies on top closes first; the run is stopped by the next one.
+		if m.dialog == nil && len(m.offer.items) > 0 {
+			m.offer.closed, m.offer.items = m.offer.word, nil
+			return nil
+		}
+		if m.dialog == nil && m.files.focused {
+			m.files.visible, m.files.focused = false, false
+			return nil
+		}
 		m.abort()
 		return nil
 	case "ctrl+o":
@@ -239,7 +274,32 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.openPicked()
 	}
+	if k.String() == "ctrl+b" {
+		f := &m.files
+		// Open, then to it, then away.
+		f.visible, f.focused = !f.visible || !f.focused, !f.visible || !f.focused
+		return loadFiles(m.ctx, m.opt.Session)
+	}
+	if m.files.focused {
+		return m.paneKey(k)
+	}
+	if n := len(m.offer.items); n > 0 {
+		switch k.String() {
+		case "up":
+			m.offer.cursor = (m.offer.cursor + n - 1) % n
+			return nil
+		case "down":
+			m.offer.cursor = (m.offer.cursor + 1) % n
+			return nil
+		case "tab", "enter":
+			m.accept()
+			return nil
+		}
+	}
 	switch k.String() {
+	case "tab":
+		m.files.focused = m.files.visible
+		return nil
 	case "enter":
 		return m.submit()
 	case "ctrl+d":
@@ -261,7 +321,37 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(k)
+	m.offer.update(m.input.Value(), m.files.list)
 	return cmd
+}
+
+// columns are the widths of the transcript and of the files pane. In a narrow
+// window the pane takes the place of the transcript.
+func (m *Model) columns() (left, pane int) {
+	switch {
+	case !m.files.visible:
+		return m.width, 0
+	case m.width < 110:
+		return 0, m.width
+	}
+	left = m.width * 11 / 20
+	return left, m.width - left - 1
+}
+
+func (m *Model) click(x, y int) tea.Cmd {
+	left, pane := m.columns()
+	if pane == 0 || x < left {
+		m.stream.toggle(y)
+		return nil
+	}
+	f := &m.files
+	if i := f.top + y; y >= 0 && y < f.treeH && i < len(f.rows) && m.dialog == nil {
+		f.cursor, f.focused = i, true
+		if p := f.activate(); p != "" {
+			return loadFile(m.opt.Session, p)
+		}
+	}
+	return nil
 }
 
 // pickLink lists the addresses of the transcript. Which one opens is always
@@ -353,6 +443,7 @@ func (m *Model) submit() tea.Cmd {
 		return m.command(c[1], strings.TrimSpace(c[2]))
 	}
 	m.input.Reset()
+	text = m.files.expand(text)
 	if m.msgs != nil {
 		m.queued = strings.TrimSpace(m.queued + "\n" + text)
 		return nil
@@ -376,9 +467,12 @@ func (m *Model) send(text string) tea.Cmd {
 
 const help = `/mode ask|auto-edit|auto|plan   how much runs without asking (shift+tab)
 /model NAME                     the model for the next message
+/diff                           what the agent changed in this session
 /quit                           leave (ctrl+d)
+@name                           names a file in a message
 enter send · shift+enter or ctrl+j new line · esc stop · pgup/pgdn scroll
-ctrl+o show all, or click one entry · ctrl+l open a link`
+ctrl+o show all, or click one entry · ctrl+l open a link
+ctrl+b files: enter open · d changes or file · c only changed · @ name it in the message · tab back`
 
 func (m *Model) command(name, arg string) tea.Cmd {
 	switch name {
@@ -401,6 +495,10 @@ func (m *Model) command(name, arg string) tea.Cmd {
 			return nil
 		}
 		m.opt.Session.SetModel(r)
+	case "diff":
+		m.files.visible, m.files.focused = true, true
+		m.files.show("", false)
+		return loadFiles(m.ctx, m.opt.Session)
 	case "help":
 		m.note(help, false)
 	case "quit", "exit":
@@ -417,10 +515,12 @@ func (m *Model) note(s string, failed bool) {
 
 // take works through what the run sent.
 func (m *Model) take(r runMsg) tea.Cmd {
+	wrote := false
 	for _, msg := range r.msgs {
 		switch msg := msg.(type) {
 		case agent.Event:
 			m.stream.event(msg.RunEvent)
+			wrote = m.files.event(msg.RunEvent) || wrote
 		case agent.Usage:
 			m.count(msg)
 		case agent.Approval:
@@ -432,6 +532,9 @@ func (m *Model) take(r runMsg) tea.Cmd {
 		}
 	}
 	if !r.closed {
+		if wrote {
+			return tea.Batch(next(m.msgs), loadFiles(m.ctx, m.opt.Session))
+		}
 		return next(m.msgs)
 	}
 	m.cancel()
@@ -439,7 +542,7 @@ func (m *Model) take(r runMsg) tea.Cmd {
 	if m.quitting {
 		return tea.Quit
 	}
-	cmds := []tea.Cmd{m.readGit()}
+	cmds := []tea.Cmd{m.readGit(), loadFiles(m.ctx, m.opt.Session)}
 	if m.queued != "" {
 		text := m.queued
 		m.queued = ""
@@ -498,16 +601,33 @@ func (m *Model) screen() []string {
 		foot = m.dialog.view(m.width, max(m.height*2/3, 6))
 	} else {
 		m.input.SetWidth(m.width)
-		foot = strings.Split(m.input.View(), "\n")
+		foot = append(m.offer.view(m.width), strings.Split(m.input.View(), "\n")...)
 		foot = append(foot, dim.Render(cut(m.hint(), m.width)))
 	}
 	rule := dim.Render(strings.Repeat("─", m.width))
 	room := max(m.height-3-len(foot), 0)
-	out := append([]string{m.status(), rule}, m.stream.view(m.width, room)...)
+	out := append([]string{m.status(), rule}, m.middle(room)...)
 	out = append(append(out, rule), foot...)
 	if len(out) > m.height {
 		m.stream.shown = nil // cut off, so no line is where a click expects it
 		out = append(out[:1:1], out[len(out)-m.height+1:]...)
+	}
+	return out
+}
+
+func (m *Model) middle(height int) []string {
+	left, pane := m.columns()
+	if pane == 0 {
+		return m.stream.view(left, height)
+	}
+	right := m.files.view(pane, height)
+	if left == 0 {
+		return right
+	}
+	out := m.stream.view(left, height)
+	for i := range out {
+		gap := strings.Repeat(" ", max(left-lipgloss.Width(out[i]), 0))
+		out[i] += gap + dim.Render("│") + right[i]
 	}
 	return out
 }
@@ -528,8 +648,11 @@ func (m *Model) hint() string {
 	if m.stream.up > 0 {
 		parts = append(parts, fmt.Sprintf("↓ %d lines below", m.stream.up))
 	}
+	if m.files.focused {
+		parts = append(parts, "↑↓ enter open · d changes · c only changed · @ name it · tab back · esc close")
+	}
 	if len(parts) == 0 {
-		return "enter send · shift+tab mode · /help"
+		return "enter send · shift+tab mode · ctrl+b files · /help"
 	}
 	return strings.Join(parts, " · ")
 }

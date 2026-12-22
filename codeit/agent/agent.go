@@ -68,6 +68,7 @@ type Agent struct {
 	context string
 	skills  []skills.Skill
 	watch   ext.ChangeWatch
+	changes changes
 	cache   sandbox.CallCache
 
 	mu    sync.Mutex
@@ -243,6 +244,12 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 	return cfg
 }
 
+// wrote is told of a write that is about to happen.
+func (a *Agent) wrote(ctx context.Context, rel string) {
+	a.changes.note(a.root, rel)
+	a.watch.Wrote(ctx, rel)
+}
+
 func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Capability {
 	pack := func(name, desc string, build func(agentloop.BuildContext) sandbox.Pack) agentloop.Capability {
 		return agentloop.Capability{Name: name, Description: desc, Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
@@ -257,7 +264,7 @@ func (a *Agent) capabilities(m *meter, model string, who *person) []agentloop.Ca
 	}
 	caps = append(caps,
 		pack("workspace", "read and change files in the project directory", func(bc agentloop.BuildContext) sandbox.Pack {
-			return ext.WorkspacePack(bc.Ctx, a.root, ext.WorkspaceOptions{RequireReadBeforeWrite: true, BeforeWrite: a.watch.Wrote})
+			return ext.WorkspacePack(bc.Ctx, a.root, ext.WorkspaceOptions{RequireReadBeforeWrite: true, BeforeWrite: a.wrote})
 		}),
 		pack("exec", "run commands and read their output", func(bc agentloop.BuildContext) sandbox.Pack {
 			// A real project's test suite takes longer than the pack's two minutes.
