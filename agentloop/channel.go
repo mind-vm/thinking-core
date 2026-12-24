@@ -199,7 +199,7 @@ const (
 // only grows, which is while they matter: a trim moves them, and has ended
 // the provider's cached prefix already. Nine characters, because that is the
 // one length Mistral accepts.
-func toToolChannel(in []llm.Message) []llm.Message {
+func toToolChannel(in []llm.Message, tool string) []llm.Message {
 	out := make([]llm.Message, 0, len(in)+2)
 	for i := 0; i < len(in); i++ {
 		m := in[i]
@@ -217,7 +217,7 @@ func toToolChannel(in []llm.Message) []llm.Message {
 		id := fmt.Sprintf("s%08d", i)
 		out = append(out, llm.Message{
 			Role: "assistant", Content: prose, ThoughtSignatures: m.ThoughtSignatures,
-			ToolCalls: []llm.ToolCall{{ID: id, Name: scriptTool, Arguments: codeArguments(script)}},
+			ToolCalls: []llm.ToolCall{{ID: id, Name: tool, Arguments: codeArguments(script)}},
 		})
 		result := answeredResult
 		if !answered {

@@ -157,6 +157,7 @@ it bears on.
 | [0038](0038-the-blueprint-is-a-second-projection-of-the-ast-exec-is-the-diagram-data-wires-are-only-what-the-ast-proves.md) | The Blueprint is a second projection of the AST; exec is the diagram, data wires are only what the AST proves | Working | Medium |
 | [0039](0039-the-engine-serves-its-own-editor-same-origin-token-in-session-storage.md) | The engine serves its own editor, same origin, token in session storage | Working | Medium |
 | [0040](0040-a-script-may-travel-as-the-argument-of-one-native-tool.md) | A script may travel as the argument of one native tool | Exploring | Low |
+| [0041](0041-a-run-may-write-its-scripts-in-another-language.md) | A run may write its scripts in another language | Exploring | Low |
 
 ## Lineage
 
