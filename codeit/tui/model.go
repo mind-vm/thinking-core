@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -551,6 +552,10 @@ func (m *Model) abort() {
 	// The run no longer listens to the answer. A message that waited goes
 	// back to the input: it was written for a run that is now cut short.
 	m.dialog = nil
+	m.unqueue()
+}
+
+func (m *Model) unqueue() {
 	if m.queued != "" {
 		m.input.SetValue(strings.TrimSpace(m.queued + "\n" + m.input.Value()))
 		m.queued = ""
@@ -716,6 +721,12 @@ func (m *Model) done(d agent.Done) {
 	m.stream.drop()
 	switch {
 	case d.Err == nil:
+	case errors.Is(d.Err, agent.ErrStopped):
+		m.note("stopped", false)
+		m.unqueue()
+	case errors.Is(d.Err, agent.ErrMaxTokens):
+		m.note(d.Err.Error()+"; send a message to go on", true)
+		m.unqueue()
 	case d.Result.Status == "max_iterations":
 		m.note("out of steps before the task was done; send a message to go on", true)
 	case strings.Contains(d.Err.Error(), context.Canceled.Error()):

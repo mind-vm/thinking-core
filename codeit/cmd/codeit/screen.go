@@ -98,7 +98,7 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 			// what is left behind.
 			mu.Lock()
 			defer mu.Unlock()
-			return open(start{id: id, model: o.Model(), mode: o.Mode(), maxSteps: f.maxSteps, attended: true})
+			return open(start{id: id, model: o.Model(), mode: o.Mode(), maxSteps: f.maxSteps, maxTokens: f.maxTokens, attended: true})
 		},
 		Sessions: func() ([]tui.Stored, error) {
 			mu.Lock()

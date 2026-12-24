@@ -39,8 +39,11 @@ type Settings struct {
 	// Mode is the approval mode a session starts in; see agent.Mode.
 	Mode string `json:"mode,omitempty"`
 	// AllowCommands are command names exec() may run without asking.
-	AllowCommands []string            `json:"allow_commands,omitempty"`
-	Providers     map[string]Provider `json:"providers,omitempty"`
+	AllowCommands []string `json:"allow_commands,omitempty"`
+	// AskTokens is how many tokens a message uses before a person is asked
+	// whether to go on; 0 never asks. See agent.Config.
+	AskTokens int                 `json:"ask_tokens"`
+	Providers map[string]Provider `json:"providers,omitempty"`
 	// Models is keyed by the model's name without provider or vendor path.
 	Models map[string]Model `json:"models,omitempty"`
 }
@@ -53,6 +56,9 @@ func Defaults() Settings {
 		Model:    "glm-5.3-flash",
 		Provider: "melious",
 		Mode:     "ask",
+		// The user's choice. Solved runs on real bugs took 2.2M in the median,
+		// so many are asked about once or twice.
+		AskTokens: 1_000_000,
 		Providers: map[string]Provider{
 			"melious":    {BaseURL: "https://api.melious.ai/v1", KeyEnv: "MELIOUS_API_KEY"},
 			"openrouter": {BaseURL: "https://openrouter.ai/api/v1", KeyEnv: "OPENROUTER_API_KEY"},
@@ -87,7 +93,7 @@ func Load(home, root string) (Settings, []string, error) {
 		return s, nil, err
 	}
 	var warnings []string
-	if p.Provider != "" || p.Mode != "" || p.AllowCommands != nil || p.Providers != nil || p.Models != nil {
+	if p.Provider != "" || p.Mode != "" || p.AllowCommands != nil || p.AskTokens != 0 || p.Providers != nil || p.Models != nil {
 		warnings = append(warnings, fmt.Sprintf("%s: only \"model\" is read from a project; the rest belongs in %s", path, filepath.Join(home, fileName)))
 	}
 	if p.Model != "" {

@@ -618,3 +618,21 @@ func TestTheEndNamesWhatNothingChecked(t *testing.T) {
 	s.run(agent.Done{Err: context.Canceled, Unchecked: []string{"b.go"}})
 	s.has("stopped", "change to b.go")
 }
+
+func TestStoppingAtTheTokenQuestion(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter", "later", "enter")
+	var got any
+	s.run(agent.Question{InputRequestData: sandbox.InputRequestData{InputType: "choice", Message: "This message has used 1.0M tokens. Go on?", Options: []string{"go on", "stop here"}}, Reply: func(v any) { got = v }})
+	s.has("used 1.0M tokens", "1. go on", "2. stop here")
+	s.wait()
+	s.press("2")
+	if got != "stop here" {
+		t.Fatalf("answered %v", got)
+	}
+	s.run(agent.Done{Err: agent.ErrStopped})
+	s.has("stopped", "later")
+	if len(s.f.sent) != 1 || s.input.Value() != "later" {
+		t.Errorf("sent %q, input %q; the waiting message was written for the run that was stopped", s.f.sent, s.input.Value())
+	}
+}

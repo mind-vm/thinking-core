@@ -51,6 +51,13 @@ type Config struct {
 	Trace *trace.Log
 	// MaxSteps caps the model calls per message; zero is DefaultMaxSteps.
 	MaxSteps int
+	// AskTokens is how many tokens, cached ones included, a message may use
+	// before the person is asked whether to go on; the next questions come at
+	// twice as many each time. Zero never asks. It needs Attended.
+	AskTokens int
+	// MaxTokens ends a message that has used as many, asked or not. The call
+	// that crosses it is finished. Zero sets no limit.
+	MaxTokens int
 }
 
 // DefaultMaxSteps leaves room for a real repository. With 50, runs on
@@ -192,14 +199,27 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	go func() {
 		defer close(out)
 		a.cfg.Trace.Write(run, "run", map[string]any{"message": message, "model": model.ID, "provider": model.Provider, "channel": model.Channel, "mode": a.Mode()})
-		m := &meter{Client: a.cfg.Trace.Client(model.Client), model: model.ID, send: send}
+		m := &meter{Client: a.cfg.Trace.Client(model.Client), model: model.ID, send: send,
+			spend: spending{next: a.cfg.AskTokens, max: a.cfg.MaxTokens}}
 		loop := agentloop.New(a.loopConfig(ctx, model, m, send))
 		res, err := loop.Run(ctx, agentloop.RunRequest{
 			SessionID: a.cfg.SessionID,
 			Message:   message,
 			Context:   a.runContext(model.Model),
-			OnEvent:   func(e agentloop.RunEvent) { send(Event{e}) },
+			OnEvent: func(e agentloop.RunEvent) {
+				// The loop takes a refused call for a provider that failed.
+				if e.Type == "error" && m.spend.halted() != nil {
+					return
+				}
+				send(Event{e})
+			},
 		})
+		if halt := m.spend.halted(); halt != nil && err != nil {
+			err, res.Status = halt, "stopped"
+			if errors.Is(halt, ErrMaxTokens) {
+				res.Status = "max_tokens"
+			}
+		}
 		a.seal()
 		// Not busy before Done is out: a host sends the next message on it.
 		a.mu.Lock()
@@ -253,6 +273,7 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 			return a.watch.Hint(), nil
 		},
 		CheckIn: func(context.Context, agentloop.CheckInInput) string {
+			a.askTokens(who, m)
 			if a.Mode() == ModePlan {
 				return "" // nothing may be changed, and reading is the work
 			}
