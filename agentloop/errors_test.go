@@ -171,6 +171,27 @@ func TestDescribeScriptError(t *testing.T) {
 			wantHint: "blocks[0]",
 		},
 		{
+			name:     "the place behind the message",
+			raw:      "SyntaxError: SyntaxError: Unexpected identifier at 3:15",
+			code:     "const a = 1;\nconst b = `x `y` z`;\nlog(b)",
+			wantMsg:  "SyntaxError: SyntaxError: Line 2:15 Unexpected identifier",
+			wantLoc:  "at line 2 of your script:\n  const b = `x `y` z`;\n                ^",
+			wantHint: "blocks[0]",
+		},
+		{
+			name:    "a match that was given up, without the text it searched",
+			raw:     "RangeError: match timeout after 5s on input `line one\nline two at 3:15` at <eval>:2:9(3)",
+			code:    "/(a+)+$/.test(s)",
+			wantMsg: "RangeError: match timeout after 5s",
+			wantLoc: "at line 1 of your script:\n  /(a+)+$/.test(s)",
+		},
+		{
+			name:    "a time is not a place",
+			raw:     "Error: the meeting is at 3:15",
+			code:    "a\nb\nc",
+			wantMsg: "Error: the meeting is at 3:15",
+		},
+		{
 			name:     "unterminated literal",
 			raw:      "SyntaxError: SyntaxError: (anonymous): Line 5:5 Unexpected end of input (and 3 more errors)",
 			code:     "const a = `unterminated\nlog(a)",
@@ -204,5 +225,15 @@ func TestDescribeScriptError(t *testing.T) {
 				t.Errorf("hint = %q, want %q in it", hint, tc.wantHint)
 			}
 		})
+	}
+}
+
+func TestAGivenUpMatchIsShortAndSaysWhatToDo(t *testing.T) {
+	msg, _, _ := describeScriptError("RangeError: match timeout after 5s on input `"+strings.Repeat("secret line\n", 9999)+"`", "x", 0)
+	if msg != "RangeError: match timeout after 5s" {
+		t.Errorf("message = %.200q", msg)
+	}
+	if hint := retryHintForError(msg); !strings.Contains(hint, "repetition inside a repetition") || strings.Contains(hint, "transient") {
+		t.Errorf("hint = %q", hint)
 	}
 }

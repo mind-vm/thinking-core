@@ -22,6 +22,10 @@ import (
 // " at <fn> (<eval>:…)" or " at <eval>:l:c(pc)".
 var stackFrame = regexp.MustCompile(` at (\S+ \((native|<eval>[^)]*)\)|<eval>:\d+)`)
 
+// regexInput is what regexp2 adds to a match it gave up: the whole text it
+// searched, which may be a file of megabytes.
+var regexInput = regexp.MustCompile(`(?s)(RangeError: match timeout after \S+) on input .*`)
+
 // frameLine is a line that is nothing but a goja frame, as
 // Exception.String() writes them ("\tat f (<eval>:2:17(2))"). It must match
 // the whole line: a message line such as "  at least one row is required"
@@ -29,6 +33,7 @@ var stackFrame = regexp.MustCompile(` at (\S+ \((native|<eval>[^)]*)\)|<eval>:\d
 var frameLine = regexp.MustCompile(`^\s*at (native|<eval>:\d+:\d+(\(\d+\))?|\S+ \((native|<eval>.*)\))\s*$`)
 
 func sanitizeErrorForModel(raw string) string {
+	raw = regexInput.ReplaceAllString(raw, "$1")
 	// A message may span lines — a pack listing every problem it found, one
 	// per line. goja's Error() keeps those lines and appends only the first
 	// frame inline on the last one; Exception.String() adds one frame per
@@ -70,6 +75,13 @@ func sanitizeErrorForModel(raw string) string {
 func retryHintForError(errMsg string) string {
 	lower := strings.ToLower(errMsg)
 
+	// Before the timeouts: this one is the script's own doing, and trying it
+	// again takes as long again.
+	if strings.Contains(lower, "rangeerror: match timeout") {
+		return "The regular expression tries too many ways to match this text. Avoid a repetition inside a repetition, " +
+			"like (a+)+, or search with indexOf or line by line."
+	}
+
 	// Transient infrastructure errors — timeouts and cancellations. These are
 	// NOT the model's fault, and a write may or may not have landed, so
 	// blindly repeating it risks a duplicate. Tell it to verify first.
@@ -104,6 +116,10 @@ const scriptLineOffset = 1
 var (
 	syntaxLocRe = regexp.MustCompile(`Line (\d+):(\d+)`)
 	evalLocRe   = regexp.MustCompile(`<eval>:(\d+):(\d+)`)
+	// syntaxAtRe is a syntax error as goja writes it since September 2026, with
+	// the place behind the message. The doubled name is the engine's own mark: a
+	// message a script throws may well end in "at 12:30".
+	syntaxAtRe = regexp.MustCompile(`^((?:sandbox: )?SyntaxError: SyntaxError: )(.*) at (\d+:\d+)`)
 )
 
 // scriptLocation finds where an engine error points in the model's own
@@ -140,6 +156,8 @@ const (
 // syntax failures the traces show most — a backtick that closes a
 // template literal early, and a script that ends inside an open literal.
 func describeScriptError(raw, code string, preludeLines int) (message, location, hint string) {
+	// The place first, as in every other message about a script's line.
+	raw = syntaxAtRe.ReplaceAllString(raw, "${1}Line $3 $2")
 	message = sanitizeErrorForModel(raw)
 	line, col, pastEnd, ok := scriptLocation(raw, code, preludeLines)
 	if !ok {

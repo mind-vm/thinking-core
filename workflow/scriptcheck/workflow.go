@@ -116,7 +116,7 @@ func checkWorkflow(code string, agents map[string]bool) error {
 func syntaxError(err error) error {
 	if list, ok := err.(parser.ErrorList); ok && len(list) > 0 {
 		return fmt.Errorf("line %d: syntax error: %s. Fix the syntax; a workflow that does not parse cannot be drawn or run.",
-			list[0].Position.Line-1, list[0].Message)
+			list[0].File.Position(list[0].Offset).Line-1, list[0].Message)
 	}
 	return fmt.Errorf("syntax error: %v", err)
 }
