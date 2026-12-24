@@ -17,6 +17,13 @@ show up in 19 of 62 runs, and one long task ended with one.
   always means the two characters. That is a fact about JavaScript, so it holds for any
   language in the file. Checked with `gofmt` on 245 scripts that wrote Go: 20 flagged, all
   20 broken, 16 broken ones missed.
+- **A check before the run for the first, when the script still parses** (added
+  2026-12-24). ``MustCompile(`-+`)`` inside a template literal is one text minus another;
+  a small local model wrote `NaN` into a file that way and blamed the environment. The
+  check refuses arithmetic with a template literal, and one used as a tag or a function.
+  Of 4870 recorded scripts, 1130 with a backtick, it flags 11, all of them
+  this mistake: 9 of the first kind and 2 of the second. It looks at the script only, so
+  it holds for any language. It misses a cut that leaves ordinary JavaScript, like `+`.
 - **The hint for the first fits the channel.** It used to advise a fenced block after the
   script on the tool channel too, where a reply has no place for one (1 of 5593 calls).
 - **"State is unchanged" lists what did happen.** After a throw a model took it to mean
