@@ -80,3 +80,48 @@ func TestALineBreakThatWasMeantAsTwoCharactersIsNoticed(t *testing.T) {
 		}
 	}
 }
+
+// A backtick in the text cuts a template literal in two, and sometimes what is
+// left still parses. It must not run: the first of these wrote NaN into a file.
+func TestATemplateCutInTwoDoesNotRun(t *testing.T) {
+	const refused = "this backtick ends a template literal, and the script then "
+	for name, tc := range map[string]struct{ js, want string }{
+		"minus":             {"put('a.go', `re := MustCompile(`-+`)\n`)", "calculates with it (-)"},
+		"times":             {"put('a.md', `a `*` b`)", "calculates with it (*)"},
+		"a class":           {"put('a.go', `re := MustCompile(`[a]`)`)", "uses it as the tag"},
+		"a call":            {"put('a.md', `see `(a, b)``)", "uses it as the tag"},
+		"a call at the end": {"put('a.md', `see `('a'))", "calls it like a function"},
+		"doubled":           {"put('a.md', `a``b`)", "uses it as the tag"},
+		"in a function":     {"const f = () => { return `a`-`b` }; put('a.go', f())", "calculates with it (-)"},
+
+		"escaped":       {"put('a.go', `re := MustCompile(\\`-+\\`)\n`)", ""},
+		"joined":        {"put('a.go', `a` + `b` + 1)", ""},
+		"compared":      {"put('a.go', `a` < `b` || `a` === `b` ? `x` : `y`)", ""},
+		"nested":        {"put('a.go', `a ${[1, 2].map(n => `<${n - 1}>`).join(`-`)} b`)", ""},
+		"a method":      {"put('a.go', `a-b`.split(`-`).join(`*`))", ""},
+		"raw":           {"put('a.go', String.raw`a` + String.raw`b`)", ""},
+		"text about it": {"put('a.go', '`a`-`b`'); // `a`-`b`", ""},
+	} {
+		got := told(t, tc.js)
+		if tc.want == "" {
+			if strings.Contains(got, "Error") {
+				t.Errorf("%s: a sound script was refused: %s", name, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, refused+tc.want) || !strings.Contains(got, "Escape it as \\`") {
+			t.Errorf("%s: got %s", name, got)
+		}
+		if !strings.Contains(got, "(state is unchanged — fix and retry.)") {
+			t.Errorf("%s: the script ran before it was refused: %s", name, got)
+		}
+	}
+}
+
+// The place is the backtick to escape, in the script's own lines.
+func TestTheCutTemplateIsShown(t *testing.T) {
+	got := told(t, "const a = 1;\nput('a.go', `x\ny := `-+`\n`)")
+	if want := "at line 3 of your script:\n  y := `-+`\n       ^"; !strings.Contains(got, want) || !strings.Contains(got, "Line 3:6") {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+}

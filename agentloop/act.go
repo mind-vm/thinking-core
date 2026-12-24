@@ -68,6 +68,10 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		}
 	}
 	if execErr == nil {
+		// Before the run, so that nothing is half done when it is refused.
+		execErr = checkTemplates(jsCode)
+	}
+	if execErr == nil {
 		logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
 		effects = env.sb.TurnEffects()
 	}
