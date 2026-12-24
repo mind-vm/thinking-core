@@ -6,7 +6,7 @@
 
 # Keep in step with the go directive in go.mod; the CI job builds this file, so
 # a drift shows up as a failed build rather than a surprise toolchain download.
-FROM golang:1.25-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 # ext/mcp/go.work builds it against the core in ../.., so the whole tree is the
 # build context and the go.mod files are fetched first to keep the module layer cached.

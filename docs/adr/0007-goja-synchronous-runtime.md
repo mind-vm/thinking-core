@@ -3,7 +3,7 @@
 - **Status:** Working
 - **Confidence:** Medium
 - **Decided:** 2026-03 (in `thinking-core`), carried over 2026-08-21
-- **Last reviewed:** 2026-08-28
+- **Last reviewed:** 2026-12-24
 - **Consumers:** every caller — the execution model is visible to the model in
   the system prompt and to the operator as the durability limits.
 
@@ -96,3 +96,14 @@ prompt states most emphatically.
   that must wait is stopped with an uncatchable interrupt and run again from the
   top, with earlier calls replayed from a cache. goja still has no
   continuations; this is the workaround, and its price is the re-run.
+- 2026-12-24 — Running scripts of others in one process is the normal case, not
+  the exception, so limits have to hold in the process. Time does now: a
+  backtracking regular expression ignored the exec timeout and a cancelled run,
+  because no interrupt reaches regexp2 while it searches; it has a limit of its
+  own (`sandbox/regexlimit.go`). Memory does not: a script that doubles a string
+  took 900 MB in 0.2 s. A prototype inside goja, a counter where values are made
+  and a walk of the live ones at the limit, stopped 5 of 9 such scripts at no
+  measurable cost; every place that is not counted is a hole. goja changes fast
+  (257 commits since August), so this belongs upstream rather than in a fork.
+  For the same reason goja has to be kept current: two of its fixes since August
+  close memory-corrupting bugs a script can reach.

@@ -19,10 +19,10 @@ var nonPackGlobals = func() map[string]bool {
 		"GoError",
 		// ECMAScript.
 		"Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Math", "Date", "RegExp",
-		"JSON", "Promise", "Map", "Set", "WeakMap", "WeakSet", "Proxy", "Reflect", "Intl",
+		"JSON", "Promise", "Iterator", "Map", "Set", "WeakMap", "WeakSet", "Proxy", "Reflect", "Intl",
 		"Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError",
 		"ArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
-		"Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+		"Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
 		"parseInt", "parseFloat", "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent", "encodeURI",
 		"decodeURI", "escape", "unescape", "eval", "undefined", "NaN", "Infinity", "globalThis", "arguments",
 	} {

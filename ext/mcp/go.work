@@ -1,4 +1,4 @@
-go 1.25.0
+go 1.26.0
 
 // Local development and CI build this module against the core in this
 // repository. A go.work and not a `replace ../..` in go.mod: a replace
