@@ -243,6 +243,11 @@ type Config struct {
 	// run, under RequireScript only once a script has run.
 	Channel Channel
 
+	// Language is what the model writes its scripts in; nil is JavaScript.
+	// It cannot be combined with UserOutput or ReplyAdapter, which speak
+	// JavaScript.
+	Language Language
+
 	// ReplyAdapter rewrites a reply that carries no script but a native
 	// tool call (DeepSeek's DSML, Qwen's XML, Hermes JSON, GLM, Kimi) into
 	// the script that call means, before the loop looks for one. The run
@@ -453,6 +458,9 @@ func New(cfg Config) Loop {
 	// surfaces at boot like the missing-dependency panics above.
 	if cfg.ContextBudget.enabled() && cfg.ContextBudget.allowance() <= 0 {
 		panic("agentloop: Config.ContextBudget.Reserve leaves no room for the prompt")
+	}
+	if cfg.Language != nil && (cfg.UserOutput || cfg.ReplyAdapter != nil) {
+		panic("agentloop: Config.Language cannot be combined with UserOutput or ReplyAdapter")
 	}
 	if cfg.CallCache == nil {
 		cfg.CallCache = sandbox.NewMemoryCallCache()

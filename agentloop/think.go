@@ -38,13 +38,27 @@ func (l *loop) prompt(env *runEnv) []llm.Message {
 		history = elideStaleCode(history, len(env.prior)+1)
 	}
 	messages := append([]llm.Message{{Role: "system", Content: env.sysPrompt}}, history...)
+	if l.cfg.Language != nil {
+		silent := executionResultPrefix + "\n" + silentResult
+		for i := range messages {
+			if messages[i].Content == silent {
+				messages[i].Content = l.say(silent)
+			}
+		}
+	}
 	// The shape of the state this turn's script will receive is injected
 	// EPHEMERALLY — built fresh each call, never stored — so the digest
 	// appears exactly once.
-	if shape := dataShape(env.state); shape != "" {
+	shape, label := "", "state (shape only):\n"
+	if lang := l.cfg.Language; lang == nil {
+		shape = dataShape(env.state)
+	} else {
+		shape, label = lang.Shape(env.state), "variables (names and types only):\n"
+	}
+	if shape != "" {
 		messages = append(messages, llm.Message{
 			Role:    "user",
-			Content: "state (shape only):\n" + shape,
+			Content: label + shape,
 		})
 		if delta := int64(len(env.state)) - int64(len(shape)); delta > 0 {
 			env.dataBytes += delta
@@ -122,7 +136,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 		// final reply from a remark until the reply is over. The "response"
 		// event still carries the whole text. What can be told is the script.
 		if streamOnEvent != nil {
-			onToolCall = (&scriptStreamer{onEvent: streamOnEvent}).onCall
+			onToolCall = (&scriptStreamer{onEvent: streamOnEvent, tool: l.scriptTag()}).onCall
 		}
 		streamOnEvent = nil
 	}
@@ -135,10 +149,12 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	messages := l.fitBudget(l.prompt(env), req, turnSpan)
 
 	llmReq := llm.CompletionRequest{Messages: messages, Model: env.model}
-	if l.cfg.Channel == ChannelTool {
+	if l.cfg.Channel != ChannelTool {
+		llmReq.Messages = l.toLanguage(messages)
+	} else {
 		// After the budget: it drops whole turns of the text form, and the
 		// pairs are made from what it kept.
-		llmReq.Messages, llmReq.Tools = toToolChannel(messages), nativeTools
+		llmReq.Messages, llmReq.Tools = toToolChannel(messages, l.scriptTag()), l.tools()
 		llmReq.OnToolCall = onToolCall
 	}
 	// Reserve is only a guarantee if the completion is actually held to it;
@@ -195,7 +211,12 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	jsCode, adaptedFrom, problem := "", "", ""
 	native := l.cfg.Channel == ChannelTool && len(resp.ToolCalls) > 0
 	if native {
-		r := fromToolCalls(replyText, resp.ToolCalls, env.functions())
+		var r nativeReply
+		if l.cfg.Language != nil {
+			r = l.readCalls(replyText, resp.ToolCalls)
+		} else {
+			r = fromToolCalls(replyText, resp.ToolCalls, env.functions())
+		}
 		replyText, jsCode, adaptedFrom, problem = r.text, r.script, r.adapted, r.problem
 		if r.dropped > 0 && problem == "" {
 			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: fmt.Sprintf("reply had more than one script call, the first one runs and %d are dropped", r.dropped)})
@@ -224,6 +245,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 				if l.cfg.Channel == ChannelTool {
 					correction = toolEmptyCorrection
 				}
+				correction = l.say(correction)
 			}
 			// The step is written even for a silent retry: it is what makes
 			// the call count against MaxIterations and the empty budget.
@@ -248,7 +270,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 	}
 
 	if !native {
-		jsCode = ExtractJSBlock(replyText)
+		replyText, jsCode = l.readReply(replyText)
 	}
 	if jsCode == "" && !native && l.cfg.ReplyAdapter != nil {
 		if out, ok := l.cfg.ReplyAdapter.Adapt(replyText, env.functions()); ok {
@@ -281,7 +303,7 @@ func (l *loop) think(ctx context.Context, env *runEnv, view runView) (res StepRe
 			}
 			l.emit(req.OnEvent, RunEvent{Type: "warning", Content: warning, Args: map[string]any{"reply": replyText}})
 			if err := l.write(ctx, env, RunStep{
-				StepType: StepTypeCorrection, Content: correction,
+				StepType: StepTypeCorrection, Content: l.say(correction),
 				ToolArgs: l.turnArgs(kind, replyText, sigs, spent),
 			}); err != nil {
 				return StepResult{Outcome: OutcomeContinue}, err

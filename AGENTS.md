@@ -24,7 +24,7 @@ rather than threading it through `BuildContext`.
 ## Seams
 
 `Policy`, `Approvals`, `GrantStore`, `InputRequester`, `SessionStore`, `StepStore`,
-`SandboxBuilder`, `Compactor`, `Redactor` — small interfaces an application
+`SandboxBuilder`, `Compactor`, `Redactor`, `Language` — small interfaces an application
 replaces. When you add behaviour that an application might reasonably want
 to own, add a seam rather than a config flag.
 

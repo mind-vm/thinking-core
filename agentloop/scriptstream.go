@@ -17,6 +17,7 @@ import (
 // that still runs; it just is not seen being typed.
 type scriptStreamer struct {
 	onEvent func(RunEvent)
+	tool    string // the language's tool, besides the usual names
 	pending string // JSON text not yet emitted
 	open    bool   // inside the code string
 	done    bool
@@ -25,7 +26,7 @@ type scriptStreamer struct {
 var codeStringRe = regexp.MustCompile(`^\s*\{\s*"code"\s*:\s*"`)
 
 func (s *scriptStreamer) onCall(d llm.ToolCallDelta) {
-	if s.done || d.Index != 0 || !isScriptTool(d.Name) {
+	if s.done || d.Index != 0 || (!isScriptTool(d.Name) && cleanToolName(d.Name) != s.tool) {
 		return
 	}
 	s.pending += d.Arguments

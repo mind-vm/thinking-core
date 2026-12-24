@@ -67,12 +67,17 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 			execErr = fmt.Errorf("script check: %w", err)
 		}
 	}
-	if execErr == nil {
+	lang := l.cfg.Language
+	if execErr == nil && lang == nil {
 		// Before the run, so that nothing is half done when it is refused.
 		execErr = checkTemplates(jsCode)
 	}
 	if execErr == nil {
-		logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+		if lang != nil {
+			logs, ret, execErr = lang.Run(ctx, env.sb, jsCode, stateIn, l.cfg.MaxStateBytes)
+		} else {
+			logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
+		}
 		effects = env.sb.TurnEffects()
 	}
 	if execErr != nil && ctx.Err() != nil && errors.Is(execErr, ctx.Err()) {
@@ -116,7 +121,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		// string. This does NOT end the turn — the model sees the error and
 		// retries next iteration — so it is recorded on jsSpan above, not
 		// returned as an error here.
-		clean, location, hint := describeScriptError(execErr.Error(), jsCode, 0)
+		clean, location, hint := l.describeError(execErr, jsCode)
 		if l.cfg.Channel == ChannelTool {
 			hint = strings.Replace(hint, blockAdvice, pieceAdvice, 1)
 		}
@@ -139,14 +144,21 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		}
 		// Stored even for a final error: the next result compares against it.
 		result.Error = clean
+		kept := "state is unchanged"
+		if lang != nil {
+			if kept = "variables are unchanged"; len(ret) > 0 {
+				kept = "variables set before the error are kept"
+				env.state = ret
+			}
+		}
 		switch {
 		case final:
 		case len(effects) > 0:
 			// Without the list "unchanged" reads as "nothing happened", and
 			// the model writes the files again or looks for them.
-			resultContent += "\n(state is unchanged. Done before the error, and not undone: " + listEffects(effects) + ". Fix and retry the rest.)"
+			resultContent += "\n(" + kept + ". Done before the error, and not undone: " + listEffects(effects) + ". Fix and retry the rest.)"
 		default:
-			resultContent += "\n(state is unchanged — fix and retry.)"
+			resultContent += "\n(" + kept + " — fix and retry.)"
 		}
 		// Last, so that the error stays the first thing read. The log is
 		// often what explains it, and reading it again costs a turn.
@@ -160,7 +172,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		for _, n := range env.sb.TakeNotices() {
 			resultContent += "\n\nNOTICE: " + n
 		}
-		if len(effects) > 0 && mixesLineBreaks(jsCode) {
+		if lang == nil && len(effects) > 0 && mixesLineBreaks(jsCode) {
 			resultContent += "\n\nNOTICE: " + lineBreakNotice
 		}
 	}
@@ -175,7 +187,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	answerText, answered := env.sb.TakeAnswer()
 	if answered && execErr == nil && strings.TrimSpace(logs) != "" {
 		answered = false
-		resultContent += unreadAnswerNotice
+		resultContent += l.say(unreadAnswerNotice)
 	}
 	if answered && l.cfg.AnswerCheck != nil {
 		hint, checkErr := l.cfg.AnswerCheck(ctx, AnswerCheckInput{Request: req, Answer: answerText, State: env.state, Logs: logs})
@@ -197,7 +209,8 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// The state goes to the store before the result does. A Step that fails
 	// here has written nothing, so its retry runs the script again; the
 	// other order would leave a result whose state never arrived.
-	stateChanged := execErr == nil && len(ret) > 0 && !bytes.Equal(ret, stateIn)
+	// Another language decides itself what a failed script leaves behind.
+	stateChanged := (execErr == nil || lang != nil) && len(ret) > 0 && !bytes.Equal(ret, stateIn)
 	if stateChanged {
 		if err := l.persistState(ctx, env, ret); err != nil {
 			return StepResult{Outcome: OutcomeContinue}, err
@@ -226,7 +239,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	// may hold results). Best-effort: a leftover only costs memory.
 	_ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq)
 
-	if execErr == nil && len(ret) > 0 && string(ret) != "{}" {
+	if lang == nil && execErr == nil && len(ret) > 0 && string(ret) != "{}" {
 		var parsed any
 		if err := json.Unmarshal(ret, &parsed); err == nil {
 			if m, ok := parsed.(map[string]any); ok {
@@ -256,6 +269,15 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	return out, nil
 }
 
+// describeError is what the model reads of a failed script. Another language
+// has placed its error already.
+func (l *loop) describeError(err error, code string) (message, location, hint string) {
+	if l.cfg.Language != nil {
+		return strings.TrimSpace(err.Error()), "", ""
+	}
+	return describeScriptError(err.Error(), code, 0)
+}
+
 // finishProgram ends a program run after its script ran to completion or
 // threw. It writes exactly one step, the terminal one, and none of the
 // agent's machinery: there is no model to tell a held answer, a failed check
@@ -269,7 +291,7 @@ func (l *loop) finishProgram(ctx context.Context, env *runEnv, pending *RunStep,
 	forget := func() { _ = l.cfg.CallCache.Forget(ctx, env.sess.ID, pending.Seq) }
 
 	if execErr != nil {
-		clean, location, _ := describeScriptError(execErr.Error(), jsCode, 0)
+		clean, location, _ := l.describeError(execErr, jsCode)
 		content := clean
 		if location != "" {
 			content += "\n" + location
