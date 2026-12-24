@@ -46,6 +46,8 @@ func TestPreviewOfAFileChange(t *testing.T) {
 		{"an edit", "editFile", "a.txt", []any{"a.txt", "two", "2"}, "-two\n+2\n", false, ""},
 		{"every match", "editFile", "a.txt", []any{"a.txt", "one", "1", all}, "-one\n+1\n-one\n+1\n", false, ""},
 		{"overwriting", "writeFile", "a.txt", []any{"a.txt", "one\n"}, "-two\n-one\n", false, ""},
+		{"overwriting with lines", "writeFile", "a.txt", []any{"a.txt", []any{"one", "2", "one"}}, "-two\n+2\n", false, ""},
+		{"not writable", "writeFile", "a.txt", []any{"a.txt", 1}, "", false, "cannot be shown"},
 		{"a new file", "writeFile", "sub/n.txt", []any{"sub/n.txt", "x\n"}, "+x\n", true, ""},
 		{"no change", "writeFile", "a.txt", []any{"a.txt", "one\ntwo\none\n"}, "", false, "stays as it is"},
 		{"binary", "writeFile", "bin", []any{"bin", "x"}, "", false, "not a text file"},
