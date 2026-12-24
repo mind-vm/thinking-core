@@ -180,7 +180,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	message = a.withUndone(message)
 	a.mu.Unlock()
 	// What an aborted run left unchecked is not this message's business.
-	_ = a.watch.Hint()
+	a.watch.Reset()
 	a.streak.reset()
 
 	// Buffered so a burst of small chunks does not hand each one over singly.
@@ -205,7 +205,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 		a.mu.Lock()
 		a.busy = false
 		a.mu.Unlock()
-		done := Done{Result: res, Err: err, Tokens: m.sum()}
+		done := Done{Result: res, Err: err, Tokens: m.sum(), Unchecked: a.watch.Unchecked()}
 		a.record(run, done)
 		a.cfg.Trace.Sync()
 		out <- done
@@ -328,6 +328,9 @@ func (a *Agent) record(run string, m Msg) {
 		d := map[string]any{"status": m.Result.Status, "steps": m.Result.Steps, "tokens": m.Tokens}
 		if m.Err != nil {
 			d["error"] = m.Err.Error()
+		}
+		if len(m.Unchecked) > 0 {
+			d["unchecked"] = m.Unchecked
 		}
 		t.Write(run, "done", d)
 	}

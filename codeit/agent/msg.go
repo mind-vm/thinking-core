@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/codeit/visible"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -77,6 +80,26 @@ type Done struct {
 	Err    error
 	// Tokens is what this run cost.
 	Tokens Tokens
+	// Unchecked are the files that changed after the run's last command; see
+	// ext.ChangeWatch.Unchecked.
+	Unchecked []string
+}
+
+// maxUnchecked bounds the names in a note that has one line.
+const maxUnchecked = 3
+
+// UncheckedNote tells the person that nothing ran on the files as they are now,
+// empty when something did. The model was told and may have had good reason
+// (a changed README), so it is a remark and not a warning.
+func (d Done) UncheckedNote() string {
+	files, more := d.Unchecked, ""
+	if len(files) == 0 {
+		return ""
+	}
+	if n := len(files) - maxUnchecked; n > 0 {
+		files, more = files[:maxUnchecked], fmt.Sprintf(" and %d more", n)
+	}
+	return "not checked: no command ran after the last change to " + strings.ReplaceAll(visible.Text(strings.Join(files, ", ")), "\n", "␊") + more
 }
 
 func (Event) msg()    {}

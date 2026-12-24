@@ -93,6 +93,31 @@ comparison of carry patterns; the step-1 table above is the only one found.
   rows kept in a local `const` (4 of 600 under C) — and adds the redeclare
   error, which nothing has measured either.
 
+## Notebook cells: each script's result by number (idea, 2026-12-24)
+
+Between `state` and a REPL: every script keeps its own variables, and only what
+it returns stays, as `out[3]` for script 3. The model sees the shape, as with
+`state`. Nothing can be redeclared or overwritten unnoticed, and results stay JSON.
+
+Counted in recorded coding runs (GLM-5.3 Flash and DeepSeek V4.1 Flash, about
+5,090 scripts), under today's prompt, which promises neither:
+
+| | |
+|---|---:|
+| scripts that declare a name of an earlier script again, `const` or `let` involved (an error in a REPL) | 31% |
+| scripts that use `state` | 6% |
+| scripts that fail because a name of an earlier script is gone | 6 scripts |
+| calls repeated word for word with no write of the agent in between | 5% |
+| result text that scripts which only repeat bring back | 1–3% |
+
+So **not for coding now**: a model has to see code to change it, and a value in
+`out[3]` does not show it. Two places where it may pay:
+
+- **Data tasks**, where each step builds on the last. First step: `state` against
+  `out[n]` on the tasks below.
+- **A shorter history.** When an old result is dropped from the prompt, `out[12]`
+  could still be searched, where otherwise a long test run is repeated.
+
 ## Risks of the current design
 
 Checked by running `sandbox.ExecuteTurn` on `main` (a throwaway test, not
