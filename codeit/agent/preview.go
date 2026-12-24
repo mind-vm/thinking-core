@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mind-vm/thinking-core/codeit/diff"
+	"github.com/mind-vm/thinking-core/ext"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
@@ -92,7 +93,16 @@ func preview(root *os.Root, name string, targets []string, args []any) Preview {
 		old := string(b)
 		var next string
 		if name == "writeFile" {
-			next = arg(1)
+			// The gate has refused what FileText does by the time a person
+			// is asked, but an empty preview must not pass for an empty file.
+			var content any
+			if len(args) > 1 {
+				content = args[1]
+			}
+			if next, err = ext.FileText(content); err != nil {
+				p.Note = "the new content cannot be shown: " + err.Error()
+				return p
+			}
 		} else {
 			n := 1
 			if all, _ := opts(3)["all"].(bool); all {

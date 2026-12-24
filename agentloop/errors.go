@@ -131,7 +131,7 @@ func scriptLocation(raw, code string, preludeLines int) (line, col int, pastEnd,
 // of 5593 recorded calls did it anyway.
 const (
 	blockAdvice = ", or put the text (Go code, markdown) in its own fenced block after the script and read it as blocks[0]."
-	pieceAdvice = ", or write the file without that piece and add it with a second call in quotes of another kind."
+	pieceAdvice = ", or write the text as an array of its lines, each in the quotes that fit it; where one string is needed, join them with \"\\n\"."
 )
 
 // describeScriptError is the error a model sees for a failed script: the

@@ -144,7 +144,11 @@ func (w *workspace) simulateFor(name string) func(sandbox.Call, *sandbox.SimStat
 		case "readFiles":
 			return r.readFiles(pathList(c.Arg(0))), nil
 		case "writeFile":
-			return r.writeFile(c.String(0), c.String(1)), nil
+			text, err := FileText(c.Arg(1))
+			if err != nil {
+				return nil, fmt.Errorf("writeFile: %w", err)
+			}
+			return r.writeFile(c.String(0), text), nil
 		case "editFile":
 			return r.editFile(c.String(0), c.String(1), c.String(2), c.Map(3)), nil
 		case "listDir":

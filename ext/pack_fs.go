@@ -118,8 +118,8 @@ func WorkspacePack(ctx context.Context, root *os.Root, opts WorkspaceOptions) sa
 declare function readFile(path: string, opts?: { offset?: number; limit?: number }): string;
 /** Read many files at once: { path: content }. "a.go:100-180" reads only those lines. log() prints the result readably. */
 declare function readFiles(paths: string[]): Record<string, string>;
-/** Create or replace a file, making parent directories as needed. Returns true. */
-declare function writeFile(path: string, content: string): boolean;
+/** Create or replace a file from its lines, one entry per line; the line breaks are added, an entry must not hold one. Makes parent directories as needed. Returns true. */
+declare function writeFile(path: string, lines: string[]): boolean;
 /** Replace find with replace in a file. find must appear EXACTLY once unless {all:true}. Returns the number of replacements. */
 declare function editFile(path: string, find: string, replace: string, opts?: { all?: boolean }): number;
 /** List one directory (default the project root). */
@@ -137,10 +137,11 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
   "path:first-last" reads only those lines, counted from 1; the key keeps the range.
   A path that cannot be read has the reason as its entry; it throws only when none can.
   Example: log(readFiles(["src/main.go:40-90", "src/util.go"]));`,
-			"writeFile": `writeFile(path, content) — Create or replace a file. Parent directories are created.
-  content must be a string: join an array of lines, JSON.stringify data.
+			"writeFile": `writeFile(path, lines) — Create or replace a file. Parent directories are created.
+  lines has one entry per line, without line breaks; the file ends with one.
+  Text you already have as one string is written as it is: writeFile(path, text).
   Needs permission the first time it touches a given path.
-  Example: writeFile("docs/notes.md", "# Notes\n");`,
+  Example: writeFile("docs/notes.md", ["# Notes", "", 'Say "hi".']);`,
 			"editFile": `editFile(path, find, replace, opts?) — Replace an exact substring in a file.
   find must occur EXACTLY once, or it throws and nothing is written — pass
   {all: true} to replace every occurrence. Returns how many were replaced.
@@ -199,7 +200,7 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				Class:    sandbox.Write,
 				Targets:  w.mutationTargets,
 				Validate: func(c sandbox.Call) error {
-					if err := requireText(c, 1, "the content", contentAdvice); err != nil {
+					if err := requireFileText(c, 1); err != nil {
 						return err
 					}
 					return w.runFor(c).validateWrite(c.String(0), c.Replayed())
@@ -208,7 +209,11 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
 				Handler: func(c sandbox.Call) (any, error) {
-					return w.real().writeFile(c.String(0), c.String(1)), nil
+					text, err := FileText(c.Arg(1))
+					if err != nil {
+						return nil, fmt.Errorf("writeFile: %w", err)
+					}
+					return w.real().writeFile(c.String(0), text), nil
 				},
 			},
 			{

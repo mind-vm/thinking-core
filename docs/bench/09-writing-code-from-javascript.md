@@ -31,6 +31,37 @@ show up in 19 of 62 runs, and one long task ended with one.
 
 Whether runs get shorter by it is not measured.
 
+- **`writeFile` takes the lines of the file** (added 2026-12-24). The declaration is
+  `writeFile(path, lines: string[])`. Each line gets the quotes that fit it, and a line
+  break inside an entry is refused, which turns the silent mistake into an error. A plain
+  string is still written as it is, undeclared: scripts that read a file, change the text
+  and write it back need it.
+
+## Lines, raw text or as before
+
+GLM-5.3 Flash, one call per try, 30 tries per cell, on files and edits chosen for their
+awkward lines. A failure is a script that was refused or a file that came out damaged.
+
+| | new files | edits | both |
+|---|---:|---:|---:|
+| one template literal, as before | 11 | 4 | 15 |
+| raw text blocks (`<<<END` … `END`, expanded before parsing) | 2 | 5 | 7 |
+| **lines in `writeFile`, `editFile` unchanged** | 3 | 3 | **6** |
+| lines in both, long template literals refused | – | 8 | – |
+
+- The gain is in new files. For edits, 3, 4 and 5 are the same number.
+- `editFile` keeps its strings. With lists there, the model read
+  `editFile(path, [a, b], [c, d])` as two edits. A wrong `\n` in the text to find already
+  fails loudly, because nothing matches.
+- Raw text was as good for new files, but it is syntax that is not JavaScript, and
+  everything that parses a script would have to know it. In two whole runs it was used
+  in 1 of 17 scripts that wrote or edited.
+- Two whole runs with the built version. A small task with three new files full of
+  backticks and `\n`: lines every time, no damaged file. A bug fix in this repository:
+  solved, with `editFile` only, so it says nothing about lines.
+- Limits: one model; the last two rows were added after the first results; one edit task
+  was unfair and was judged again for all.
+
 ## What we did not do
 
 - **Repair the script** by escaping the inner backticks. Of 81 broken scripts 40 had no
