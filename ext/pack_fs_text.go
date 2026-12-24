@@ -70,6 +70,6 @@ func describeValue(v goja.Value) string {
 const (
 	contentAdvice = `Pass the text itself: lines.join("\n") for an array of lines, JSON.stringify(value, null, 2) for data.`
 	findAdvice    = "Pass the exact text as it stands in the file; patterns are not supported."
-	nanAdvice     = "A backtick inside a template literal ends it, and an operator after it then calculates with the pieces: write each inner backtick as \\`."
+	nanAdvice     = "A backtick inside a template literal ends it, and an operator after it then calculates with the pieces: write each inner backtick as \\`, or put the text between <<<END and a line that is only END."
 	replaceAdvice = `Pass the new text itself, or "" to delete the text that was found.`
 )

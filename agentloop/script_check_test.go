@@ -93,3 +93,18 @@ func TestScriptCheck_NilRunsEverything(t *testing.T) {
 		t.Fatalf("results = %+v", res)
 	}
 }
+
+// A check parses the script, and raw text blocks are no JavaScript.
+func TestScriptCheck_ReadsRawTextAsAString(t *testing.T) {
+	var saw string
+	loop := scriptCheckLoop(func(code string) error { saw = code; return nil }, agentloopmem.NewStepStore(),
+		js("state.s = <<<END\na `b`\nEND\n;"),
+		llm.CompletionResponse{Content: "DONE\nok", Model: "m"},
+	)
+	if _, err := loop.Run(context.Background(), agentloop.RunRequest{SessionID: "s1", Message: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "state.s = \"a `b`\\n\"\n\n\n;"; strings.TrimSpace(saw) != want {
+		t.Errorf("the check read %q, want %q", saw, want)
+	}
+}

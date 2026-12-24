@@ -471,6 +471,10 @@ func (s *Sandbox) Execute(code string) (result string, err error) {
 	s.resetGlobals()
 	defer s.installDeterminism()()
 	s.Emit(Event{Kind: EventScript, Summary: "execute", Detail: code})
+	if code, err = ExpandRawText(code); err != nil {
+		s.Emit(Event{Kind: EventError, Summary: "script error", Detail: err.Error()})
+		return "", err
+	}
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -629,6 +633,11 @@ func (s *Sandbox) ExecuteTurnContext(ctx context.Context, code string, stateJSON
 	s.notices = nil
 	s.stateVal = s.hydrateState(stateJSON)
 	defer func() { s.stateVal = s.runtime.NewObject() }()
+
+	if code, err = ExpandRawText(code); err != nil {
+		s.Emit(Event{Kind: EventError, Summary: "script error", Detail: err.Error()})
+		return "", nil, err
+	}
 
 	// A `state` of the script's own would hide the carried one, and the
 	// turn would then keep nothing, silently; see declaresState.

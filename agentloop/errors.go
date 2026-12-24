@@ -127,11 +127,11 @@ func scriptLocation(raw, code string, preludeLines int) (line, col int, pastEnd,
 }
 
 // blockAdvice ends a hint about a broken literal; pieceAdvice replaces it on
-// ChannelTool, where a reply is a call and has no text to put a block in. One
-// of 5593 recorded calls did it anyway.
+// ChannelTool, where a reply is a call and has no text to put a block in (one of
+// 5593 recorded calls did it anyway), but the script can hold the text raw.
 const (
 	blockAdvice = ", or put the text (Go code, markdown) in its own fenced block after the script and read it as blocks[0]."
-	pieceAdvice = ", or write the file without that piece and add it with a second call in quotes of another kind."
+	pieceAdvice = ", or put the text between <<<END and a line that is only END, where nothing is escaped: writeFile(path, <<<END"
 )
 
 // describeScriptError is the error a model sees for a failed script: the

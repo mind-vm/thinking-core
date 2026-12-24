@@ -60,16 +60,19 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	var ret json.RawMessage
 	var execErr error
 	var effects []string
-	if l.cfg.ScriptCheck != nil {
-		if err := l.cfg.ScriptCheck(jsCode); err != nil {
+	// What the checks read is JavaScript, so the raw text blocks go first. An
+	// error in one is left for the run to report.
+	plain, rawErr := sandbox.ExpandRawText(jsCode)
+	if l.cfg.ScriptCheck != nil && rawErr == nil {
+		if err := l.cfg.ScriptCheck(plain); err != nil {
 			// Reported like a throw so the retry hint, same-error notice and
 			// "state is unchanged" all apply, but nothing has run.
 			execErr = fmt.Errorf("script check: %w", err)
 		}
 	}
-	if execErr == nil {
+	if execErr == nil && rawErr == nil {
 		// Before the run, so that nothing is half done when it is refused.
-		execErr = checkTemplates(jsCode)
+		execErr = checkTemplates(plain)
 	}
 	if execErr == nil {
 		logs, ret, execErr = env.sb.ExecuteTurnContext(ctx, jsCode, stateIn)
@@ -160,7 +163,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 		for _, n := range env.sb.TakeNotices() {
 			resultContent += "\n\nNOTICE: " + n
 		}
-		if len(effects) > 0 && mixesLineBreaks(jsCode) {
+		if len(effects) > 0 && mixesLineBreaks(plain) {
 			resultContent += "\n\nNOTICE: " + lineBreakNotice
 		}
 	}

@@ -36,7 +36,41 @@ Whether runs get shorter by it is not measured.
 - **Repair the script** by escaping the inner backticks. Of 81 broken scripts 40 had no
   repair that parses, 21 more than one, 20 exactly one. Of those 20, ten then wrote a
   broken Go file, mostly for the second reason. An error is better than that.
-- **Send the text beside the script** (`texts[0]`). It would end both problems. Offered by
-  its declaration alone, it was used once in 16.
+- **Send the text beside the script** (`texts[0]`). Offered by its declaration alone, it was
+  used once in 16; with the reason beside it, see below.
 - **Check the file with its language's parser.** It would find all of them, one language at a
   time.
+
+## Four ways to write a file, side by side
+
+2026-12-24, GLM-5.3 Flash. Ten small files (Go, shell, Python, JavaScript, Markdown), each
+with two or three awkward lines it had to contain word for word, three times each. One
+call per file, no history, codeit's prompt plus a paragraph with the reason. 0.38M tokens.
+
+| 30 calls each | used | refused | file damaged | failures | output tokens |
+|---|---:|---:|---:|---:|---:|
+| template literals, as today | – | 6 | 5 | 11 | 572 |
+| list of lines | 23 | 3 | 2 | 5 | 865 |
+| text beside the script | 19 | 7 | 3 | 10 | 967 |
+| raw text, `<<<END` | 29 | 0 | 2 | **2** | 508 |
+
+The rule was fixed before: used in half of the calls, at least four failures fewer than
+today, fewest wins. After the first round the judge was corrected in two places (a missing
+`require`, and lines the model had deliberately put differently) and all replies were judged
+again. Calls that wrote nothing (4, 4, 6, 1) are not failures.
+
+Raw text is built in ([ADR-0041](../adr/0041-a-script-may-hold-raw-text.md)). The same 30
+calls with the built prompt and the real expansion: used 29, refused 0, damaged 2.
+
+Read by hand, two of these four damaged files are sound and only put the line into a longer
+one; the judge is strict there, for every column. The other two are escapes written out of
+habit, which raw text keeps.
+
+**In two whole runs it was hardly used.** Both bug fixes were solved (hidden tests and own
+suite pass; 19 calls and 0.32M tokens, 46 calls and 1.58M). Both change files that exist, and
+there the model stayed with template literals: raw text in 1 of 17 scripts that write or edit.
+That one followed a syntax error over an inner backtick, whose hint names raw text, and it
+worked at once. So it helps with new files and as the way out of an error. For edits nothing
+is shown yet.
+
+Not covered: other models.

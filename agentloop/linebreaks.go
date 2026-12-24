@@ -13,7 +13,7 @@ import (
 // a refusal because the mix can be meant
 // (docs/bench/09-writing-code-from-javascript.md).
 const lineBreakNotice = "a template literal in this script has line breaks and also \\n, and each \\n became a line break in the text. " +
-	"Where source code needs the two characters, write \\\\n. Check the file you wrote."
+	"Where source code needs the two characters, write \\\\n, or put the text between <<<END and a line that is only END. Check the file you wrote."
 
 // mixesLineBreaks reports whether a template literal of the script has both a
 // real line break and a \n. A scanner like the sandbox's own, with its limit: a

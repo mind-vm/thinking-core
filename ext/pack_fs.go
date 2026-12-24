@@ -118,6 +118,15 @@ func WorkspacePack(ctx context.Context, root *os.Root, opts WorkspaceOptions) sa
 declare function readFile(path: string, opts?: { offset?: number; limit?: number }): string;
 /** Read many files at once: { path: content }. "a.go:100-180" reads only those lines. log() prints the result readably. */
 declare function readFiles(paths: string[]): Record<string, string>;
+// Source code is full of backticks, quotes and \n, and inside a JavaScript string they break: a backtick ends
+// a template literal, and \n turns into a line break in the file. So this sandbox has raw text blocks, like a heredoc
+// in a shell. Everything from <<<END to a line that is only END is taken as it stands; never escape anything in it:
+//   writeFile("a.go", <<<END
+//   package a
+//
+//   var s = ` + "`raw\\n`" + `
+//   END
+//   );
 /** Create or replace a file, making parent directories as needed. Returns true. */
 declare function writeFile(path: string, content: string): boolean;
 /** Replace find with replace in a file. find must appear EXACTLY once unless {all:true}. Returns the number of replacements. */

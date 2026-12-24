@@ -125,3 +125,18 @@ func TestTheCutTemplateIsShown(t *testing.T) {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 }
+
+// The way out the hint names has to work, and the checks that read a script
+// must not mistake raw text for its code.
+func TestRawTextIsNotCheckedAsCode(t *testing.T) {
+	got := told(t, "put('a.go', <<<END\nx := `a`-`b`\nfmt.Println(\"x\\n\")\nEND\n);\nlog('ran')")
+	if !strings.HasPrefix(got, "ran") || strings.Contains(got, "NOTICE") || strings.Contains(got, "Error") {
+		t.Errorf("got %s", got)
+	}
+	if got := told(t, "put('a.go', `a `b` c`)"); !strings.Contains(got, "between <<<END and a line that is only END") {
+		t.Errorf("the hint does not name it: %s", got)
+	}
+	if got := told(t, "log(1);\nput('a.go', <<<END\nx"); !strings.Contains(got, "at line 2 of your script:\n  put('a.go', <<<END\n              ^") {
+		t.Errorf("the open block is not shown: %s", got)
+	}
+}
