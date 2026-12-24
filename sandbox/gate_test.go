@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 type approvalsFunc func(c Call, question, reason string) (bool, error)

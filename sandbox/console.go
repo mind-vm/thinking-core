@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // argStrings stringifies console/log arguments the way the bare log() does:

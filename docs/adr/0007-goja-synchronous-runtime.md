@@ -107,3 +107,15 @@ prompt states most emphatically.
   (257 commits since August), so this belongs upstream rather than in a fork.
   For the same reason goja has to be kept current: two of its fixes since August
   close memory-corrupting bugs a script can reach.
+- 2026-12-24 — Decided against waiting for upstream: the module now uses the fork
+  [mind-vm/goja](https://github.com/mind-vm/goja), which limits memory, bounds
+  recursion in built-ins and lets the exec timeout reach them. Recursion turned
+  out to matter most: a deeply nested array given to `join()` ended the process.
+  Instead of counting at every allocation, as the prototype did, what the process
+  allocates is the trigger and a measurement of the script's own values the
+  verdict, so nothing can be forgotten and neighbours cannot cause it. Proof in
+  the fork: 147 attack scripts held to about 350 MB at a limit of 64 MB, random
+  calls of all 458 built-in functions, and the ECMAScript suite under a limit
+  with 3 failures, all of tests that ask for huge buffers. It costs 1 to 5%. The
+  price is a fork to keep current, and that `Sandbox.Runtime()` now returns
+  another module's type.

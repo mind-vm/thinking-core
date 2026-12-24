@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // A suspended script runs again from the top, so everything it already did

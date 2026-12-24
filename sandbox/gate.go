@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // The gate is the one place a script's call crosses into the host. Every Go

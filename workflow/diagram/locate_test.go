@@ -3,7 +3,7 @@ package diagram
 import (
 	"testing"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 func TestLocateAnchorsAndBoxes(t *testing.T) {

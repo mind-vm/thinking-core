@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // jsValue is how a host function's result reaches the script. goja wraps a

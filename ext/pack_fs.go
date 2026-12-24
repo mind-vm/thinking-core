@@ -7,7 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )

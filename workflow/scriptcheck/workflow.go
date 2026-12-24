@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/parser"
-	"github.com/dop251/goja/token"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/file"
+	"github.com/mind-vm/goja/parser"
+	"github.com/mind-vm/goja/token"
 )
 
 // asyncPrefix is prefix with the one word that lets `await` parse. It has the

@@ -5,9 +5,9 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/parser"
-	"github.com/dop251/goja/token"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/parser"
+	"github.com/mind-vm/goja/token"
 )
 
 // checkTemplates finds the text that a backtick of its own cut in two and that

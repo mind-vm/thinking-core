@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/parser"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/parser"
 )
 
 // prefix and suffix are the sandbox's own wrapper (sandbox.wrapIIFE). The
