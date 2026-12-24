@@ -138,6 +138,7 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
   A path that cannot be read has the reason as its entry; it throws only when none can.
   Example: log(readFiles(["src/main.go:40-90", "src/util.go"]));`,
 			"writeFile": `writeFile(path, content) — Create or replace a file. Parent directories are created.
+  content must be a string: join an array of lines, JSON.stringify data.
   Needs permission the first time it touches a given path.
   Example: writeFile("docs/notes.md", "# Notes\n");`,
 			"editFile": `editFile(path, find, replace, opts?) — Replace an exact substring in a file.
@@ -193,11 +194,16 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				},
 			},
 			{
-				Name:      "writeFile",
-				Simulate:  w.simulateFor("writeFile"),
-				Class:     sandbox.Write,
-				Targets:   w.mutationTargets,
-				Validate:  func(c sandbox.Call) error { return w.runFor(c).validateWrite(c.String(0), c.Replayed()) },
+				Name:     "writeFile",
+				Simulate: w.simulateFor("writeFile"),
+				Class:    sandbox.Write,
+				Targets:  w.mutationTargets,
+				Validate: func(c sandbox.Call) error {
+					if err := requireText(c, 1, "the content", contentAdvice); err != nil {
+						return err
+					}
+					return w.runFor(c).validateWrite(c.String(0), c.Replayed())
+				},
 				Ask:       askToModify,
 				GrantName: workspaceWriteGrant,
 				GrantKey:  pathKey,
@@ -211,6 +217,12 @@ declare function grep(pattern: string, opts?: { glob?: string; limit?: number; i
 				Class:    sandbox.Write,
 				Targets:  w.mutationTargets,
 				Validate: func(c sandbox.Call) error {
+					if err := requireText(c, 1, "the text to find", findAdvice); err != nil {
+						return err
+					}
+					if err := requireText(c, 2, "the replacement", replaceAdvice); err != nil {
+						return err
+					}
 					return w.runFor(c).validateEdit(c.String(0), c.String(1), c.Map(3), c.Replayed())
 				},
 				Ask:       askToModify,
