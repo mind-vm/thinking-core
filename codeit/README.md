@@ -33,6 +33,11 @@ Before you decide, you see what the call would do: a file change as a diff, a
 command with its directory, environment and input. Control characters are
 spelled out, so a file cannot paint over the change you are approving.
 
+A message that has used a million tokens stops to ask whether to go on, and
+again at two, four, eight million. It shows what was used and which files
+changed. `ask_tokens` in the settings moves the first question, `0` turns it off.
+Nobody can be asked without a terminal; `--max-tokens` ends a message there.
+
 When a message ends with files that changed after its last command, a line names
 them: nothing has run on them as they are now. It cannot tell whether an earlier
 command was a check.
@@ -70,6 +75,7 @@ for you or is idle, and which session it shows. There is nothing to set up;
   "model": "glm-5.3-flash",
   "mode": "ask",
   "allow_commands": ["go", "git"],
+  "ask_tokens": 1000000,
   "providers": {"openrouter": {"base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY"}},
   "models": {"my-local-model": {"channel": "text", "context_window": 32768}}
 }

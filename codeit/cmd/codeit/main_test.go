@@ -165,3 +165,28 @@ func TestRunNamesWhatNoCommandChecked(t *testing.T) {
 		t.Errorf("exit %d, stdout:\n%s", code, s.out.String())
 	}
 }
+
+// The rig's provider reports 12 tokens per call.
+func TestTokenLimitsOfRun(t *testing.T) {
+	s := newShell(t, provider(t, `log(1)`, `log(2)`, `answer("x")`).URL)
+	if code := s.run("", "run", "--mode", "auto", "--max-tokens", "20", "go"); code != exitMaxSteps || !strings.Contains(s.err.String(), "out of tokens before the task was done; --continue goes on") {
+		t.Errorf("exit %d: %s", code, s.err.String())
+	}
+	settings := func(s *shell) {
+		p := filepath.Join(s.home, "settings.json")
+		b, _ := os.ReadFile(p)
+		if err := os.WriteFile(p, []byte(strings.Replace(string(b), "{", `{"ask_tokens":10,`, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = newShell(t, provider(t, `log(1)`, `answer("x")`).URL)
+	settings(s)
+	if code := s.run("2\n", "run", "go"); code != exitStopped || !strings.Contains(s.err.String(), "2. stop here") {
+		t.Errorf("exit %d: %s", code, s.err.String())
+	}
+	s = newShell(t, provider(t, `log(1)`, `answer("x")`).URL)
+	settings(s)
+	if code := s.run("1\n", "run", "go"); code != exitOK || s.out.String() != "x\n" {
+		t.Errorf("exit %d: %s", code, s.err.String())
+	}
+}

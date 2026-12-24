@@ -37,7 +37,7 @@ does on the way goes to stderr. At a terminal it asks before changes and
 commands. Without one, whatever needs a yes is refused; see --mode.
 
 Files live in $CODEIT_HOME, default ~/.codeit: settings.json, sessions.db,
-traces/. Exit codes: 0 done, 1 failed, 2 out of steps, 3 usage, 130 stopped.
+traces/. Exit codes: 0 done, 1 failed, 2 out of steps or tokens, 3 usage, 130 stopped.
 `
 
 func main() {
@@ -90,7 +90,7 @@ func cli(ctx context.Context, args []string, e env) int {
 type runFlags struct {
 	model, mode, session, cwd string
 	cont, asJSON              bool
-	maxSteps                  int
+	maxSteps, maxTokens       int
 }
 
 // bind registers what both ways to run have in common.
@@ -101,9 +101,12 @@ func (f *runFlags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.cont, "continue", false, "continue this workspace's latest session")
 	fs.StringVar(&f.cwd, "cwd", "", "the workspace (default: the current directory)")
 	fs.IntVar(&f.maxSteps, "max-steps", 0, fmt.Sprintf("cap on model calls per message (default %d)", agent.DefaultMaxSteps))
+	fs.IntVar(&f.maxTokens, "max-tokens", 0, "stop a message that has used this many tokens, cached ones included (default no limit)")
 }
 
-func (f *runFlags) valid() bool { return !(f.cont && f.session != "") && f.maxSteps >= 0 }
+func (f *runFlags) valid() bool {
+	return !(f.cont && f.session != "") && f.maxSteps >= 0 && f.maxTokens >= 0
+}
 
 func parse(fs *flag.FlagSet, args []string) (code int, ok bool) {
 	switch err := fs.Parse(args); {
@@ -159,16 +162,17 @@ func openPlace(cwd string, e env) (*place, error) {
 
 // start is how a session begins.
 type start struct {
-	id       string // empty starts a new one
-	model    config.Resolved
-	mode     agent.Mode
-	maxSteps int
-	attended bool // a person answers
+	id        string // empty starts a new one
+	model     config.Resolved
+	mode      agent.Mode
+	maxSteps  int
+	maxTokens int
+	attended  bool // a person answers
 }
 
 // flags turns what the user typed into a start.
 func (p *place) flags(ctx context.Context, f runFlags, e env) (s start, err error) {
-	s = start{id: f.session, maxSteps: f.maxSteps}
+	s = start{id: f.session, maxSteps: f.maxSteps, maxTokens: f.maxTokens}
 	if s.model, err = p.settings.Resolve(f.model, e.getenv); err != nil {
 		return s, err
 	}
@@ -219,6 +223,7 @@ func (p *place) open(ctx context.Context, s start) (*opened, error) {
 		AllowCommands: p.settings.AllowCommands,
 		Attended:      s.attended,
 		Trace:         log, MaxSteps: s.maxSteps,
+		AskTokens: p.settings.AskTokens, MaxTokens: s.maxTokens,
 	})
 	if err != nil {
 		log.Close()
@@ -275,6 +280,10 @@ func run(ctx context.Context, f runFlags, message string, e env) (code int, err 
 	switch {
 	case ctx.Err() != nil:
 		return exitStopped, errors.New("stopped; --continue picks the session up")
+	case errors.Is(done.Err, agent.ErrStopped):
+		return exitStopped, errors.New("stopped; --continue picks the session up")
+	case errors.Is(done.Err, agent.ErrMaxTokens):
+		return exitMaxSteps, fmt.Errorf("%w; --continue goes on", done.Err)
 	case done.Result.Status == "max_iterations":
 		return exitMaxSteps, errors.New("out of steps before the task was done; --continue goes on")
 	case done.Err != nil:

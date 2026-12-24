@@ -14,12 +14,16 @@ type meter struct {
 	llm.Client
 	model string
 	send  func(Msg)
+	spend spending
 
 	mu    sync.Mutex
 	total Tokens
 }
 
 func (m *meter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+	if err := m.allow(); err != nil {
+		return llm.CompletionResponse{}, err
+	}
 	start := time.Now()
 	r, err := m.Client.Complete(ctx, req)
 	m.count(r, err, start)
@@ -27,10 +31,18 @@ func (m *meter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Co
 }
 
 func (m *meter) Stream(ctx context.Context, req llm.CompletionRequest, onChunk func(string)) (llm.CompletionResponse, error) {
+	if err := m.allow(); err != nil {
+		return llm.CompletionResponse{}, err
+	}
 	start := time.Now()
 	r, err := m.Client.Stream(ctx, req, onChunk)
 	m.count(r, err, start)
 	return r, err
+}
+
+func (m *meter) allow() error {
+	t := m.sum()
+	return m.spend.allow(t.In + t.Out)
 }
 
 func (m *meter) count(r llm.CompletionResponse, err error, start time.Time) {
