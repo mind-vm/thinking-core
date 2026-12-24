@@ -36,6 +36,9 @@ func showJSON(msgs <-chan agent.Msg, w io.Writer) (done agent.Done) {
 			if m.Err != nil {
 				d["error"] = m.Err.Error()
 			}
+			if len(m.Unchecked) > 0 {
+				d["unchecked"] = m.Unchecked
+			}
 			put("done", d)
 		}
 	}
@@ -65,6 +68,9 @@ func showText(ctx context.Context, msgs <-chan agent.Msg, e env, session string)
 	}
 	if done.Result.FinalText != "" {
 		fmt.Fprintln(e.out, done.Result.FinalText)
+	}
+	if note := done.UncheckedNote(); note != "" {
+		say("· %s", note)
 	}
 	t := done.Tokens
 	say("· %s · %d calls · in %d (%d cached) · out %d · %s · session %s",

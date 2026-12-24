@@ -608,3 +608,13 @@ func TestTheStateIsToldOutside(t *testing.T) {
 		t.Errorf("states = %q, want %q", strings.Join(got, " "), want)
 	}
 }
+
+func TestTheEndNamesWhatNothingChecked(t *testing.T) {
+	s := newScreen(t)
+	s.press("go", "enter")
+	s.run(ev("response", "All good"), agent.Done{Unchecked: []string{"a.go"}})
+	s.has("All good", "not checked: no command ran after the last change to a.go")
+	s.press("again", "enter")
+	s.run(agent.Done{Err: context.Canceled, Unchecked: []string{"b.go"}})
+	s.has("stopped", "change to b.go")
+}

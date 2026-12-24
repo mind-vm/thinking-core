@@ -21,16 +21,23 @@ import (
 // changed README needs no test run.
 type ChangeWatch struct {
 	mu    sync.Mutex
-	files []string
+	files []string // changed since the last command
+	told  int      // how many of files Hint has named
 }
 
 // Wrote is WorkspaceOptions.BeforeWrite, or is called from it.
 func (w *ChangeWatch) Wrote(_ context.Context, rel string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !slices.Contains(w.files, rel) {
-		w.files = append(w.files, rel)
+	// A file that changes again after Hint named it is news once more.
+	if i := slices.Index(w.files, rel); i >= 0 {
+		if i >= w.told {
+			return
+		}
+		w.files = slices.Delete(w.files, i, i+1)
+		w.told--
 	}
+	w.files = append(w.files, rel)
 }
 
 // WatchExec makes every exec() of the pack clear the list: whatever changed
@@ -42,7 +49,7 @@ func (w *ChangeWatch) WatchExec(p sandbox.Pack) sandbox.Pack {
 		}
 		run := p.Funcs[i].Handler
 		p.Funcs[i].Handler = func(c sandbox.Call) (any, error) {
-			w.take()
+			w.Reset()
 			return run(c)
 		}
 	}
@@ -50,10 +57,13 @@ func (w *ChangeWatch) WatchExec(p sandbox.Pack) sandbox.Pack {
 }
 
 // Hint is what to tell the model about the files no command has seen, empty
-// when there are none. It forgets them, so nothing is asked about twice and
-// nothing carries into the session's next message.
+// when there are none. It names a change once, so an answer is held up once
+// and the model may decide that nothing needs a check.
 func (w *ChangeWatch) Hint() string {
-	files := w.take()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	files := w.files[w.told:]
+	w.told = len(w.files)
 	if len(files) == 0 {
 		return ""
 	}
@@ -61,10 +71,20 @@ func (w *ChangeWatch) Hint() string {
 		"If that can matter, run the check again and read its output; then answer.", strings.Join(files, ", "))
 }
 
-func (w *ChangeWatch) take() []string {
+// Unchecked are the files that changed after the last command, whether or not
+// Hint has named them: the model may let them be, and the person reading its
+// answer should still know. It says that no command ran, not that one which ran
+// was a check; only the reader can judge that, in any language.
+func (w *ChangeWatch) Unchecked() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	files := w.files
-	w.files = nil
-	return files
+	return slices.Clone(w.files)
+}
+
+// Reset forgets every change. A host with one watch per session calls it when
+// a message starts, so a message answers only for its own.
+func (w *ChangeWatch) Reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.files, w.told = nil, 0
 }

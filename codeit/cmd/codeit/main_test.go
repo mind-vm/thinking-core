@@ -151,3 +151,17 @@ func TestPromptPrintsAndLeavesNoSession(t *testing.T) {
 		t.Error("a trace was left")
 	}
 }
+
+// The note is about the work, so it must not get into the answer on stdout.
+func TestRunNamesWhatNoCommandChecked(t *testing.T) {
+	const change = `readFile("a.txt"); editFile("a.txt", "one", "two"); answer("changed")`
+	const note = "not checked: no command ran after the last change to a.txt"
+	s := newShell(t, provider(t, change, `answer("it stands")`).URL)
+	if code := s.run("", "run", "--mode", "auto", "change it"); code != exitOK || s.out.String() != "it stands\n" || !strings.Contains(s.err.String(), "· "+note) {
+		t.Errorf("exit %d, stdout %q, stderr:\n%s", code, s.out.String(), s.err.String())
+	}
+	s = newShell(t, provider(t, change, `answer("it stands")`).URL)
+	if code := s.run("", "run", "--json", "--mode", "auto", "change it"); code != exitOK || !strings.Contains(s.out.String(), `"unchecked":["a.txt"]`) {
+		t.Errorf("exit %d, stdout:\n%s", code, s.out.String())
+	}
+}

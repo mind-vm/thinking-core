@@ -725,6 +725,9 @@ func (m *Model) done(d agent.Done) {
 	default:
 		m.note(d.Err.Error(), true)
 	}
+	if note := d.UncheckedNote(); note != "" {
+		m.note(note, false)
+	}
 }
 
 // View implements tea.Model.
