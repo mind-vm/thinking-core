@@ -788,12 +788,19 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 			}
 			clock.Advance(ttl)
 			r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
+		case scenario.DecisionWithdraw:
+			r.Kind, r.Reason = agentloop.ResumeDenied, withdrawnReason
+			if p.Review {
+				r.Reason = ans.Reason
+			} else if ans.Reason != "" {
+				r.Reason += ": " + ans.Reason
+			}
 		default:
 			return nil, nil, true
 		}
 		if p.Review {
 			value, err := json.Marshal(reviewAnswer{Approved: r.Kind == agentloop.ResumeGranted, Expired: ans.Decision == scenario.DecisionExpire,
-				Reason: r.Reason, Edits: ans.Edits})
+				Withdrawn: ans.Decision == scenario.DecisionWithdraw, Reason: r.Reason, Edits: ans.Edits})
 			if err != nil {
 				return nil, nil, true
 			}

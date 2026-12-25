@@ -214,6 +214,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 					c.status, c.message = StatusQueued, ""
 				case "abandon":
 					c.status, c.message = StatusError, "given up by a person"
+				case "cancel":
+					c.status, c.message = StatusSkipped, "zurückgenommen"
 				}
 			}
 		}
@@ -417,6 +419,8 @@ func decision(d Event) (string, string) {
 		return StatusDone, ""
 	case "expired":
 		return StatusError, "Frist abgelaufen"
+	case "withdrawn":
+		return StatusError, "zurückgezogen"
 	}
 	return StatusError, "abgelehnt"
 }

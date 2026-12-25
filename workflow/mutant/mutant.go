@@ -150,7 +150,7 @@ func Generate(code string, effects []string) []Mutant {
 			}
 			role, data := literal(first(call)), code[as:ae]
 			edits = append(edits, Approve(role, start, end,
-				"({ approved: true, data: ("+data+"), edited: [], expired: false, reason: \"\" })"))
+				"({ approved: true, data: ("+data+"), edited: [], expired: false, withdrawn: false, reason: \"\" })"))
 			if len(call.ArgumentList) > 2 && opensFields(call.ArgumentList[2]) {
 				// What a script gets wrong with a review is to go on with its
 				// own draft: the person's correction is lost and nothing fails.

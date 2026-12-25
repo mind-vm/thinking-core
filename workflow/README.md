@@ -149,6 +149,9 @@ only ever had the receipt.
 | `retry` | do it again, at the risk that it happens twice |
 | `abandon` | leave it |
 
+`POST /v1/effects/{id}/cancel` takes a delivery back before its first attempt
+(`cancelled`). Once an attempt has begun it is `409`: it may have happened.
+
 Whoever may approve the function may decide. `GET /v1/effects?status=unclear`
 lists what is open, and `effect_unclear` and `effect_resolved` are events a
 webhook can subscribe to. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
@@ -190,7 +193,7 @@ the instance to the others.
 | --- | --- |
 | `agent(name, input, {budgetMicros?})` | runs a child agent and returns its answer; throws if it fails. With an `output_schema` on the agent the answer is an object |
 | `approve(role, data, {ttl?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
-| `review(role, data, {edit?, confirm?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed. A no is `approved: false`, not an error. `confirm: ["to"]` lets the yes cover the recipient as well: a send of this instance to exactly that value does not ask again because a third party wrote it. `data` must be an object |
+| `review(role, data, {edit?, confirm?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, withdrawn, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed, `withdrawn` when the question was taken back. A no is `approved: false`, not an error. `confirm: ["to"]` lets the yes cover the recipient as well: a send of this instance to exactly that value does not ask again because a third party wrote it. `data` must be an object |
 | `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
@@ -468,6 +471,8 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
 | `GET /v1/approvals?status=` | the tenant's approvals |
 | `POST /v1/approvals/{id}` | `{approve, reason?, edits?}`, `edits` only for a `review()` (the list names its `editable` fields); `409` if already decided or the agent is not waiting for it |
+| `POST /v1/approvals/{id}/withdraw` | `{reason?}`; closes a question that no longer needs an answer (the customer was called). The script goes on as after a no, a `review()` says `withdrawn`. For the tenant token and whoever may decide; `409` once it is decided |
+| `POST /v1/effects/{id}/cancel` | `{reason?}`; takes back a delivery before its first attempt; `409` once one has begun |
 | `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
 | `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |

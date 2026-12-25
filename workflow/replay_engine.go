@@ -413,6 +413,11 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 			}
 		case "expired":
 			a.Decision = scenario.DecisionExpire
+		case "withdrawn":
+			a.Decision = scenario.DecisionWithdraw
+			if reason != nil {
+				a.Reason = *reason
+			}
 		default:
 			status = ""
 		}
