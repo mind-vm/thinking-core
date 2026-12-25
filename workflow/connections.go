@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -251,11 +250,8 @@ func (e *Engine) blockEffect(ctx context.Context, job *river.Job[OutboxArgs], at
 			again = true
 			return nil
 		}
-		// The job ends with the attempt. Were it still alive when the connection
-		// is ready, its successor would be taken for a duplicate and the
-		// delivery would lie there until the sweep.
-		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
-			return fmt.Errorf("workflow: end the delivery job: %w", err)
+		if err := endJob(ctx, tx, job); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'blocked', connection = $2 WHERE id = $1`, id, ce.name); err != nil {
 			return fmt.Errorf("workflow: block effect: %w", err)
