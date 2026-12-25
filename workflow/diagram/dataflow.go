@@ -703,7 +703,10 @@ func (f *flow) findProducers() {
 				}
 				id = j
 			}
-			f.df.producers[name] = &producer{name: name, node: id, whole: true, line: ds[0].line, from: ds[0].from, to: ds[0].to, folded: n.Type == kindApproval && folded[id]}
+			f.df.producers[name] = &producer{name: name, node: id, whole: true, line: ds[0].line, from: ds[0].from, to: ds[0].to,
+				// A review's answer carries the data the person changed, which
+				// is read further on however the if is drawn.
+				folded: n.Type == kindApproval && n.Data[reviewKey] == nil && folded[id]}
 		case *ast.ObjectPattern:
 			// Destructuring binds several names with one declaration: each is
 			// its own producer, on the field it names. Only an object value

@@ -35,6 +35,11 @@ const (
 	// nothing which answers a person's question (an input endpoint, a
 	// scenario's ask answerer) mistakes a machine's wait for one.
 	SuspendEvent SuspendReason = "event"
+	// SuspendReview waits for a person to decide about something a handler
+	// puts to them itself, and their answer is a value and not only a yes. Its
+	// payload is an ApprovalPayload. It is not SuspendApproval, because that is
+	// the gate's: a yes to it runs the call, and nothing else may.
+	SuspendReview SuspendReason = "review"
 )
 
 // SuspendError is what a handler, an Approvals or an InputRequester returns

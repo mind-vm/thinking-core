@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -274,7 +276,7 @@ func resumeTarget(ag Agent) (Status, time.Time) {
 		return StatusRunning, time.Time{}
 	}
 	switch ag.Suspension.Reason {
-	case sandbox.SuspendApproval, sandbox.SuspendInput:
+	case sandbox.SuspendApproval, sandbox.SuspendReview, sandbox.SuspendInput:
 		return StatusWaiting, time.Time{}
 	case sandbox.SuspendEvent:
 		// Back in the wait. A child that ended while the agent was paused left
@@ -406,6 +408,10 @@ type Decision struct {
 	Approve bool
 	// Reason reaches the script on a denial, as the error it catches.
 	Reason string
+	// Edits are the fields the person changed, by name. Only with a yes to a
+	// review(), and only fields it opened (Approval.Editable); the rest of the
+	// data stays as the script passed it.
+	Edits map[string]json.RawMessage
 	// Actor is who decided, for the record and for the approver rules.
 	Actor Actor
 }
@@ -428,10 +434,13 @@ func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Deci
 	if d.Approve {
 		status, kind = "approved", agentloop.ResumeGranted
 	}
-	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.Actor)
+	if len(d.Edits) > 0 && !d.Approve {
+		return invalidf("a no carries no changes")
+	}
+	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.Edits, d.Actor)
 }
 
-func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, actor Actor) error {
+func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, edits map[string]json.RawMessage, actor Actor) error {
 	if err := notFoundIfNotUUID(tenantID, approvalID); err != nil {
 		return err
 	}
@@ -459,7 +468,10 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		var cur string
 		var seq int64
 		var idx int
-		if err := tx.QueryRow(ctx, `SELECT status, script_seq, call_index FROM approvals WHERE id = $1 FOR UPDATE`, approvalID).Scan(&cur, &seq, &idx); err != nil {
+		var editable []string
+		var payload string
+		if err := tx.QueryRow(ctx, `SELECT status, script_seq, call_index, editable, payload::text FROM approvals WHERE id = $1 FOR UPDATE`, approvalID).
+			Scan(&cur, &seq, &idx, &editable, &payload); err != nil {
 			return err
 		}
 		if cur != "pending" {
@@ -468,18 +480,49 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		if err := waitingAt(ag, ReasonApproval, seq, idx); err != nil {
 			return err
 		}
+		if editable == nil && len(edits) > 0 {
+			return invalidf("this approval takes a yes or a no; only a review() can be changed")
+		}
+		resume := pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}
+		var storedEdits *string
+		names := []string{}
+		if editable != nil {
+			var p workflowApprovalPayload
+			if err := json.Unmarshal([]byte(payload), &p); err != nil {
+				return fmt.Errorf("workflow: read review: %w", err)
+			}
+			if edits, err = checkEdits(e.opts.Redactor, p.Args, editable, edits); err != nil {
+				return err
+			}
+			a := reviewAnswer{Approved: kind == agentloop.ResumeGranted, Expired: status == "expired", Reason: reason, Edits: edits}
+			value, err := json.Marshal(a)
+			if err != nil {
+				return invalidf("the changes cannot be stored: %v", err)
+			}
+			resume = pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}
+			if len(edits) > 0 {
+				b, err := json.Marshal(edits)
+				if err != nil {
+					return err
+				}
+				storedEdits = jsonText(e.redactJSON(b))
+				names = slices.Sorted(maps.Keys(edits))
+			}
+		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now() WHERE id = $1`,
-			approvalID, status, nullIfEmpty(actor.Name), nullIfEmpty(e.opts.Redactor.Apply(reason))); err != nil {
+			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now(), edits = $5::json WHERE id = $1`,
+			approvalID, status, nullIfEmpty(actor.Name), nullIfEmpty(e.opts.Redactor.Apply(reason)), storedEdits); err != nil {
 			return fmt.Errorf("workflow: settle approval: %w", err)
 		}
 		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
 			"approval_id": approvalID, "status": status, "by": actor.Name, "reason": e.opts.Redactor.Apply(reason),
-			"seq": seq, "index": idx,
+			// The names only: events go out to webhooks, and the content is
+			// for whoever may read the approval.
+			"seq": seq, "index": idx, "edited": names,
 		}); err != nil {
 			return err
 		}
-		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}, actor.Name)
+		return e.wake(ctx, tx, ag, resume, actor.Name)
 	})
 }
 
@@ -643,7 +686,7 @@ func (e *Engine) ApprovalsPage(ctx context.Context, tenantID, status, after stri
 func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) ([]Approval, error) {
 	rows, err := e.pool.Query(ctx,
 		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, coalesce(role, ''), question, reason, targets, payload::text, script,
-		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at
+		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at, editable, edits::text
 		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) `+tail, args...)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list approvals: %w", err)
@@ -653,11 +696,15 @@ func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) (
 	for rows.Next() {
 		var a Approval
 		var payload string
+		var edits *string
 		if err := rows.Scan(&a.ID, &a.AgentID, &a.ScriptSeq, &a.CallIndex, &a.Func, &a.Class, &a.Role, &a.Question, &a.Reason, &a.Targets,
-			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt); err != nil {
+			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt, &a.Editable, &edits); err != nil {
 			return nil, err
 		}
 		a.Payload = json.RawMessage(payload)
+		if edits != nil {
+			a.Edits = json.RawMessage(*edits)
+		}
 		if a.Targets == nil {
 			a.Targets = []string{}
 		}

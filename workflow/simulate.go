@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mrand "math/rand/v2"
 	"slices"
 	"strings"
@@ -727,7 +728,7 @@ func cmpErr(errs ...error) error {
 func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answers *scenario.Answerer, clock *scenario.Clock,
 	approvals *[]scenario.ApprovalEntry, inputs *[]scenario.InputEntry) (next *agentloop.Resume, w *scenario.WaitingForInfo, done bool) {
 	switch s.Reason {
-	case sandbox.SuspendApproval:
+	case sandbox.SuspendApproval, sandbox.SuspendReview:
 		var p workflowApprovalPayload
 		if err := json.Unmarshal(s.Payload, &p); err != nil {
 			return nil, nil, true
@@ -756,6 +757,20 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 			wait.Reason += fmt.Sprintf(" (the scenario answered as role %q; this call needs one of: %s)", ans.Role, strings.Join(roles, ", "))
 			return nil, wait, true
 		}
+		if len(ans.Edits) > 0 {
+			var editable []string
+			if p.Review {
+				editable = p.Editable
+			}
+			edits, err := checkEdits(o.Redactor, redactJSONWith(o.Redactor, p.Args), editable, ans.Edits)
+			if err != nil {
+				*approvals = append(*approvals, entry)
+				wait.Reason += fmt.Sprintf(" (the scenario's edits are refused: %v)", err)
+				return nil, wait, true
+			}
+			ans.Edits = edits
+			entry.Edited = slices.Sorted(maps.Keys(edits))
+		}
 		entry.Answer = ans.Decision
 		*approvals = append(*approvals, entry)
 		r := &agentloop.Resume{Call: s.Call}
@@ -775,6 +790,14 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 			r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
 		default:
 			return nil, nil, true
+		}
+		if p.Review {
+			value, err := json.Marshal(reviewAnswer{Approved: r.Kind == agentloop.ResumeGranted, Expired: ans.Decision == scenario.DecisionExpire,
+				Reason: r.Reason, Edits: ans.Edits})
+			if err != nil {
+				return nil, nil, true
+			}
+			r.Kind, r.Reason, r.Value = agentloop.ResumeAnswered, "", redactJSONWith(o.Redactor, value)
 		}
 		return r, nil, false
 

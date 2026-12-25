@@ -123,6 +123,11 @@ func (e *Engine) ReplayCase(ctx context.Context, tenantID string, actor Actor, i
 		out := scenario.ApprovalAnswers{}
 		for _, a := range list.Each {
 			a.Reason = r.Apply(a.Reason)
+			for name, v := range a.Edits {
+				if a.Edits[name], err = redact(v); err != nil {
+					return nil, invalidf("replay %s run %d: a changed field cannot be written redacted: %v", id, run, err)
+				}
+			}
 			out.Each = append(out.Each, a)
 		}
 		c.Approvals[r.Apply(fn)] = out

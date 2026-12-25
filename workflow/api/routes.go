@@ -58,6 +58,8 @@ type approvalJSON struct {
 	Targets        []string        `json:"targets"`
 	Payload        json.RawMessage `json:"payload"`
 	Script         string          `json:"script"`
+	Editable       []string        `json:"editable,omitempty"`
+	Edits          json.RawMessage `json:"edits,omitempty"`
 	Status         string          `json:"status"`
 	DecidedBy      string          `json:"decided_by,omitempty"`
 	DecisionReason string          `json:"decision_reason,omitempty"`
@@ -322,7 +324,7 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 	out := make([]approvalJSON, len(list))
 	for i, a := range list {
 		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Role: a.Role, Question: a.Question, Reason: a.Reason,
-			Targets: a.Targets, Payload: a.Payload, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
+			Targets: a.Targets, Payload: a.Payload, Editable: a.Editable, Edits: a.Edits, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
 			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
@@ -335,8 +337,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Approve *bool  `json:"approve"`
-		Reason  string `json:"reason"`
+		Approve *bool                      `json:"approve"`
+		Reason  string                     `json:"reason"`
+		Edits   map[string]json.RawMessage `json:"edits"`
 	}
 	if !decode(w, r, &req, false) {
 		return
@@ -346,7 +349,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.eng.Decide(r.Context(), tenantOf(r), id, workflow.Decision{
-		Approve: *req.Approve, Reason: req.Reason, Actor: actorOf(r)})
+		Approve: *req.Approve, Reason: req.Reason, Edits: req.Edits, Actor: actorOf(r)})
 	if err != nil {
 		s.fail(w, err)
 		return

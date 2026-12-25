@@ -104,11 +104,14 @@ type Handler struct {
 // Call kinds. A pack function that is no effect is CallPack; CallPlain is
 // everything that does not leave the script.
 const (
-	CallPlain    = ""
-	CallPack     = callPack
-	CallEffect   = kindEffect
-	CallAgent    = "agent"
-	CallApprove  = "approve"
+	CallPlain   = ""
+	CallPack    = callPack
+	CallEffect  = kindEffect
+	CallAgent   = "agent"
+	CallApprove = "approve"
+	// CallReview draws like CallApprove. Its answer is an object, so an if is
+	// folded into it when Test.Var is "<name>.approved".
+	CallReview   = "review"
 	CallAll      = "all"
 	CallRace     = "race"
 	CallSignal   = "signal"

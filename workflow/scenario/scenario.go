@@ -311,11 +311,14 @@ type ApprovalAnswer struct {
 	// Role is the role the answering person claims; it must be one the
 	// policy names for the call, otherwise the approval stays unanswered.
 	Role string `json:"role,omitempty"`
+	// Edits are the fields the person changes, by name; only with approve, and
+	// only for a review(), asked as "review:<role>".
+	Edits map[string]json.RawMessage `json:"edits,omitempty"`
 }
 
 // ApprovalAnswers is the answers for one function: a single answer applies to
 // every occurrence, a list is consumed one per occurrence. In the file each
-// answer is `approve`, `deny`, `expire` or {decision, reason, role}.
+// answer is `approve`, `deny`, `expire` or {decision, reason, role, edits}.
 type ApprovalAnswers struct {
 	Each []ApprovalAnswer
 	// Repeat is true for the scalar/object form, which answers every

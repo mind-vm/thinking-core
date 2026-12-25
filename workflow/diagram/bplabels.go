@@ -27,6 +27,7 @@ const (
 	bpDefault       = "Standard"
 	bpDeadlineByDef = "Frist (Standard)"
 	bpApproved      = "freigegeben"
+	bpReviewed      = "Antwort"
 	bpNot           = "NICHT"
 	bpAnd           = "UND"
 	bpOr            = "ODER"

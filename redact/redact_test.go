@@ -217,3 +217,16 @@ func TestRedactor_ApplyLeavesEscapedFormsInPlainText(t *testing.T) {
 		t.Fatalf("plain text over-redacted: %s", got)
 	}
 }
+
+func TestRedactor_PlaceholderIn(t *testing.T) {
+	r := redact.New([]string{"s3cr3t"}, []string{"[KEY]"})
+	if got := r.PlaceholderIn("Bearer [KEY]!"); got != "[KEY]" {
+		t.Errorf("got %q", got)
+	}
+	if got := r.PlaceholderIn("nothing hidden [HERE]"); got != "" {
+		t.Errorf("got %q", got)
+	}
+	if got := (*redact.Redactor)(nil).PlaceholderIn("[KEY]"); got != "" {
+		t.Errorf("nil: got %q", got)
+	}
+}

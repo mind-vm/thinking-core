@@ -78,6 +78,8 @@ func (e *Engine) policyFor(ag Agent, def Definition, specs *specIndex, phase *pg
 type taintHistory interface {
 	CallResults(ctx context.Context, session string, names []string, limit int) ([]pgstore.CallResult, error)
 	HumanTexts(ctx context.Context, session string) ([]string, error)
+	// ReviewEdits are the fields people changed in the session's reviews.
+	ReviewEdits(ctx context.Context, session string) ([]pgstore.ReviewEdit, error)
 	// ForeignInputs are the JSON documents a third party started the session
 	// with (a webhook body); they are sources like a function's result.
 	ForeignInputs(ctx context.Context, session string) ([]string, error)
@@ -263,6 +265,16 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 	// is matched as the script holds it and as the redactor would have stored
 	// it: otherwise a secret inside an address hides that address.
 	targets := withRedacted(c.Targets, red)
+	edits, err := h.ReviewEdits(ctx, ag.ID)
+	if err == nil && child {
+		var pe []pgstore.ReviewEdit
+		pe, err = h.ReviewEdits(ctx, ag.ParentID)
+		edits = append(edits, pe...)
+	}
+	if err != nil {
+		return fail
+	}
+	targets = slices.DeleteFunc(targets, func(t string) bool { return addedByPerson(t, edits) })
 	for _, f := range foreign {
 		if !json.Valid([]byte(f)) {
 			// A source that cannot be read cannot clear any target.
@@ -278,6 +290,18 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 		}
 	}
 	return sandbox.Allow()
+}
+
+// addedByPerson reports whether a person wrote the target into a field of a
+// review that did not have it. One that was there before stays what it was: a
+// person who corrects a typo in a draft has not vouched for the address a
+// mail smuggled into it.
+func addedByPerson(target string, edits []pgstore.ReviewEdit) bool {
+	c := taintCandidate(target)
+	in := func(raw json.RawMessage) bool {
+		return slices.ContainsFunc(collectStrings(raw), func(s string) bool { return strings.Contains(strings.ToLower(s), c) })
+	}
+	return slices.ContainsFunc(edits, func(e pgstore.ReviewEdit) bool { return in(e.Edited) && !in(e.Shown) })
 }
 
 // withRedacted is targets plus what the redactor makes of each, when it

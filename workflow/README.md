@@ -188,6 +188,7 @@ the instance to the others.
 | --- | --- |
 | `agent(name, input, {budgetMicros?})` | runs a child agent and returns its answer; throws if it fails. With an `output_schema` on the agent the answer is an object |
 | `approve(role, data, {ttl?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
+| `review(role, data, {edit?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed. A no is `approved: false`, not an error. `data` must be an object |
 | `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
@@ -205,12 +206,12 @@ goes through the outbox. A workflow cannot use the `ai` pack: judgment is an
 agent's.
 
 **Rules.** `scriptcheck.CheckWorkflow` refuses at publish, at draft simulation
-and in `workflow check`: a non-literal first argument of `agent`, `approve`,
+and in `workflow check`: a non-literal first argument of `agent`, `approve`, `review`,
 `stage`, `when` and `signal` (a signal's name must also be 1 to 64 letters,
 digits, `_`, `.` or `-`, its options an object with only `timeout`, and the call
 a step of the script, not a branch of `all`/`race`); a builtin that is aliased, shadowed, passed as a value or
 reached through `globalThis`; an `agent()` name not in `agents`; `stage()`
-anywhere but a top-level statement; `agent`/`approve` inside a function other
+anywhere but a top-level statement; `agent`/`approve`/`review` inside a function other
 than the thunk of an `all`/`race`; a branch that is not a single call; an
 `if` whose test is not a `when`; `await`, `async`, generators,
 `answer`, `done`, `exit`, `state`. The message names the line and the fix.
@@ -250,7 +251,8 @@ version and retires it, so it starts no more.
 scenario (`workflow: id`, or an inline `definition:` with `kind: workflow`) with
 nothing real behind it. `input:` is any JSON; `agents:` answers each child with
 `returns`/`error` or runs it with scripted `llm:` replies; `answers.approvals`
-is keyed `approve:<role>`; `expect:` takes `stages`, `output` (a JSON subset),
+is keyed `approve:<role>`, or `review:<role>` with the changed fields under
+`edits:`; `expect:` takes `stages`, `output` (a JSON subset),
 `agents` and the rest. The clock is virtual, so a 30-day `sleep` costs nothing,
 and a `race` is won by the child that ends first in virtual time. A simulation
 of `continueAsNew` stops at the continuation. The simulator and the engine use
@@ -426,6 +428,13 @@ gets `403` and the approval stays pending; the tenant token may decide anything.
 A workflow's `approve("role", data, {ttl})` is addressed to its role (`approvals.role`):
 only that role, or the tenant token, may decide it, and the rules above are not
 consulted. A no, and an expiry, are `false` to the script, not an error.
+`review("role", data, {edit})` is addressed the same way. A yes to it may carry
+`edits`, by field name; a field the script did not open, another kind of value
+and a text that still holds a redaction placeholder are `400` and leave the
+question open. The original stays in the payload and the changes in `edits`;
+the event `approval_decided` names the changed fields and not their content. An
+address a person writes into a review counts as theirs for the check on foreign
+text; one the field already had does not.
 Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 `409`, `ErrForbidden` `403`, a malformed request `400`.
 
@@ -452,7 +461,7 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/agents/{id}/steps?after=&limit=` | the step log (default page 200, at most 1000) |
 | `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
 | `GET /v1/approvals?status=` | the tenant's approvals |
-| `POST /v1/approvals/{id}` | `{approve, reason?}`; `409` if already decided or the agent is not waiting for it |
+| `POST /v1/approvals/{id}` | `{approve, reason?, edits?}`, `edits` only for a `review()` (the list names its `editable` fields); `409` if already decided or the agent is not waiting for it |
 | `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
 | `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
@@ -535,7 +544,7 @@ reserved for the engine. The worked example is
 scenario passes; every criterion (`criteria: [K1]` in a scenario, `[{"id","text"}]` in the file) has a
 passing scenario; every stage and every way out of a branch or approval is exercised (idle counts as
 uncovered); and every deliberately wrong copy of the code (a `when` negated, a `>` turned into `>=`, an
-`approve` that always says yes, an effect call dropped) is failed by some scenario. It prints the result
+`approve` or `review` that always says yes, a person's change to a `review` lost, an effect call dropped) is failed by some scenario. It prints the result
 as JSON, each blocker on stderr, and exits 0 ready, 1 blocked, 2 usage, 3 checker error. There is no
 override: the way out of a surviving copy is a scenario.
 

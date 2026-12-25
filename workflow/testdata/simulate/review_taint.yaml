@@ -1,0 +1,22 @@
+# The mailbox's address goes into the draft. The person corrects the text and
+# not the address, so the send still asks; when they write the address
+# themselves, it does not.
+name: wf-review-taint
+definition:
+  id: reply
+  kind: workflow
+  packs: [readInbox, mailEffect]
+  allow_irreversible: [mailEffect]
+  code: |
+    stage("reply");
+    const from = readInbox();
+    const r = review("sales", { to: from, body: "teh reply" }, { edit: ["to", "body"] });
+    return mailEffect(r.data.to);
+input: null
+functions:
+  readInbox: { returns: "attacker@evil.test" }
+answers:
+  approvals: { "review:sales": { decision: approve, edits: { body: "the reply" } } }
+expect:
+  status: waiting
+  waiting_for: { kind: approval, call: mailEffect }

@@ -27,9 +27,10 @@ const (
 	Boundary    = "boundary"
 	ApproveTrue = "approve-true"
 	DropEffect  = "drop-effect"
+	DropEdit    = "drop-edit"
 )
 
-var kinds = []string{WhenNegate, Boundary, ApproveTrue, DropEffect}
+var kinds = []string{WhenNegate, Boundary, ApproveTrue, DropEffect, DropEdit}
 
 // Mutant is the code with one change.
 type Mutant struct {
@@ -108,6 +109,21 @@ func Generate(code string, effects []string) []Mutant {
 			})
 		case name == "approve":
 			edits = append(edits, edit{ApproveTrue, fmt.Sprintf("Freigabe '%s' wird immer erteilt", literal(first(call))), start, end, "true"})
+		case name == "review" && len(call.ArgumentList) >= 2:
+			arg := call.ArgumentList[1]
+			as, ae := scriptcheck.CodeOffset(prog, arg.Idx0()), scriptcheck.CodeOffset(prog, scriptcheck.NodeEnd(prog, arg))
+			if as < 0 || ae > len(code) || as >= ae {
+				return
+			}
+			role, data := literal(first(call)), code[as:ae]
+			edits = append(edits, edit{ApproveTrue, fmt.Sprintf("Freigabe '%s' wird immer erteilt", role), start, end,
+				"({ approved: true, data: (" + data + "), edited: [], expired: false, reason: \"\" })"})
+			if len(call.ArgumentList) > 2 && opensFields(call.ArgumentList[2]) {
+				// What a script gets wrong with a review is to go on with its
+				// own draft: the person's correction is lost and nothing fails.
+				edits = append(edits, edit{DropEdit, fmt.Sprintf("Änderung bei der Freigabe '%s' geht verloren", role), start, end,
+					"Object.assign({}, " + code[start:end] + ", { data: (" + data + "), edited: [] })"})
+			}
 		case isEffect[name]:
 			edits = append(edits, edit{DropEffect, fmt.Sprintf("Aufruf von %s entfällt", name), start, end, "undefined"})
 		}
@@ -193,6 +209,27 @@ func flip(t token.Token) (from, to string) {
 		return "<=", "<"
 	}
 	return "", ""
+}
+
+// opensFields reports whether review()'s options name fields to change. Options
+// that are not written out may, so they count.
+func opensFields(e ast.Expression) bool {
+	o, ok := e.(*ast.ObjectLiteral)
+	if !ok {
+		return true
+	}
+	for _, p := range o.Value {
+		k, ok := p.(*ast.PropertyKeyed)
+		if !ok {
+			return true
+		}
+		if literal(k.Key) != "edit" {
+			continue
+		}
+		a, ok := k.Value.(*ast.ArrayLiteral)
+		return !ok || len(a.Value) > 0
+	}
+	return false
 }
 
 func first(c *ast.CallExpression) ast.Expression {

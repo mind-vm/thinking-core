@@ -27,6 +27,10 @@ const (
 
 func signalLabel(name string) string { return "wartet auf Signal „" + name + "“" }
 
+// reviewKey marks an approval whose person may change the data: its value is an
+// object, while approve() gives a yes or a no.
+const reviewKey = "review"
+
 func approvalLabel(role string) string { return "Freigabe durch " + role }
 
 // warnNested says why a step is drawn as processing: a call that waits or

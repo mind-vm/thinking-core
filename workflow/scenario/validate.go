@@ -140,6 +140,9 @@ func (s *Scenario) Validate() error {
 			default:
 				add(ip, "decision %q is not approve, deny or expire", one.Decision)
 			}
+			if len(one.Edits) > 0 && one.Decision != DecisionApprove {
+				add(ip+".edits", "only a yes can carry changes")
+			}
 		}
 	}
 

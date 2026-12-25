@@ -167,7 +167,7 @@ func suspended(s *sandbox.Suspension) (verdict, bool) {
 	}
 	v := verdict{Suspension: s}
 	switch s.Reason {
-	case sandbox.SuspendApproval:
+	case sandbox.SuspendApproval, sandbox.SuspendReview:
 		v.Status, v.Reason = StatusWaiting, ReasonApproval
 	case sandbox.SuspendInput:
 		v.Status, v.Reason = StatusWaiting, ReasonInput

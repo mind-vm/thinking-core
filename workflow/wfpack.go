@@ -40,7 +40,7 @@ func wrapWorkflow(code string) string { return wfPrefix + code + wfSuffix }
 // wfBuiltins are the gated functions a workflow gets. workflowPolicy lets
 // exactly these through unasked; matching on a "wf." prefix instead would let
 // any host pack that picks such a name inherit the exemption.
-var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true, "wf.signal": true, "wf.correlate": true}
+var wfBuiltins = map[string]bool{"wf.stage": true, "wf.continueAsNew": true, "wf.spawn": true, "wf.wait": true, "wf.signal": true, "wf.correlate": true, wfReview: true}
 
 // wfStaged are the builtins whose cache record waits for the phase's commit,
 // because what they staged does too. wf.wait and wf.signal are not among them,
@@ -92,6 +92,9 @@ type workflowApprovalPayload struct {
 	Args     json.RawMessage `json:"args,omitempty"`
 	Role     string          `json:"role,omitempty"`
 	TTLMs    int64           `json:"ttl_ms,omitempty"`
+	// Review and Editable are set by review().
+	Review   bool     `json:"review,omitempty"`
+	Editable []string `json:"editable,omitempty"`
 }
 
 // wfApprovals asks the way the core does, except for approve(): its question
@@ -104,7 +107,7 @@ func (a wfApprovals) RequestApproval(ctx context.Context, c sandbox.Call, questi
 	if c.Name != wfApprove {
 		return a.inner.RequestApproval(ctx, c, question, reason)
 	}
-	role, data, ttl, err := approveArgs(c)
+	role, data, ttl, err := approveArgs("approve", c)
 	if err != nil {
 		return false, err
 	}
@@ -120,19 +123,19 @@ func (a wfApprovals) RequestApproval(ctx context.Context, c sandbox.Call, questi
 
 // approveArgs reads and checks approve()'s arguments: the role, the data the
 // approver is shown as JSON (nil when there is none), and the deadline (zero
-// for the engine's default).
-func approveArgs(c sandbox.Call) (role string, data json.RawMessage, ttl time.Duration, err error) {
+// for the engine's default). fn is the word the script used.
+func approveArgs(fn string, c sandbox.Call) (role string, data json.RawMessage, ttl time.Duration, err error) {
 	role, _ = c.Arg(0).(string)
 	if !roleName.MatchString(role) {
-		return "", nil, 0, fmt.Errorf("approve: the role must be a name of 1 to 64 letters, digits, '_', '.' or '-' (the role a principal holds), got %v", c.Arg(0))
+		return "", nil, 0, fmt.Errorf(fn+": the role must be a name of 1 to 64 letters, digits, '_', '.' or '-' (the role a principal holds), got %v", c.Arg(0))
 	}
 	if v := c.Arg(1); v != nil {
 		b, merr := json.Marshal(v)
 		if merr != nil {
-			return "", nil, 0, fmt.Errorf("approve: the data cannot be shown to an approver as JSON: %w", merr)
+			return "", nil, 0, fmt.Errorf(fn+": the data cannot be shown to an approver as JSON: %w", merr)
 		}
 		if len(b) > maxApproveDataBytes {
-			return "", nil, 0, fmt.Errorf("approve: the data is %d bytes, over the %d an approver is shown; pass what the decision needs, not everything", len(b), maxApproveDataBytes)
+			return "", nil, 0, fmt.Errorf(fn+": the data is %d bytes, over the %d an approver is shown; pass what the decision needs, not everything", len(b), maxApproveDataBytes)
 		}
 		data = b
 	}
@@ -144,11 +147,11 @@ func approveArgs(c sandbox.Call) (role string, data json.RawMessage, ttl time.Du
 	case float64:
 		ms = n
 	default:
-		return "", nil, 0, fmt.Errorf("approve: ttl must be a number of milliseconds or a duration like ms(\"2d\"), got %v", c.Arg(2))
+		return "", nil, 0, fmt.Errorf(fn+": ttl must be a number of milliseconds or a duration like ms(\"2d\"), got %v", c.Arg(2))
 	}
 	if c.Arg(2) != nil {
 		if math.IsNaN(ms) || !(ms >= 1) || ms > float64(maxApproveTTL.Milliseconds()) {
-			return "", nil, 0, fmt.Errorf("approve: ttl must be between 1ms and 365 days, got %v", c.Arg(2))
+			return "", nil, 0, fmt.Errorf(fn+": ttl must be between 1ms and 365 days, got %v", c.Arg(2))
 		}
 		ttl = time.Duration(ms) * time.Millisecond
 	}
@@ -446,11 +449,11 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 				Name:  wfApprove,
 				Class: sandbox.Write,
 				Validate: func(c sandbox.Call) error {
-					_, _, _, err := approveArgs(c)
+					_, _, _, err := approveArgs("approve", c)
 					return err
 				},
 				Ask: func(c sandbox.Call) string {
-					role, data, _, _ := approveArgs(c)
+					role, data, _, _ := approveArgs("approve", c)
 					q := "The workflow asks " + role + " to approve"
 					if len(data) > 0 {
 						q += ": " + truncate(string(data), 400)
@@ -469,6 +472,7 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 				// the handler is simulated, and it has nothing to reach.
 				Simulate: func(sandbox.Call, *sandbox.SimState) (any, error) { return true, nil },
 			},
+			reviewSpec(),
 			{
 				Name:  "wf.continueAsNew",
 				Class: sandbox.Write,
@@ -956,6 +960,18 @@ const workflowLibJS = `
       if (e && typeof e.message === 'string' && e.message.indexOf(declined) === 0) return false;
       throw e;
     }
+  };
+
+  // review(role, data, {edit, ttl}) asks like approve() and lets the person
+  // change the named fields. The answer is an object, for a no as well.
+  g.review = function (role, data, opts) {
+    if (opts !== undefined && opts !== null) {
+      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'edit' && k !== 'ttl'; })) {
+        throw new Error('review: the third argument is an options object like {edit: ["subject", "body"], ttl: ms("2d")}');
+      }
+    }
+    var ttl = opts && opts.ttl !== undefined && opts.ttl !== null ? g.ms(opts.ttl) : null;
+    return wf.review(role, data, ttl, opts && opts.edit ? opts.edit : []);
   };
 
   // Inside an all/race thunk agent() only starts the child and returns a
