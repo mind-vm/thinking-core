@@ -149,6 +149,9 @@ only ever had the receipt.
 | `retry` | do it again, at the risk that it happens twice |
 | `abandon` | leave it |
 
+`POST /v1/effects/{id}/cancel` takes a delivery back before its first attempt
+(`cancelled`). Once an attempt has begun it is `409`: it may have happened.
+
 Whoever may approve the function may decide. `GET /v1/effects?status=unclear`
 lists what is open, and `effect_unclear` and `effect_resolved` are events a
 webhook can subscribe to. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
@@ -189,8 +192,8 @@ the instance to the others.
 | Call | Does |
 | --- | --- |
 | `agent(name, input, {budgetMicros?})` | runs a child agent and returns its answer; throws if it fails. With an `output_schema` on the agent the answer is an object |
-| `approve(role, data, {ttl?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
-| `review(role, data, {edit?, confirm?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed. A no is `approved: false`, not an error. `confirm: ["to"]` lets the yes cover the recipient as well: a send of this instance to exactly that value does not ask again because a third party wrote it. `data` must be an object |
+| `approve(role, data, {ttl?, remind?, then?, postpone?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
+| `review(role, data, {edit?, confirm?, ttl?, remind?, then?, postpone?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, withdrawn, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed, `withdrawn` when the question was taken back. A no is `approved: false`, not an error. `confirm: ["to"]` lets the yes cover the recipient as well: a send of this instance to exactly that value does not ask again because a third party wrote it. `data` must be an object |
 | `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
@@ -441,6 +444,23 @@ is the exception: the question names its value first, the list has it under
 `confirm` for a surface to highlight, and a yes vouches for exactly that value,
 in this instance and not in the agents it starts. A value that was shown with
 something redacted in it is never confirmed.
+
+**When nobody answers.** All of it is said in the script, so it can be read there:
+
+- `remind: ms("1d")` sends the event `approval_reminder` that long after the
+  question was asked. Whom it reaches, and how, is the application's business.
+- `then: {role: "lead", ttl: ms("1d")}` (or a list, at most five; each may have
+  its own `remind`) hands the question on when its deadline passes, with a new
+  one (event `approval_handed_over`). It stays one question: `role` in the list
+  is who is asked now, `roles` everybody who may answer, and that includes
+  whoever was asked before. Only after the last deadline has it expired.
+- `POST /v1/approvals/{id}/postpone` puts the deadline off for somebody who
+  waits for information. Who may decide may do it, up to `postpone: ms("14d")`
+  over all postponements; without the option it is the deadline once more, and
+  `0` forbids it. `postponable_until` in the list is the latest time accepted.
+
+In a scenario `expire` hands the question to the next role, so a list of
+answers goes through the stages: `["expire", {decision: approve, role: lead}]`.
 Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 `409`, `ErrForbidden` `403`, a malformed request `400`.
 
@@ -468,6 +488,9 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `GET /v1/agents/{id}/stream` | Server-Sent Events, below |
 | `GET /v1/approvals?status=` | the tenant's approvals |
 | `POST /v1/approvals/{id}` | `{approve, reason?, edits?}`, `edits` only for a `review()` (the list names its `editable` fields); `409` if already decided or the agent is not waiting for it |
+| `POST /v1/approvals/{id}/withdraw` | `{reason?}`; closes a question that no longer needs an answer (the customer was called). The script goes on as after a no, a `review()` says `withdrawn`. For the tenant token and whoever may decide; `409` once it is decided |
+| `POST /v1/approvals/{id}/postpone` | `{until, reason?}`; moves the deadline of an open question to a later time; `400` past `postponable_until`; `409` once it is decided |
+| `POST /v1/effects/{id}/cancel` | `{reason?}`; takes back a delivery before its first attempt; `409` once one has begun |
 | `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
 | `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
@@ -665,7 +688,8 @@ is untrusted too. The route logs neither body nor secret. It does no rate
 limiting: put that in the reverse proxy in front of the server, where the client
 address is known.
 
-**Webhooks.** A subscription (`events` from `approval`, `approval_decided`,
+**Webhooks.** A subscription (`events` from `approval`, `approval_reminder`,
+`approval_handed_over`, `approval_postponed`, `approval_decided`,
 `input`, `status`, `effect_failed`, `effect_unclear`, `effect_resolved`,
 `watched`; all when omitted) gets a `POST` per event:
 `{id, type, tenant_id, agent_id, seq, created_at, payload}`, with

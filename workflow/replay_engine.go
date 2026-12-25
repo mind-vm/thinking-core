@@ -382,14 +382,15 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 	// up on) is where the instance stopped, so the replay waits there too.
 	in.approvals = map[string]scenario.ApprovalAnswers{}
 	rows, err := q.Query(ctx,
-		`SELECT func, status, role, decision_reason, edits::text FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index`, row.ID)
+		`SELECT func, status, role, decision_reason, edits::text, stage FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index`, row.ID)
 	if err != nil {
 		return in, "", err
 	}
 	for rows.Next() {
 		var fn, status string
 		var role, reason, edits *string
-		if err := rows.Scan(&fn, &status, &role, &reason, &edits); err != nil {
+		var stage int
+		if err := rows.Scan(&fn, &status, &role, &reason, &edits, &stage); err != nil {
 			rows.Close()
 			return in, "", err
 		}
@@ -413,6 +414,11 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 			}
 		case "expired":
 			a.Decision = scenario.DecisionExpire
+		case "withdrawn":
+			a.Decision = scenario.DecisionWithdraw
+			if reason != nil {
+				a.Reason = *reason
+			}
 		default:
 			status = ""
 		}
@@ -420,6 +426,10 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 			break
 		}
 		aa := in.approvals[fn]
+		// The roles that let their deadline pass before the one who ended it.
+		for range stage {
+			aa.Each = append(aa.Each, scenario.ApprovalAnswer{Decision: scenario.DecisionExpire})
+		}
 		aa.Each = append(aa.Each, a)
 		in.approvals[fn] = aa
 	}

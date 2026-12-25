@@ -440,95 +440,100 @@ func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Deci
 	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.Edits, d.Actor)
 }
 
+// withdrawnReason starts what a script reads about a withdrawn question. It says
+// that nobody decided, which "denied" would not.
+const withdrawnReason = "approval withdrawn"
+
+// WithdrawApproval closes a question that no longer needs an answer: somebody
+// has dealt with the matter another way. The script goes on as after a no; a
+// review() says withdrawn. The tenant token and whoever may decide may do it.
+//
+// A question that has been answered is ErrState. After a yes the effect may be
+// queued or gone; CancelEffect takes back one that has not begun.
+func (e *Engine) WithdrawApproval(ctx context.Context, tenantID, approvalID, reason string, actor Actor) error {
+	return e.settleApproval(ctx, tenantID, approvalID, "withdrawn", agentloop.ResumeDenied, reason, nil, actor)
+}
+
 func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, edits map[string]json.RawMessage, actor Actor) error {
 	if err := notFoundIfNotUUID(tenantID, approvalID); err != nil {
 		return err
 	}
 	return e.withTx(ctx, func(tx pgx.Tx) error {
-		// The agent before the approval: Kill locks in that order, and the
-		// reverse would let the two wait for each other.
-		var agentID, fn, class string
-		var role *string
-		err := tx.QueryRow(ctx, `SELECT agent_id::text, func, class, role FROM approvals WHERE id = $1 AND tenant_id = $2`, approvalID, tenantID).Scan(&agentID, &fn, &class, &role)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+		return e.settleApprovalTx(ctx, tx, tenantID, approvalID, status, kind, reason, edits, actor)
+	})
+}
+
+func (e *Engine) settleApprovalTx(ctx context.Context, tx pgx.Tx, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, edits map[string]json.RawMessage, actor Actor) error {
+	q, err := lockQuestion(ctx, tx, tenantID, approvalID)
+	if err != nil {
+		return err
+	}
+	// Before the state checks: a refused caller learns nothing about
+	// whether the approval was still open.
+	if err := checkDecider(ctx, tx, tenantID, actor, q.fn, q.class, q.roles); err != nil {
+		return err
+	}
+	if q.status != "pending" {
+		return fmt.Errorf("%w: the approval is already %s", ErrState, q.status)
+	}
+	ag, p, seq, idx := q.agent, q.payload, q.seq, q.index
+	if err := waitingAt(ag, ReasonApproval, seq, idx); err != nil {
+		return err
+	}
+	var editable []string
+	if err := tx.QueryRow(ctx, `SELECT editable FROM approvals WHERE id = $1`, approvalID).Scan(&editable); err != nil {
+		return err
+	}
+	if editable == nil && len(edits) > 0 {
+		return invalidf("this approval takes a yes or a no; only a review() can be changed")
+	}
+	resume := pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}
+	if status == "withdrawn" {
+		resume.Reason = withdrawnReason
+		if reason != "" {
+			resume.Reason += ": " + reason
 		}
+	}
+	var storedEdits *string
+	names := []string{}
+	if editable != nil {
+		if edits, err = checkEdits(e.opts.Redactor, p.Args, editable, edits); err != nil {
+			return err
+		}
+		a := reviewAnswer{Approved: kind == agentloop.ResumeGranted, Expired: status == "expired", Withdrawn: status == "withdrawn", Reason: reason, Edits: edits}
+		value, err := json.Marshal(a)
 		if err != nil {
-			return err
+			return invalidf("the changes cannot be stored: %v", err)
 		}
-		// Before the state checks: a refused caller learns nothing about
-		// whether the approval was still open.
-		if err := checkDecider(ctx, tx, tenantID, actor, fn, class, role); err != nil {
-			return err
-		}
-		ag, err := lockAgent(ctx, tx, tenantID, agentID)
-		if err != nil {
-			return err
-		}
-		var cur string
-		var seq int64
-		var idx int
-		var editable []string
-		var payload string
-		if err := tx.QueryRow(ctx, `SELECT status, script_seq, call_index, editable, payload::text FROM approvals WHERE id = $1 FOR UPDATE`, approvalID).
-			Scan(&cur, &seq, &idx, &editable, &payload); err != nil {
-			return err
-		}
-		if cur != "pending" {
-			return fmt.Errorf("%w: the approval is already %s", ErrState, cur)
-		}
-		if err := waitingAt(ag, ReasonApproval, seq, idx); err != nil {
-			return err
-		}
-		if editable == nil && len(edits) > 0 {
-			return invalidf("this approval takes a yes or a no; only a review() can be changed")
-		}
-		resume := pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}
-		var storedEdits *string
-		names := []string{}
-		if editable != nil {
-			var p workflowApprovalPayload
-			if err := json.Unmarshal([]byte(payload), &p); err != nil {
-				return fmt.Errorf("workflow: read review: %w", err)
-			}
-			if edits, err = checkEdits(e.opts.Redactor, p.Args, editable, edits); err != nil {
+		resume = pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}
+		if len(edits) > 0 {
+			b, err := json.Marshal(edits)
+			if err != nil {
 				return err
 			}
-			a := reviewAnswer{Approved: kind == agentloop.ResumeGranted, Expired: status == "expired", Reason: reason, Edits: edits}
-			value, err := json.Marshal(a)
-			if err != nil {
-				return invalidf("the changes cannot be stored: %v", err)
-			}
-			resume = pendingResume{Call: ag.Suspension.Call, Kind: agentloop.ResumeAnswered, Value: value}
-			if len(edits) > 0 {
-				b, err := json.Marshal(edits)
-				if err != nil {
-					return err
-				}
-				storedEdits = jsonText(e.redactJSON(b))
-				names = slices.Sorted(maps.Keys(edits))
-			}
+			storedEdits = jsonText(e.redactJSON(b))
+			names = slices.Sorted(maps.Keys(edits))
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now(), edits = $5::json WHERE id = $1`,
-			approvalID, status, nullIfEmpty(actor.Name), nullIfEmpty(e.opts.Redactor.Apply(reason)), storedEdits); err != nil {
-			return fmt.Errorf("workflow: settle approval: %w", err)
-		}
-		if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
-			"approval_id": approvalID, "status": status, "by": actor.Name, "reason": e.opts.Redactor.Apply(reason),
-			// The names only: events go out to webhooks, and the content is
-			// for whoever may read the approval.
-			"seq": seq, "index": idx, "edited": names,
-		}); err != nil {
-			return err
-		}
-		return e.wake(ctx, tx, ag, resume, actor.Name)
-	})
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE approvals SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now(), edits = $5::json WHERE id = $1`,
+		approvalID, status, nullIfEmpty(actor.Name), nullIfEmpty(e.opts.Redactor.Apply(reason)), storedEdits); err != nil {
+		return fmt.Errorf("workflow: settle approval: %w", err)
+	}
+	if err := addEvent(ctx, tx, tenantID, ag.ID, nil, "approval_decided", map[string]any{
+		"approval_id": approvalID, "status": status, "by": actor.Name, "reason": e.opts.Redactor.Apply(reason),
+		// The names only: events go out to webhooks, and the content is
+		// for whoever may read the approval.
+		"seq": seq, "index": idx, "edited": names,
+	}); err != nil {
+		return err
+	}
+	return e.wake(ctx, tx, ag, resume, actor.Name)
 }
 
 // checkDecider is who may decide about a call: the roles the tenant's rules
 // name for the function, or the one role the question was addressed to.
-func checkDecider(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, fn, class string, role *string) error {
+func checkDecider(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, fn, class string, roles []string) error {
 	if actor.Admin {
 		return nil
 	}
@@ -542,12 +547,12 @@ func checkDecider(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, 
 		return fmt.Errorf("%w: the tenant's approver rules cannot be read", ErrForbidden)
 	}
 	need := pol.approverRoles(fn, class)
-	if role != nil {
+	if roles != nil {
 		// A question addressed to a role is that role's to answer, whatever the
 		// tenant's rules say about the function: a rule written for payments
 		// must neither let legal's question be decided by finance nor lock the
 		// role out.
-		need = []string{*role}
+		need = roles
 	}
 	if !actor.mayDecide(need) {
 		return fmt.Errorf("%w: deciding %s needs one of the roles %v", ErrForbidden, fn, need)
@@ -686,7 +691,7 @@ func (e *Engine) ApprovalsPage(ctx context.Context, tenantID, status, after stri
 func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) ([]Approval, error) {
 	rows, err := e.pool.Query(ctx,
 		`SELECT id::text, agent_id::text, script_seq, call_index, func, class, coalesce(role, ''), question, reason, targets, payload::text, script,
-		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at, editable, edits::text
+		        status, coalesce(decided_by, ''), coalesce(decision_reason, ''), created_at, expires_at, decided_at, editable, edits::text, `+approvalRoles+`, stage, postponed_ms
 		 FROM approvals WHERE tenant_id = $1 AND ($2 = '' OR status = $2) `+tail, args...)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list approvals: %w", err)
@@ -697,17 +702,21 @@ func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) (
 		var a Approval
 		var payload string
 		var edits *string
+		var stage int
+		var postponedMs int64
 		if err := rows.Scan(&a.ID, &a.AgentID, &a.ScriptSeq, &a.CallIndex, &a.Func, &a.Class, &a.Role, &a.Question, &a.Reason, &a.Targets,
-			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt, &a.Editable, &edits); err != nil {
+			&payload, &a.Script, &a.Status, &a.DecidedBy, &a.DecisionReason, &a.CreatedAt, &a.ExpiresAt, &a.DecidedAt, &a.Editable, &edits, &a.Roles, &stage, &postponedMs); err != nil {
 			return nil, err
 		}
 		a.Payload = json.RawMessage(payload)
-		if a.Editable != nil {
-			var p workflowApprovalPayload
-			if err := json.Unmarshal(a.Payload, &p); err != nil {
-				return nil, fmt.Errorf("workflow: read review: %w", err)
-			}
-			a.Confirm = p.Confirm
+		var p workflowApprovalPayload
+		if err := json.Unmarshal(a.Payload, &p); err != nil && a.Editable != nil {
+			return nil, fmt.Errorf("workflow: read review: %w", err)
+		}
+		a.Confirm = p.Confirm
+		if left := p.postponeLeft(stage, postponedMs, e.opts.ApprovalTTL); a.Status == "pending" && left > 0 {
+			at := a.ExpiresAt.Add(left)
+			a.PostponableUntil = &at
 		}
 		if edits != nil {
 			a.Edits = json.RawMessage(*edits)

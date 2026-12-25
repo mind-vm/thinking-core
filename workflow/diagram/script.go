@@ -139,6 +139,10 @@ type Call struct {
 	// Args are the arguments in words, each with the name of its parameter,
 	// of a pack function or an effect.
 	Args []string
+	// Remind, Postpone and Then are what an approval says about a question
+	// nobody answers: two durations as written, and the next roles in order.
+	Remind, Postpone string
+	Then             []string
 	// Next is the input of continueAsNew as written.
 	Next string
 	// Branches are those of all and race.

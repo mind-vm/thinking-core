@@ -58,6 +58,8 @@ const (
 	DecisionApprove = "approve"
 	DecisionDeny    = "deny"
 	DecisionExpire  = "expire"
+	// DecisionWithdraw: the question is taken back before anybody answers.
+	DecisionWithdraw = "withdraw"
 )
 
 // OriginWebhook is a start by a third party: its input is foreign text.
@@ -318,7 +320,7 @@ type ApprovalAnswer struct {
 
 // ApprovalAnswers is the answers for one function: a single answer applies to
 // every occurrence, a list is consumed one per occurrence. In the file each
-// answer is `approve`, `deny`, `expire` or {decision, reason, role, edits}.
+// answer is `approve`, `deny`, `expire`, `withdraw` or {decision, reason, role, edits}.
 type ApprovalAnswers struct {
 	Each []ApprovalAnswer
 	// Repeat is true for the scalar/object form, which answers every

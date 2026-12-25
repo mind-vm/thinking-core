@@ -1,6 +1,9 @@
 package diagram
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // review() is an approval with the same two ways out; the if that asks for its
 // yes is folded into it as approve()'s is, and any other question about the
@@ -55,4 +58,21 @@ func TestDrawFoldsAReview(t *testing.T) {
 	no.Var, no.Not = "r.approved", true
 	g := draw(t, Script{End: Pos{9, 1}, Body: []Stmt{ask, {Kind: StmtIf, Span: at(2), Head: at(2), Test: no, Body: []Stmt{{Kind: StmtReturn, Span: at(3)}}}, does(4, CallPack, "book")}})
 	wantLines(t, g, "/approval:sales#rejected->/end:1", "/approval:sales#approved->/code:book", "/code:book#out->/end:2")
+}
+
+// Whoever reads the diagram sees whom the question goes to when nobody
+// answers, whichever language the workflow is written in.
+func TestApprovalShowsWhoIsAskedNext(t *testing.T) {
+	js := gen(t, `stage("s"); approve("sales", { a: 1 }, { ttl: ms("2d"), remind: ms("1d"), postpone: ms("14d"), then: [{ role: "lead", ttl: ms("1d") }, { role: "boss", ttl: ms("1d") }] });`)
+	ask := does(1, CallApprove, "sales")
+	ask.Top.Deadline, ask.Top.Remind, ask.Top.Then = "2d", "1d", []string{"lead", "boss"}
+	py := draw(t, Script{End: Pos{9, 1}, Body: []Stmt{ask}})
+	if n := node(t, js, "s/approval:sales"); n.Data["remind"] != `ms("1d")` || n.Data["postpone"] != `ms("14d")` {
+		t.Errorf("data = %v", n.Data)
+	}
+	for _, g := range []*Graph{js, py} {
+		if m := g.Mermaid(); !strings.Contains(m, "danach lead, boss") {
+			t.Errorf("mermaid does not name the next roles:\n%s", m)
+		}
+	}
 }

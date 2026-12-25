@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -77,4 +78,51 @@ func (s *Server) resolveEffect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "outcome": req.Outcome})
+}
+
+func (s *Server) cancelEffect(w http.ResponseWriter, r *http.Request) {
+	s.takeBack(w, r, "cancelled", s.eng.CancelEffect)
+}
+
+func (s *Server) withdraw(w http.ResponseWriter, r *http.Request) {
+	s.takeBack(w, r, "withdrawn", s.eng.WithdrawApproval)
+}
+
+func (s *Server) takeBack(w http.ResponseWriter, r *http.Request, status string, do func(ctx context.Context, tenantID, id, reason string, actor workflow.Actor) error) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &req, true) {
+		return
+	}
+	if err := do(r.Context(), tenantOf(r), id, req.Reason, actorOf(r)); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": id, "status": status})
+}
+
+func (s *Server) postpone(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var req struct {
+		Until  time.Time `json:"until"`
+		Reason string    `json:"reason"`
+	}
+	if !decode(w, r, &req, false) {
+		return
+	}
+	if err := s.eng.PostponeApproval(r.Context(), tenantOf(r), id, req.Until, req.Reason, actorOf(r)); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "expires_at": req.Until})
 }

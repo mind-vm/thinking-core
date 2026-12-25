@@ -121,7 +121,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 			}
 			e := ev
 			calls[k] = &e
-		case "approval":
+		case "approval", "approval_handed_over":
+			// Handed over it is the same question to somebody else.
 			if ev.Keyed {
 				approvals[k] = ev
 			}
@@ -214,6 +215,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 					c.status, c.message = StatusQueued, ""
 				case "abandon":
 					c.status, c.message = StatusError, "given up by a person"
+				case "cancel":
+					c.status, c.message = StatusSkipped, "zurückgenommen"
 				}
 			}
 		}
@@ -417,6 +420,8 @@ func decision(d Event) (string, string) {
 		return StatusDone, ""
 	case "expired":
 		return StatusError, "Frist abgelaufen"
+	case "withdrawn":
+		return StatusError, "zurückgezogen"
 	}
 	return StatusError, "abgelehnt"
 }

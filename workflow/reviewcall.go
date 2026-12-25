@@ -32,14 +32,15 @@ const maxReviewFields = 20
 // script gets: the unchanged fields come from the call's own arguments, because
 // what was stored and shown is redacted.
 type reviewAnswer struct {
-	Approved bool                       `json:"approved"`
-	Expired  bool                       `json:"expired,omitempty"`
-	Reason   string                     `json:"reason,omitempty"`
-	Edits    map[string]json.RawMessage `json:"edits,omitempty"`
+	Approved  bool                       `json:"approved"`
+	Expired   bool                       `json:"expired,omitempty"`
+	Withdrawn bool                       `json:"withdrawn,omitempty"`
+	Reason    string                     `json:"reason,omitempty"`
+	Edits     map[string]json.RawMessage `json:"edits,omitempty"`
 }
 
 // reviewArgs are review()'s arguments as wf.review(role, data, ttl, edit,
-// confirm).
+// confirm, plan).
 func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 	role, data, ttl, err := approveArgs("review", c)
 	if err != nil {
@@ -71,10 +72,10 @@ func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 		}
 		question = "A yes also confirms " + name + " = " + truncate(string(v), 200) + ". " + question
 	}
-	return workflowApprovalPayload{
+	return withPlan("review", c, 5, workflowApprovalPayload{
 		Func: "review:" + role, Class: c.Class.String(), Question: question + truncate(string(data), 400),
 		Targets: []string{}, Args: data, Role: role, TTLMs: int64(ttl / time.Millisecond), Review: true, Editable: editable, Confirm: confirm,
-	}, nil
+	})
 }
 
 // fieldNames reads an option that lists fields of the data, each once.
@@ -140,7 +141,7 @@ func reviewSpec() sandbox.FuncSpec {
 				data[name] = v
 				edited = append(edited, name)
 			}
-			return map[string]any{"approved": a.Approved, "data": data, "edited": edited, "expired": a.Expired, "reason": a.Reason}, nil
+			return map[string]any{"approved": a.Approved, "data": data, "edited": edited, "expired": a.Expired, "withdrawn": a.Withdrawn, "reason": a.Reason}, nil
 		},
 	}
 	// Pure, like wf.signal's: a driver answers the suspension.

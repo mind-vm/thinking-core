@@ -136,9 +136,9 @@ func (s *Scenario) Validate() error {
 				ip += "[" + strconv.Itoa(i) + "]"
 			}
 			switch one.Decision {
-			case DecisionApprove, DecisionDeny, DecisionExpire:
+			case DecisionApprove, DecisionDeny, DecisionExpire, DecisionWithdraw:
 			default:
-				add(ip, "decision %q is not approve, deny or expire", one.Decision)
+				add(ip, "decision %q is not approve, deny, expire or withdraw", one.Decision)
 			}
 			if len(one.Edits) > 0 && one.Decision != DecisionApprove {
 				add(ip+".edits", "only a yes can carry changes")
