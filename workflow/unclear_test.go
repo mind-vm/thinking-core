@@ -157,11 +157,11 @@ func TestUnrepeatable_APersonDecides(t *testing.T) {
 			r, ag := queued(t, rec, notifyAndWait)
 			r.run()
 			r.waitOutbox(ag.ID, EffectUnclear)
-			// The job that found out has to be over, or its successor is taken
-			// for a duplicate and waits for the sweep.
-			eventually(t, "the job to end", wait, func() bool {
-				return r.count(`SELECT count(*) FROM river_job j WHERE kind = 'outbox_effect' AND `+liveJob) == 0
-			})
+			// The decision may come at once: no job is left that the retry's
+			// could be taken for a duplicate of.
+			if n := r.count(`SELECT count(*) FROM river_job j WHERE kind = 'outbox_effect' AND ` + liveJob); n != 0 {
+				t.Errorf("%d jobs left", n)
+			}
 			id := r.effect(ag.ID).ID
 			d := EffectDecision{Outcome: tc.outcome, Reason: "asked the customer", Actor: Actor{Name: "ada", Roles: []string{"stranger"}}}
 			if err := r.eng.ResolveEffect(ctx, r.tenant.ID, id, d); !errors.Is(err, ErrForbidden) {
@@ -193,9 +193,6 @@ func TestUnrepeatable_ARetryCanBeUnclearAgain(t *testing.T) {
 	r, ag := queued(t, rec, notifyAndWait)
 	r.run()
 	r.waitOutbox(ag.ID, EffectUnclear)
-	eventually(t, "the job to end", wait, func() bool {
-		return r.count(`SELECT count(*) FROM river_job j WHERE kind = 'outbox_effect' AND `+liveJob) == 0
-	})
 	if err := r.eng.ResolveEffect(context.Background(), r.tenant.ID, r.effect(ag.ID).ID,
 		EffectDecision{Outcome: EffectRetry, Actor: Actor{Name: "t", Admin: true}}); err != nil {
 		t.Fatal(err)
@@ -218,7 +215,7 @@ func TestUnrepeatable_ALateYesWins(t *testing.T) {
 	r, ag := queued(t, rec, notifyAndWait)
 	r.run()
 	<-started
-	if err := r.eng.settleInterrupted(context.Background(), r.effect(ag.ID).ID); err != nil {
+	if err := r.eng.settleInterrupted(context.Background(), nil, r.effect(ag.ID).ID); err != nil {
 		t.Fatal(err)
 	}
 	r.waitOutbox(ag.ID, EffectUnclear)

@@ -227,7 +227,7 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Delivered by an earlier attempt, cancelled by a kill, gone with its
 		// agent, or left in the middle of an attempt.
-		return e.settleInterrupted(ctx, job.Args.EffectID)
+		return e.settleInterrupted(ctx, job, job.Args.EffectID)
 	}
 	if err != nil {
 		return err
@@ -261,10 +261,7 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	if unrepeatable && !nothingHappened {
 		// Before the check for a process that is going away: the next one would
 		// find the same unanswered question.
-		if err := e.settleUnclear(ctx, job.Args.EffectID, attempt, msg); err != nil {
-			return err
-		}
-		return river.JobCancel(derr)
+		return e.settleUnclear(ctx, job, attempt, msg)
 	}
 	if nothingHappened {
 		// Without this the next attempt would take this one for interrupted.

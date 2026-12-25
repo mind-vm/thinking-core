@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 )
 
 // The states of a delivery (EffectRecord.Status).
@@ -78,7 +80,7 @@ const interruptedText = "the worker stopped during the delivery, so it may or ma
 
 // settleInterrupted is for a job that got no row to deliver. The row is marked
 // if it was left in the middle of an attempt; anything else needs nothing.
-func (e *Engine) settleInterrupted(ctx context.Context, id string) error {
+func (e *Engine) settleInterrupted(ctx context.Context, job *river.Job[OutboxArgs], id string) error {
 	return e.withTx(ctx, func(tx pgx.Tx) error {
 		var tenantID, agentID, key, name string
 		var seq int64
@@ -93,6 +95,9 @@ func (e *Engine) settleInterrupted(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		if err := endJob(ctx, tx, job); err != nil {
+			return err
+		}
 		return e.markUnclear(ctx, tx, id, tenantID, agentID, key, name, seq, index, interruptedText)
 	})
 }
@@ -100,7 +105,8 @@ func (e *Engine) settleInterrupted(ctx context.Context, id string) error {
 // settleUnclear records an attempt that came back without a known outcome. The
 // attempt's number keeps one that answers late, after a person had it tried
 // again, from calling the newer attempt unclear.
-func (e *Engine) settleUnclear(ctx context.Context, id string, attempt int, errText string) error {
+func (e *Engine) settleUnclear(ctx context.Context, job *river.Job[OutboxArgs], attempt int, errText string) error {
+	id := job.Args.EffectID
 	ctx = context.WithoutCancel(ctx)
 	return e.withTx(ctx, func(tx pgx.Tx) error {
 		var tenantID, agentID, key, name string
@@ -116,8 +122,25 @@ func (e *Engine) settleUnclear(ctx context.Context, id string, attempt int, errT
 		if err != nil {
 			return err
 		}
+		if err := endJob(ctx, tx, job); err != nil {
+			return err
+		}
 		return e.markUnclear(ctx, tx, id, tenantID, agentID, key, name, seq, index, errText)
 	})
+}
+
+// endJob ends a delivery's job together with what is recorded about it. Were it
+// still alive when the row can be set going again, the new job would be taken
+// for its duplicate and the delivery would lie there until the sweep. nil is no
+// job (tests).
+func endJob(ctx context.Context, tx pgx.Tx, job *river.Job[OutboxArgs]) error {
+	if job == nil {
+		return nil
+	}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return fmt.Errorf("workflow: end the delivery job: %w", err)
+	}
+	return nil
 }
 
 // markUnclear is the one place a delivery becomes unclear. The caller holds the
