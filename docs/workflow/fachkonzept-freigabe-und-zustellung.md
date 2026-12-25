@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, Punkte 1 und 2 gebaut, von Punkt 3 Zurückziehen und Stornieren · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkte 1 bis 3 gebaut · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -172,8 +172,8 @@ review("support", data, edit=["body"], ttl="2d", remind="1d", then={"role": "tea
   steht es sichtbar im Ablauf.
 - Gilt auch für `approve()`. Dort bleibt der Ablauf ein Nein.
 
-**Folgen:** Der Timer prüft beim Auslösen, ob seine Frist noch gilt; ein alter Timer tut nichts. Replay braucht keine
-Zwischenstufen, nur das Ergebnis. In der Simulation löst `expire` die nächste Stufe aus, eine Liste von Antworten geht
+**Folgen:** Der Timer prüft beim Auslösen, ob seine Frist noch gilt; ein alter Timer tut nichts. Ein Replay gibt auch
+die verstrichenen Stufen wieder. In der Simulation löst `expire` die nächste Stufe aus, eine Liste von Antworten geht
 sie durch. Für eine wartende Instanz sind andere Fristen andere Argumente, wie heute bei `ttl`.
 
 ### Parken
@@ -182,7 +182,8 @@ Die Sachbearbeitung wartet auf eine Auskunft und kann noch nicht entscheiden. `P
 verschiebt Frist, Erinnerung und Weitergabe auf einen Zeitpunkt. Das darf, wer entscheiden darf. **Obergrenze:** Der
 Workflow nennt sie (`postpone="14d"`, alles Parken zusammen), so steht sie sichtbar im Ablauf. Ohne Angabe ist es noch
 einmal die Frist der laufenden Stufe. Ohne Grenze ließe sich jede Weitergabe umgehen. Jedes Parken steht mit
-Person, Zeitpunkt und Grund im Protokoll. Das Skript merkt davon nichts.
+Person, Zeitpunkt und Grund im Protokoll. Das Skript merkt davon nichts. Die Erinnerung behält ihren Abstand zur Frist.
+`postpone=0` verbietet das Parken.
 
 ### Zurückziehen
 

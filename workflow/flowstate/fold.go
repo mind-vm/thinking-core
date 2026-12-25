@@ -121,7 +121,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 			}
 			e := ev
 			calls[k] = &e
-		case "approval":
+		case "approval", "approval_handed_over":
+			// Handed over it is the same question to somebody else.
 			if ev.Keyed {
 				approvals[k] = ev
 			}

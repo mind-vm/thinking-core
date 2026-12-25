@@ -31,6 +31,19 @@ func signalLabel(name string) string { return "wartet auf Signal „" + name + "
 // object, while approve() gives a yes or a no.
 const reviewKey = "review"
 
+// waitData puts on an approval's node what happens when nobody answers.
+func waitData(data map[string]any, remind, postpone string, then []string) {
+	if remind != "" {
+		data["remind"] = clip(remind)
+	}
+	if postpone != "" {
+		data["postpone"] = clip(postpone)
+	}
+	if len(then) > 0 {
+		data["then"] = then
+	}
+}
+
 func approvalLabel(role string) string { return "Freigabe durch " + role }
 
 // warnNested says why a step is drawn as processing: a call that waits or

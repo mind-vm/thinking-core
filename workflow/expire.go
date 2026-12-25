@@ -8,12 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 )
 
-// ApprovalExpireArgs is the timer of one approval: the job runs at its
-// expires_at and denies it if nobody has decided. It is a job and not a
+// ApprovalExpireArgs is the timer of one approval: the job runs when a
+// reminder or the deadline is due (runApprovalTimer). It is a job and not a
 // goroutine so that it survives a restart.
 type ApprovalExpireArgs struct {
 	ApprovalID string `json:"approval_id"`
@@ -45,10 +44,13 @@ func (w *ApprovalExpireWorker) Work(ctx context.Context, job *river.Job[Approval
 	if err != nil {
 		return err
 	}
-	err = w.e.settleApproval(ctx, tenantID, job.Args.ApprovalID, "expired", agentloop.ResumeDenied, expiredReason, nil, Actor{Name: "system", Admin: true})
+	next, err := w.e.runApprovalTimer(ctx, tenantID, job.Args.ApprovalID)
 	switch {
-	case err == nil:
+	case err == nil && next.IsZero():
 		return nil
+	case err == nil:
+		// The same job goes on to the next moment. A snooze costs no attempt.
+		return river.JobSnooze(max(next.Sub(w.e.now()), 0))
 	case errors.Is(err, errParked):
 		// A paused agent is not woken by anything, and the approval stays
 		// open for whoever resumes it; look again later without costing an

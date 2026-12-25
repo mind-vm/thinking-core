@@ -26,6 +26,9 @@ func (g *Graph) Mermaid() string {
 		if v := mermaidValue(n, g.sites[n.ID] != nil && g.sites[n.ID].numberLeft); v != "" {
 			text += "<br/>" + v
 		}
+		if then, _ := n.Data["then"].([]string); len(then) > 0 {
+			text += "<br/>danach " + mermaidText(strings.Join(then, ", "))
+		}
 		fmt.Fprintf(&sb, "    %%%% %s\n    %s%s\n", oneLine(n.ID), id, shape(n.Type, text))
 	}
 	for _, e := range g.Edges {

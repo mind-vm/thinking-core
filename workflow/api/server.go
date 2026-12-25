@@ -80,6 +80,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
 	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
 	mux.HandleFunc("POST /v1/approvals/{id}/withdraw", s.withdraw)
+	mux.HandleFunc("POST /v1/approvals/{id}/postpone", s.postpone)
 	mux.HandleFunc("GET /v1/effects", s.listEffects)
 	mux.HandleFunc("POST /v1/effects/{id}", s.resolveEffect)
 	mux.HandleFunc("POST /v1/effects/{id}/cancel", s.cancelEffect)

@@ -614,6 +614,10 @@ func TestExpiryJobDoesNotLoseItsTimerWhileTheAgentIsBetweenStates(t *testing.T) 
 		return errors.As(err, &se)
 	}
 
+	if _, err := r.pool.Exec(ctx, `UPDATE approvals SET expires_at = now() - interval '1 second' WHERE id = $1`, ap.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// Running with the suspension still on the row: what a resume that
 	// waited for the next phase to repair the status used to leave.
 	if _, err := r.pool.Exec(ctx, `UPDATE agents SET status = 'running' WHERE id = $1`, ag.ID); err != nil {

@@ -3,6 +3,7 @@ package api_test
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestWithdrawOverHTTP(t *testing.T) {
@@ -14,6 +15,27 @@ func TestWithdrawOverHTTP(t *testing.T) {
 	e.waitStatus(tok, a.ID, "waiting")
 	var l struct{ Approvals []struct{ ID string } }
 	e.call(tok, "GET", "/v1/approvals?status=pending", nil, &l)
+	var open struct {
+		Approvals []struct {
+			Roles            []string
+			ExpiresAt        time.Time  `json:"expires_at"`
+			PostponableUntil *time.Time `json:"postponable_until"`
+		}
+	}
+	e.call(tok, "GET", "/v1/approvals?status=pending", nil, &open)
+	if q := open.Approvals[0]; len(q.Roles) != 1 || q.PostponableUntil == nil {
+		t.Fatalf("pending = %+v", q)
+	}
+	postpone := "/v1/approvals/" + l.Approvals[0].ID + "/postpone"
+	last := *open.Approvals[0].PostponableUntil
+	for _, tc := range []struct {
+		until any
+		want  int
+	}{{last.Add(time.Hour), http.StatusBadRequest}, {"tomorrow", http.StatusBadRequest}, {last, http.StatusOK}} {
+		if c := e.call(tok, "POST", postpone, map[string]any{"until": tc.until, "reason": "asked back"}, nil); c != tc.want {
+			t.Errorf("postpone until %v = %d, want %d", tc.until, c, tc.want)
+		}
+	}
 	path := "/v1/approvals/" + l.Approvals[0].ID + "/withdraw"
 	for _, tc := range []struct {
 		token string

@@ -690,6 +690,7 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 		if kind == "review" {
 			data[reviewKey] = true
 		}
+		waitData(data, b.optionText(c, 2, "remind"), b.optionText(c, 2, "postpone"), b.handOverRoles(c, 2))
 		n = b.newNode(kindApproval, role, approvalLabel(role), c.Idx0(), b.end(c), data)
 		b.optionDeadline(n, c, 2, "ttl")
 		b.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
@@ -731,6 +732,36 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 	b.anchorAt(c, n)
 	b.codeSpan(from, to, n)
 	return n
+}
+
+// handOverRoles are the roles an unanswered question goes on to, in order. One
+// that is not written out is shown as its source.
+func (b *builder) handOverRoles(c *ast.CallExpression, i int) []string {
+	e, present, unreadable := b.optionExpr(c, i, "then")
+	if e == nil || !present || unreadable {
+		return nil
+	}
+	list := []ast.Expression{e}
+	if a, ok := e.(*ast.ArrayLiteral); ok {
+		list = a.Value
+	}
+	var out []string
+	for _, s := range list {
+		name := b.nodeText(s)
+		if o, ok := s.(*ast.ObjectLiteral); ok {
+			for _, p := range o.Value {
+				if kv, ok := p.(*ast.PropertyKeyed); ok {
+					if k, _ := litString(kv.Key); k == "role" {
+						if name, ok = litString(kv.Value); !ok {
+							name = b.nodeText(kv.Value)
+						}
+					}
+				}
+			}
+		}
+		out = append(out, name)
+	}
+	return out
 }
 
 // optionText is the source of option key in argument i, when that argument is

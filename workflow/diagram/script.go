@@ -130,6 +130,10 @@ type Call struct {
 	Span Span
 	// Deadline is the ttl or timeout as written.
 	Deadline string
+	// Remind, Postpone and Then are what an approval says about a question
+	// nobody answers: two durations as written, and the next roles in order.
+	Remind, Postpone string
+	Then             []string
 	// Next is the input of continueAsNew as written.
 	Next string
 	// Branches are those of all and race.
