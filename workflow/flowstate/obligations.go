@@ -36,7 +36,10 @@ func Obligations(g *diagram.Graph, st State) []Obligation {
 		for _, arm := range arms {
 			covered := false
 			for _, e := range g.Edges {
-				if e.Source == n.ID && e.SourceHandle == arm.Handle && st.Edges[e.ID] == EdgeDone {
+				if e.Source != n.ID || e.SourceHandle != arm.Handle {
+					continue
+				}
+				if st.Edges[e.ID] == EdgeDone || n.Data["kind"] == "try" && raisedTo(g, st, e) {
 					covered = true
 					break
 				}
@@ -50,6 +53,18 @@ func Obligations(g *diagram.Graph, st State) []Obligation {
 		}
 	}
 	return out
+}
+
+// raisedTo reports whether a run came to the handler arm leads to. The way from
+// the try itself stands for any error in it; a run takes the one from the step
+// that failed.
+func raisedTo(g *diagram.Graph, st State, arm *diagram.Edge) bool {
+	for _, e := range g.Edges {
+		if isErrEdge(e) && e.Target == arm.Target && e.Label == arm.Label && st.Edges[e.ID] == EdgeDone {
+			return true
+		}
+	}
+	return false
 }
 
 func label(n *diagram.Node) string {

@@ -1079,6 +1079,9 @@ func (f *authorFacade) resolve(ctx context.Context, c Case, draft json.RawMessag
 	if err := adoptCase(&def, c); err != nil {
 		return resolved{}, err
 	}
+	if err := f.checkDraftNames(ctx, def); err != nil {
+		return resolved{}, err
+	}
 	tx, err := f.e.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return resolved{}, err
@@ -1135,6 +1138,19 @@ func (f *authorFacade) checkNames(ctx context.Context, names []string) error {
 		if right, ok := like[bare(n)]; ok && !known[n] {
 			return invalidf("there is no function %q; the engine calls it %q", n, right)
 		}
+	}
+	return nil
+}
+
+// checkDraftNames is checkNames for a draft. Left alone, a wrong name in
+// allow_irreversible is no error anywhere: every run waits for an approval that
+// no scenario answers.
+func (f *authorFacade) checkDraftNames(ctx context.Context, def Definition) error {
+	if err := f.checkNames(ctx, def.AllowIrreversible); err != nil {
+		return invalidf("allow_irreversible: %v", err)
+	}
+	if err := f.checkNames(ctx, def.Packs); err != nil {
+		return invalidf("packs: %v", err)
 	}
 	return nil
 }
@@ -1325,6 +1341,11 @@ func (f *authorFacade) Propose(ctx context.Context, id string, draft json.RawMes
 	c, err := f.caseOf(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if def, err := f.e.parseDraft(draft); err == nil { // Propose says what is wrong with one that is not
+		if err := f.checkDraftNames(ctx, def); err != nil {
+			return nil, err
+		}
 	}
 	p, err := f.api.Propose(ctx, f.tenant, f.actor, c.ID, draft, key)
 	if err != nil {

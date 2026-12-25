@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -1228,5 +1229,17 @@ func TestFunctionNamesAreTheEngines(t *testing.T) {
 	}
 	if err := submit(`{ never: [sendMail, deleteInvoice] }`); err != nil {
 		t.Error(err)
+	}
+	draft := map[string]any{"code": "return 1;", "agents": []any{}, "packs": []any{"sendMail"}, "allow_irreversible": []any{"send_mail"}}
+	out, err := author.CheckWorkflow(ctx, cases[0].ID, draft)
+	if err != nil || out.(map[string]any)["ok"] != false || !strings.Contains(fmt.Sprint(out), `allow_irreversible: `) || !strings.Contains(fmt.Sprint(out), `the engine calls it "sendMail"`) {
+		t.Errorf("checkWorkflow: %v %v", out, err)
+	}
+	if _, err := author.Propose(ctx, cases[0].ID, draft, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `the engine calls it "sendMail"`) {
+		t.Errorf("propose: %v", err)
+	}
+	draft["allow_irreversible"] = []any{"sendMail"}
+	if out, err := author.CheckWorkflow(ctx, cases[0].ID, draft); err != nil || out.(map[string]any)["ok"] != true {
+		t.Errorf("the right name: %v %v", out, err)
 	}
 }

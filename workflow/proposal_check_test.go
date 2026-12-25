@@ -243,3 +243,60 @@ func TestCheckProposal_NoCriteriaBlocks(t *testing.T) {
 		t.Fatalf("status %s blockers %q", pc.Status, pc.Blockers)
 	}
 }
+
+// A loop, and a try in it: what ran in the body proves the way into it, and a
+// child that failed the way to its handler.
+func TestCheckProposal_Loops(t *testing.T) {
+	const one = `{ returns: { n: 1 } }`
+	for name, c := range map[string]struct{ code, answers, blocked string }{
+		"for": {`const out = [];
+for (const m of input.mails) {
+  const k = agent("klassifizieren", m);
+  out.push(k.n);
+}
+return { out };`, one, ""},
+		"while": {`let i = 0;
+while (when("noch eine", i < input.mails.length)) {
+  agent("klassifizieren", input.mails[i]);
+  i = i + 1;
+}
+return i;`, one, ""},
+		"catch": {`const out = [];
+for (const m of input.mails) {
+  let k;
+  try { k = agent("klassifizieren", m); } catch (e) { out.push("fehlt"); continue; }
+  out.push(k.n);
+}
+return { out };`, `{ sequence: [ { error: kaputt }, ` + one + ` ] }`, ""},
+		"the catch is never tried": {`const out = [];
+for (const m of input.mails) {
+  let k;
+  try { k = agent("klassifizieren", m); } catch (e) { out.push("fehlt"); continue; }
+  out.push(k.n);
+}
+return { out };`, one, "bei Fehler: bei Fehler"},
+		"catch around all": {`let r = "nichts";
+try { r = all([() => agent("klassifizieren", 1), () => agent("klassifizieren", 2)], { timeout: ms("1h") }); } catch (e) { r = String(e.name); }
+return r;`, `{ sequence: [ ` + one + `, { error: kaputt } ] }`, ""},
+		"the body is never entered": {`for (const m of input.none) { agent("klassifizieren", m); }
+return 1;`, one, "m of input.none is taken by no scenario"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sc, err := scenario.Parse([]byte("name: a\nworkflow: wf\ncriteria: [K1]\ninput: { mails: [1, 2], none: [] }\nagents: { klassifizieren: " + c.answers + " }\nexpect: { status: completed }"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := checkDef()
+			d.Code = c.code
+			pc, err := CheckProposal(context.Background(), Options{}, CheckInput{Definition: d, Agents: checkAgents(), Scenarios: []*scenario.Scenario{sc}, Criteria: checkCriteria[:1],
+				genMutants: func(string, []string) []mutant.Mutant { return nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(pc.Blockers, "; ")
+			if (c.blocked == "") != (got == "") || !strings.Contains(got, c.blocked) {
+				t.Errorf("blockers %q, want %q", got, c.blocked)
+			}
+		})
+	}
+}
