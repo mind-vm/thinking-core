@@ -30,7 +30,7 @@ const usage = `usage: codeit [flags]                    a session on the full sc
        codeit run [flags] "what to do"   one message, answer on stdout
        codeit sessions                   this workspace's sessions
        codeit prompt [--review]          what the model is told, or its own
-                                         reading of that as a JS developer
+                                         reading of that as a developer
 
 codeit run sends one message and prints the answer to stdout; what the agent
 does on the way goes to stderr. At a terminal it asks before changes and
@@ -89,6 +89,7 @@ func cli(ctx context.Context, args []string, e env) int {
 
 type runFlags struct {
 	model, mode, session, cwd string
+	language                  string
 	cont, asJSON              bool
 	maxSteps, maxTokens       int
 }
@@ -97,6 +98,7 @@ type runFlags struct {
 func (f *runFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.model, "model", "", "the model, as name or provider:name (default: from the settings)")
 	fs.StringVar(&f.mode, "mode", "", "ask, auto-edit, auto or plan (default: from the settings)")
+	fs.StringVar(&f.language, "language", "", "what the model writes its scripts in, javascript or python; a session keeps its own (default: from the settings)")
 	fs.StringVar(&f.session, "session", "", "continue this session")
 	fs.BoolVar(&f.cont, "continue", false, "continue this workspace's latest session")
 	fs.StringVar(&f.cwd, "cwd", "", "the workspace (default: the current directory)")
@@ -165,6 +167,7 @@ type start struct {
 	id        string // empty starts a new one
 	model     config.Resolved
 	mode      agent.Mode
+	language  string // empty is the settings' for a new session, its own for another
 	maxSteps  int
 	maxTokens int
 	attended  bool // a person answers
@@ -172,7 +175,7 @@ type start struct {
 
 // flags turns what the user typed into a start.
 func (p *place) flags(ctx context.Context, f runFlags, e env) (s start, err error) {
-	s = start{id: f.session, maxSteps: f.maxSteps, maxTokens: f.maxTokens}
+	s = start{id: f.session, language: f.language, maxSteps: f.maxSteps, maxTokens: f.maxTokens}
 	if s.model, err = p.settings.Resolve(f.model, e.getenv); err != nil {
 		return s, err
 	}
@@ -192,6 +195,7 @@ func (p *place) flags(ctx context.Context, f runFlags, e env) (s start, err erro
 type opened struct {
 	*agent.Agent
 	id       string
+	language string
 	log      *trace.Log
 	warnings []string
 }
@@ -203,8 +207,16 @@ func (o *opened) Close() error {
 
 func (p *place) open(ctx context.Context, s start) (*opened, error) {
 	if s.id == "" {
-		s.id = newSession(p.root)
+		if s.language == "" {
+			s.language = p.settings.Language
+		}
+		s.id = newSession(p.root, s.language)
 	} else {
+		if own := sessionLanguage(s.id); s.language == "" {
+			s.language = own
+		} else if s.language != own {
+			return nil, fmt.Errorf("session %s is in %s and stays so; start a new one for %s", s.id, own, s.language)
+		}
 		// A mistyped id must not quietly start an empty session.
 		ok, err := p.store.Exists(ctx, s.id)
 		if err != nil {
@@ -219,7 +231,7 @@ func (p *place) open(ctx context.Context, s start) (*opened, error) {
 		return nil, err
 	}
 	a, warnings, err := agent.New(agent.Config{
-		Root: p.root, Home: p.home, SessionID: s.id, Store: p.store, Model: s.model, Mode: s.mode,
+		Root: p.root, Home: p.home, SessionID: s.id, Store: p.store, Model: s.model, Mode: s.mode, Language: s.language,
 		AllowCommands: p.settings.AllowCommands,
 		Attended:      s.attended,
 		Trace:         log, MaxSteps: s.maxSteps,
@@ -229,7 +241,7 @@ func (p *place) open(ctx context.Context, s start) (*opened, error) {
 		log.Close()
 		return nil, err
 	}
-	return &opened{Agent: a, id: s.id, log: log, warnings: warnings}, nil
+	return &opened{Agent: a, id: s.id, language: s.language, log: log, warnings: warnings}, nil
 }
 
 func run(ctx context.Context, f runFlags, message string, e env) (code int, err error) {
@@ -329,10 +341,21 @@ func workspacePrefix(root string) string {
 	return hex.EncodeToString(sum[:4]) + "-"
 }
 
-func newSession(root string) string {
+func newSession(root, language string) string {
 	var b [3]byte
 	_, _ = rand.Read(b[:]) // never fails since Go 1.24
-	return workspacePrefix(root) + time.Now().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
+	return workspacePrefix(root) + time.Now().Format("20060102-150405") + "-" + hex.EncodeToString(b[:]) + map[string]string{agent.Python: pythonSuffix}[language]
+}
+
+// pythonSuffix ends the id of a session in Python. The database has no column
+// for the language either, and a session cannot go on in another one.
+const pythonSuffix = "-py"
+
+func sessionLanguage(id string) string {
+	if strings.HasSuffix(id, pythonSuffix) {
+		return agent.Python
+	}
+	return agent.JavaScript
 }
 
 func workspaceSessions(ctx context.Context, store *agentloopsql.Store, root string) ([]agentloopsql.SessionInfo, error) {

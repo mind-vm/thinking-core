@@ -84,7 +84,7 @@ func screen(ctx context.Context, f runFlags, e env) (err error) {
 		}
 		o = next
 		outside.Session(next.id)
-		return tui.Opened{Session: next.Agent, History: history, Notes: notes}, nil
+		return tui.Opened{Session: next.Agent, Language: next.language, History: history, Notes: notes}, nil
 	}
 	begin, err := open(first)
 	if err != nil {

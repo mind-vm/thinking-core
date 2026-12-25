@@ -53,7 +53,7 @@ const (
 	resultLines = 8
 )
 
-func (it *item) render(width int, expanded bool) []string {
+func (it *item) render(width int, expanded bool, language string) []string {
 	expanded = expanded != it.toggled
 	if it.lines != nil && it.width == width && it.open == expanded {
 		return it.lines
@@ -74,7 +74,7 @@ func (it *item) render(width int, expanded bool) []string {
 		if it.live {
 			title += " …"
 		}
-		body := render.Code(it.text, "javascript", inner)
+		body := render.Code(it.text, language, inner)
 		if it.said && !expanded {
 			it.lines = []string{"", dim.Render(cut(fmt.Sprintf("%s, %d lines", title, len(body)), width))}
 			break
@@ -131,6 +131,7 @@ func clip(lines []string, n int, tail bool) []string {
 
 // stream is the transcript and the window into it.
 type stream struct {
+	language string
 	items    []*item
 	expanded bool
 	// up is how many lines the window is above the end. Zero follows what
@@ -199,7 +200,7 @@ func (s *stream) view(width, height int) []string {
 	var all []string
 	var owner []*item
 	for _, it := range s.items {
-		for _, l := range it.render(width, s.expanded) {
+		for _, l := range it.render(width, s.expanded, s.language) {
 			all, owner = append(all, l), append(owner, it)
 		}
 	}

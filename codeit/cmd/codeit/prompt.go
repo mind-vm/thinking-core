@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -17,9 +18,10 @@ func promptCmd(ctx context.Context, args []string, e env) int {
 	fs := flag.NewFlagSet("codeit prompt", flag.ContinueOnError)
 	fs.SetOutput(e.err)
 	fs.StringVar(&f.model, "model", "", "the model the prompt is for (default: from the settings)")
+	fs.StringVar(&f.language, "language", "", "javascript or python (default: from the settings)")
 	fs.StringVar(&f.cwd, "cwd", "", "the workspace (default: the current directory)")
 	headless := fs.Bool("headless", false, "as in `codeit run` without a terminal, where nobody can be asked")
-	review := fs.Bool("review", false, "have a model read it as a JavaScript developer")
+	review := fs.Bool("review", false, "have a model read it as a developer who has to use it")
 	by := fs.String("by", "", "the model that reviews (default: the one the prompt is for)")
 	if code, ok := parse(fs, args); !ok {
 		return code
@@ -40,7 +42,7 @@ func promptCmd(ctx context.Context, args []string, e env) int {
 		}
 		// Not p.open: looking at the prompt starts no session and no trace.
 		a, warnings, err := agent.New(agent.Config{
-			Root: p.root, Home: p.home, SessionID: "prompt", Store: p.store, Model: s.model, Mode: s.mode, Attended: !*headless,
+			Root: p.root, Home: p.home, SessionID: "prompt", Store: p.store, Model: s.model, Mode: s.mode, Language: cmp.Or(s.language, p.settings.Language), Attended: !*headless,
 		})
 		if err != nil {
 			return err

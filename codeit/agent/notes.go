@@ -12,7 +12,7 @@ import (
 // called it at 0 of 18 points, told when to use it at 4, with this text at 11.
 // Two longer tasks were solved 4 times of 4 with it and once of 4 without
 // (docs/bench/08-notes.md).
-const takesNotes = "You are an experienced JavaScript developer who keeps notes. Start each script with note(...): what the last result showed, what you intend now, and what you expect to see. " +
+const takesNotes = "You are an experienced %s developer who keeps notes. Start each script with note(...): what the last result showed, what you intend now, and what you expect to see. " +
 	"Later you compare what happened with what you intended, and you notice when you are no longer getting closer.\n\n"
 
 // keepsNotes: on the text channel the loop leaves the bodies of earlier

@@ -44,6 +44,13 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+      # Only codeit needs the newer Go, which gpy asks for. The modules above
+      # are built with the older one on purpose: it is what they promise.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: codeit/go.mod
+          cache: true
+          cache-dependency-path: codeit/go.sum
       # codeit is a module of its own as well, built against this core by its
       # go.work. Its tests need no service and take seconds, so they run here.
       - name: Build and test codeit

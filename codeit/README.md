@@ -1,7 +1,7 @@
 # codeit
 
 A coding agent for the terminal, built on thinking-core: the model works by
-writing JavaScript, and every call its scripts make passes a gate. The plan is
+writing JavaScript or [Python](#python), and every call its scripts make passes a gate. The plan is
 in [PLAN.md](PLAN.md) (German). Built so far: the agent, a full-screen session
 and a headless command.
 
@@ -55,10 +55,27 @@ taken from the request a run would send. No provider is called and no session
 is left. Read it as a whole now and then: it grows a line at a time in many
 places.
 
-`codeit prompt --review` has the model read it as a JavaScript developer who has
+`codeit prompt --review` has the model read it as a developer who has
 to use the API today, and say where it stumbles. `--by glm-5.3` picks another
 reader. A review names what is unclear; whether a rewrite helps is for a
 measurement ([`bench/cmd/probe`](../bench/cmd/probe)).
+
+## Python
+
+`"language": "python"` in the settings, or `--language python`, has the model
+write its scripts in Python instead of JavaScript. [gpy](https://github.com/mind-vm/gpy)
+runs them inside codeit, with 256 MB and 30 seconds of its own time per script;
+commands and questions do not count. Approvals, modes, diffs and undo are the same.
+
+- Variables stay from one script to the next, functions and classes do not.
+- A session keeps the language it began with. The id of one in Python ends in `-py`.
+- Without JavaScript there are no `require()` and no modules `http` and `markdown`;
+  `http_request()` takes the place of the first.
+- A model that writes its own tool markup into the text is not understood here.
+  Give it the channel `tool`.
+
+It is the first step of [ADR-0043](../docs/adr/0043-agents-write-python-goja-goes.md).
+JavaScript stays the default until both were compared on whole tasks.
 
 ## In herdr
 
