@@ -1165,24 +1165,26 @@ expect:
 	}
 }
 
-// The scenario in the prompt is one the check takes: a model copies its shape.
-func TestScenariosPromptExample(t *testing.T) {
-	_, ex, ok := strings.Cut(scenariosPrompt, "// { name: ")
-	ex, _, ok2 := strings.Cut(ex, "\n// The check also")
-	if !ok || !ok2 {
-		t.Fatal("no example")
-	}
-	ex = "{ name: " + strings.ReplaceAll(ex, "\n//", "\n")
-	v, err := goja.New().RunString("(" + ex + ")")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sc, err := scenarioFrom(v.Export())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := checkScenarioShape(sc, "invoice"); err != nil {
-		t.Error(err)
+// The scenarios in the prompt are ones the check takes: a model copies their
+// shape.
+func TestScenariosPromptExamples(t *testing.T) {
+	parts := strings.Split(scenariosPrompt, "\n// { name: ")[1:]
+	for i, workflow := range []string{"invoice", "requests"} {
+		if len(parts) != 2 {
+			t.Fatalf("%d examples", len(parts))
+		}
+		ex, _, _ := strings.Cut(parts[i], " } }\n// "+[]string{"The check also", "With it belong"}[i])
+		v, err := goja.New().RunString("({ name: " + strings.ReplaceAll(ex, "\n//", "\n") + " } })")
+		if err != nil {
+			t.Fatalf("%s: %v", workflow, err)
+		}
+		sc, err := scenarioFrom(v.Export())
+		if err != nil {
+			t.Fatalf("%s: %v", workflow, err)
+		}
+		if err := checkScenarioShape(sc, workflow); err != nil {
+			t.Errorf("%s: %v", workflow, err)
+		}
 	}
 }
 

@@ -110,7 +110,15 @@ type Scenario = {
 // The check also runs wrong copies of the workflow: a limit off by one, a condition turned round, a yes without asking, a missing
 // effect. So write a scenario at each limit itself, one for every answer a person can give, one where
 // the person changes the draft if they may, and count what is sent. Where the draft is changed, expect the new text in what is
-// sent, or nobody notices that the old one went out: effects: [{ call: "sendMail", target: "ada@example.org", contains: "the new text" }].
+// sent, or nobody notices that the old one went out. Here the person may change text, and the answer goes to the sender:
+// { name: "answer_changed", workflow: "requests", criteria: ["K1", "K3"], input: { from: "ada@example.org", text: "What does it cost?" },
+//   agents: { read_request: { returns: { request: true, answer: "We will look." } } },
+//   answers: { approvals: { "review:sales": { decision: "approve", edits: { text: "It costs 20 EUR." } } } },
+//   expect: { status: "completed", output: { result: "answered" }, approvals: [{ call: "review:sales" }],
+//     effects: [{ call: "createTask", contains: "ada@example.org", count: 1 }, { call: "sendMail", target: "ada@example.org", contains: "It costs 20 EUR.", count: 1 }] } }
+// With it belong: the answer denied, nobody answers in time ("expire"), and a mail that is no request (never: ["createTask", "sendMail"]).
+// Agents belong in agents only, never in calls, effects or never. Expect the exact words of a text only if a criterion names them,
+// an agent of your scenario returns them or the person of your scenario writes them. Answer a function that reads in functions, or it has nothing to read.
 type Criterion = { id: string; text: string; added_after_freeze?: boolean };
 
 // What exists to write scenarios about: agents, effects, roles and the workflow builtins, as declarations.
