@@ -6,7 +6,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/mind-vm/goja v0.0.0-20261224232108-99caf2362b3c
+	github.com/mind-vm/goja v0.0.0-20261225082531-4cd37de490d8
 	github.com/mind-vm/thinking-core v0.16.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/riverqueue/river v0.51.2

@@ -6,7 +6,7 @@ require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/getkin/kin-openapi v0.147.0
 	github.com/google/uuid v1.6.0
-	github.com/mind-vm/goja v0.0.0-20261224232108-99caf2362b3c
+	github.com/mind-vm/goja v0.0.0-20261225082531-4cd37de490d8
 	github.com/yuin/goldmark v1.8.5
 	go.opentelemetry.io/otel v1.45.0
 	go.opentelemetry.io/otel/sdk v1.45.0

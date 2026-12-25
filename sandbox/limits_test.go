@@ -64,6 +64,7 @@ func TestAScriptCannotTakeTheProcess(t *testing.T) {
 		{`try { const a = []; for (;;) a.push([]) } catch (e) { log("went on") }`, "memory limit of 8 MB exceeded"},
 		{`let a = []; for (let i = 0; i < 5e3; i++) a = [a]; a.join()`, "nested too deep"},
 		{`let a = []; for (let i = 0; i < 5e3; i++) a = [a]; state.a = a`, "nested too deep"},
+		{`(function f() { return f() + 1; })()`, "memory limit of 8 MB exceeded"},
 		{`Array(4294967295).indexOf(1)`, "execution timeout exceeded"},
 	} {
 		sb := New()
