@@ -133,7 +133,25 @@ a soft kill lets it go. The sweep re-offers rows whose job was lost. A script
 that re-runs with a different call where an effect was already committed
 fails the agent instead of delivering either version. An irreversible function
 that is not an Effect keeps running inline, at-least-once, and is logged once
-as such. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
+as such.
+
+**When a repeat does harm** and the receiver cannot recognise `Key` (mail over
+SMTP), set `Unrepeatable`. An attempt whose outcome nobody knows, an error, a
+timeout or a worker that died in the middle, is then not repeated: the delivery
+becomes `unclear` and a person decides. Return `workflow.NotPerformed(err)` for
+an error after which certainly nothing has happened (the connection was
+refused); only that is retried. The instance does not wait for any of this, it
+only ever had the receipt.
+
+| `POST /v1/effects/{id}` with `outcome` | Meaning |
+| --- | --- |
+| `performed` | it happened, record it as delivered |
+| `retry` | do it again, at the risk that it happens twice |
+| `abandon` | leave it |
+
+Whoever may approve the function may decide. `GET /v1/effects?status=unclear`
+lists what is open, and `effect_unclear` and `effect_resolved` are events a
+webhook can subscribe to. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
 
 ## Workflows
 
@@ -633,7 +651,8 @@ limiting: put that in the reverse proxy in front of the server, where the client
 address is known.
 
 **Webhooks.** A subscription (`events` from `approval`, `approval_decided`,
-`input`, `status`, `effect_failed`; all when omitted) gets a `POST` per event:
+`input`, `status`, `effect_failed`, `effect_unclear`, `effect_resolved`,
+`watched`; all when omitted) gets a `POST` per event:
 `{id, type, tenant_id, agent_id, seq, created_at, payload}`, with
 `Webhook-Id` (one per subscriber and event, the same on every retry: dedupe on
 it) and `Webhook-Signature: t=<unix>,v1=<hex>`, where `v1` is HMAC-SHA256 of

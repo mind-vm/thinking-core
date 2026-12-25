@@ -79,6 +79,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/agents/{id}/stream", s.stream)
 	mux.HandleFunc("GET /v1/approvals", s.listApprovals)
 	mux.HandleFunc("POST /v1/approvals/{id}", s.decide)
+	mux.HandleFunc("GET /v1/effects", s.listEffects)
+	mux.HandleFunc("POST /v1/effects/{id}", s.resolveEffect)
 	mux.HandleFunc("PUT /v1/definitions/{id}", s.admin(s.putDefinition))
 	mux.HandleFunc("GET /v1/definitions/{id}", s.getDefinition)
 	mux.HandleFunc("GET /v1/definitions/{id}/versions/{version}", s.getDefinition)

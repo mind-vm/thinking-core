@@ -127,7 +127,7 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 			}
 		case "approval_decided":
 			decided[ev.ApprovalID] = ev
-		case "effect_queued", "effect_delivered", "effect_failed":
+		case "effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved":
 			if ev.Keyed {
 				effects[k] = ev
 			}
@@ -204,6 +204,17 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 				c.status, c.message = StatusDone, ""
 			case "effect_failed":
 				c.status, c.message = StatusError, clip(ef.Error)
+			case "effect_unclear":
+				c.status, c.message = StatusError, clip("may or may not have happened, a person has to say: "+ef.Error)
+			case "effect_resolved":
+				switch ef.Status {
+				case "performed":
+					c.status, c.message = StatusDone, ""
+				case "retry":
+					c.status, c.message = StatusQueued, ""
+				case "abandon":
+					c.status, c.message = StatusError, "given up by a person"
+				}
 			}
 		}
 		// The end of a child is on the feed whether or not its start was read
