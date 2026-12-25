@@ -21,6 +21,7 @@ import (
 type script struct {
 	mu   sync.Mutex
 	js   []string
+	lang string // of the fence
 	reqs []llm.CompletionRequest
 }
 
@@ -43,7 +44,7 @@ func (s *script) Stream(ctx context.Context, req llm.CompletionRequest, _ func(s
 	if text, ok := strings.CutPrefix(js, "TEXT "); ok {
 		return llm.CompletionResponse{Content: text, InputTokens: 100, OutputTokens: 10}, nil
 	}
-	return llm.CompletionResponse{Content: "```javascript\n" + js + "\n```", InputTokens: 100, CachedTokens: 60, OutputTokens: 10}, nil
+	return llm.CompletionResponse{Content: "```" + s.lang + "\n" + js + "\n```", InputTokens: 100, CachedTokens: 60, OutputTokens: 10}, nil
 }
 
 type rig struct {
@@ -54,6 +55,11 @@ type rig struct {
 }
 
 func newRig(t *testing.T, mode Mode, attended bool, js ...string) *rig {
+	t.Helper()
+	return newRigIn(t, JavaScript, mode, attended, js...)
+}
+
+func newRigIn(t *testing.T, language string, mode Mode, attended bool, js ...string) *rig {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o644); err != nil {
@@ -67,9 +73,9 @@ func newRig(t *testing.T, mode Mode, attended bool, js ...string) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &script{js: js}
+	m := &script{js: js, lang: language}
 	a, warn, err := New(Config{
-		Root: root, Home: t.TempDir(), SessionID: "s1", Store: store, Mode: mode, Attended: attended, Trace: log,
+		Root: root, Home: t.TempDir(), SessionID: "s1", Store: store, Mode: mode, Language: language, Attended: attended, Trace: log,
 		Model: config.Resolved{ID: "m", Provider: "p", Client: m, Secret: "sk-very-secret"},
 	})
 	if err != nil || len(warn) != 0 {
@@ -239,7 +245,7 @@ func TestCancelEndsARunThatWaitsForAPerson(t *testing.T) {
 func TestTheModelCanChangeBetweenMessages(t *testing.T) {
 	r := newRig(t, ModeAsk, false, `answer("a")`)
 	r.say(t, "first")
-	next := &script{js: []string{`answer("b")`}}
+	next := &script{lang: JavaScript, js: []string{`answer("b")`}}
 	r.SetModel(config.Resolved{ID: "m2", Client: next, Model: config.Model{Channel: "tool"}})
 	d, _ := r.say(t, "second")
 	if d.Result.FinalText != "b" {

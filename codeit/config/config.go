@@ -38,6 +38,9 @@ type Settings struct {
 	Provider string `json:"provider,omitempty"`
 	// Mode is the approval mode a session starts in; see agent.Mode.
 	Mode string `json:"mode,omitempty"`
+	// Language is what the model writes its scripts in, "javascript" or
+	// "python", for new sessions.
+	Language string `json:"language,omitempty"`
 	// AllowCommands are command names exec() may run without asking.
 	AllowCommands []string `json:"allow_commands,omitempty"`
 	// AskTokens is how many tokens a message uses before a person is asked
@@ -56,6 +59,8 @@ func Defaults() Settings {
 		Model:    "glm-5.3-flash",
 		Provider: "melious",
 		Mode:     "ask",
+		// Until whole tasks have been compared (ADR-0043).
+		Language: "javascript",
 		// The user's choice. Solved runs on real bugs took 2.2M in the median,
 		// so many are asked about once or twice.
 		AskTokens: 1_000_000,
@@ -93,7 +98,7 @@ func Load(home, root string) (Settings, []string, error) {
 		return s, nil, err
 	}
 	var warnings []string
-	if p.Provider != "" || p.Mode != "" || p.AllowCommands != nil || p.AskTokens != 0 || p.Providers != nil || p.Models != nil {
+	if p.Provider != "" || p.Mode != "" || p.Language != "" || p.AllowCommands != nil || p.AskTokens != 0 || p.Providers != nil || p.Models != nil {
 		warnings = append(warnings, fmt.Sprintf("%s: only \"model\" is read from a project; the rest belongs in %s", path, filepath.Join(home, fileName)))
 	}
 	if p.Model != "" {

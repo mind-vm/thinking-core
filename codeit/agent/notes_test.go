@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ func TestTheModelKeepsNotesAndSeesThemAgain(t *testing.T) {
 	r.SetModel(config.Resolved{ID: "m", Client: r.model, Model: config.Model{Channel: "tool"}})
 	r.say(t, "go")
 	system := r.model.reqs[0].Messages[0].Content
-	for _, want := range []string{takesNotes, "declare function note(text: string): void;"} {
+	for _, want := range []string{fmt.Sprintf(takesNotes, "JavaScript"), "declare function note(text: string): void;"} {
 		if !strings.Contains(system, want) {
 			t.Errorf("the prompt lacks %q", want)
 		}

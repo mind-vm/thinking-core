@@ -22,6 +22,17 @@ const workingOnCode = "## Working on code\n\n" +
 	"- Once you know the cause, make the change. Several edits and the test run fit into one script.\n" +
 	"- Answer when the tests that cover the change pass.\n\n"
 
+// workingOnPython is the same for scripts in Python, with what they trip over
+// instead: of eight failures of glm-5.3-flash at writing files, four tried to
+// import the Python file they had just written, and two were quotes. Its
+// wording has not been measured.
+const workingOnPython = "## Working on code\n\n" +
+	"- Read everything you need in one go. Find the places with grep, then `for path, text in read_files([\"a.go:120-200\", \"b.go:40-90\", \"c.go\"]).items(): print(path, text, sep=\"\\n\")`.\n" +
+	"- Write source code as r\"\"\"...\"\"\", where \\n and backticks stay as they are. If it contains \"\"\", use r'''...'''.\n" +
+	"- A Python file you write cannot be imported in your script. Test it with run([\"python3\", \"file.py\"]).\n" +
+	"- Once you know the cause, make the change. Several edits and the test run fit into one script.\n" +
+	"- Answer when the tests that cover the change pass.\n\n"
+
 // maxTopLevel bounds the listing in the prompt; a home directory has hundreds.
 const maxTopLevel = 60
 

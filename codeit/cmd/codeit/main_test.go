@@ -26,10 +26,14 @@ func provider(t *testing.T, scripts ...string) *httptest.Server {
 		}
 		js := scripts[0]
 		scripts = scripts[1:]
-		delta := map[string]any{"content": "```javascript\n" + js + "\n```"}
+		language := "javascript"
+		if bytes.Contains(body, []byte("by writing Python")) {
+			language = "python"
+		}
+		delta := map[string]any{"content": "```" + language + "\n" + js + "\n```"}
 		if bytes.Contains(body, []byte(`"tools"`)) {
 			args, _ := json.Marshal(map[string]string{"code": js})
-			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "c", "function": map[string]string{"name": "javascript", "arguments": string(args)}}}}
+			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "c", "function": map[string]string{"name": language, "arguments": string(args)}}}}
 		}
 		frame, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta}}, "usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 2}})
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -188,5 +192,25 @@ func TestTokenLimitsOfRun(t *testing.T) {
 	settings(s)
 	if code := s.run("1\n", "run", "go"); code != exitOK || s.out.String() != "x\n" {
 		t.Errorf("exit %d: %s", code, s.err.String())
+	}
+}
+
+func TestASessionKeepsItsLanguage(t *testing.T) {
+	s := newShell(t, provider(t, "x = read_file('a.txt').strip()\nanswer(x.upper())", "answer(x + 'again')", `answer("js")`).URL)
+	if code := s.run("", "run", "--language", "python", "go"); code != exitOK || s.out.String() != "ONE\n" {
+		t.Fatalf("exit %d, %q: %s", code, s.out.String(), s.err.String())
+	}
+	if code := s.run("", "run", "--continue", "--language", "javascript", "go"); code != exitFailed || !strings.Contains(s.err.String(), "is in python and stays so") {
+		t.Errorf("continued in another language: exit %d, %s", code, s.err.String())
+	}
+	// Not named, it is the session's and not the one in the settings.
+	if code := s.run("", "run", "--continue", "go on"); code != exitOK || s.out.String() != "oneagain\n" {
+		t.Errorf("exit %d, %q: %s", code, s.out.String(), s.err.String())
+	}
+	if code := s.run("", "run", "a new one"); code != exitOK || s.out.String() != "js\n" {
+		t.Errorf("exit %d, %q: %s", code, s.out.String(), s.err.String())
+	}
+	if code := s.run("", "run", "--language", "lua", "go"); code != exitFailed {
+		t.Errorf("lua: exit %d", code)
 	}
 }

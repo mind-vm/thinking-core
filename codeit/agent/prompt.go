@@ -68,12 +68,12 @@ func (a *Agent) Prompt(ctx context.Context) (string, error) {
 	return b.String(), nil
 }
 
-// reviewer reads the prompt with the eyes that matter: a JavaScript developer
-// who has nothing else to go by, which is what the model is.
-const reviewer = `You are an experienced JavaScript developer. Below is everything you are given to work on a code base: no other documentation exists and nobody answers questions. Read it once, as you would the README of an API you have to use today, and say honestly where it makes you stumble.
+// reviewer reads the prompt with the eyes that matter: a developer in the
+// script's language who has nothing else to go by, which is what the model is.
+const reviewer = `You are an experienced %[1]s developer. Below is everything you are given to work on a code base: no other documentation exists and nobody answers questions. Read it once, as you would the README of an API you have to use today, and say honestly where it makes you stumble.
 
 Look for:
-- names or signatures that behave differently from what JavaScript or Node taught you to expect;
+- names or signatures that behave differently from what %[1]s taught you to expect;
 - two ways to do one thing, where you would not know which to take;
 - statements that contradict each other, or advice that does not fit work on code;
 - what you would have to find out by trying: errors, limits, formats, what is allowed;
@@ -93,7 +93,7 @@ func (a *Agent) ReviewPrompt(ctx context.Context, r config.Resolved) (string, To
 		return "", Tokens{}, err
 	}
 	m := &meter{Client: r.Client, model: r.ID, send: func(Msg) {}}
-	resp, err := m.Stream(ctx, llm.CompletionRequest{Model: r.ID, Messages: []llm.Message{{Role: "user", Content: reviewer + p}}}, nil)
+	resp, err := m.Stream(ctx, llm.CompletionRequest{Model: r.ID, Messages: []llm.Message{{Role: "user", Content: fmt.Sprintf(reviewer, a.languageName()) + p}}}, nil)
 	if err == nil && strings.TrimSpace(resp.Content) == "" {
 		err = errors.New("the model answered nothing")
 	}

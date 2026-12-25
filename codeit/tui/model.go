@@ -6,6 +6,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ type Session interface {
 // Opened is a session to show.
 type Opened struct {
 	Session Session
+	// Language is what its scripts are written in, for the colours.
+	Language string
 	// History is what was said before, for a continued session.
 	History []agentloop.RunStep
 	// Notes are shown first: what could not be loaded.
@@ -481,7 +484,7 @@ func (m *Model) openSession(id string) tea.Cmd {
 
 func (m *Model) show(o Opened) tea.Cmd {
 	m.opt.Opened = o
-	m.stream, m.files, m.tokens, m.latency = stream{}, newFiles(), agent.Tokens{}, 0
+	m.stream, m.files, m.tokens, m.latency = stream{language: cmp.Or(o.Language, agent.JavaScript)}, newFiles(), agent.Tokens{}, 0
 	m.stream.history(o.History)
 	for _, n := range o.Notes {
 		m.note(n, false)

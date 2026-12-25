@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mind-vm/gpy"
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/codeit/config"
 	"github.com/mind-vm/thinking-core/codeit/trace"
@@ -41,6 +42,10 @@ type Config struct {
 	Store     Store
 	Model     config.Resolved
 	Mode      Mode
+	// Language is what the model writes its scripts in: JavaScript, which is
+	// the default, or Python. A session has to be opened with the one it began
+	// with.
+	Language string
 	// AllowCommands are command names that run without asking.
 	AllowCommands []string
 	// Attended says someone answers Approval and Question. Without it a call
@@ -79,6 +84,9 @@ type Agent struct {
 	streak  lookStreak
 	changes changes
 	cache   sandbox.CallCache
+	// language and pool are nil for JavaScript.
+	language agentloop.Language
+	pool     *gpy.Pool
 
 	mu    sync.Mutex
 	mode  Mode
@@ -103,11 +111,23 @@ func New(cfg Config) (*Agent, []string, error) {
 	if _, err := ParseMode(string(cfg.Mode)); err != nil {
 		return nil, nil, err
 	}
+	if cfg.Language == "" {
+		cfg.Language = JavaScript
+	}
+	if cfg.Language != JavaScript && cfg.Language != Python {
+		return nil, nil, fmt.Errorf("unknown language %q: javascript or python", cfg.Language)
+	}
 	root, err := os.OpenRoot(cfg.Root)
 	if err != nil {
 		return nil, nil, err
 	}
 	a := &Agent{cfg: cfg, root: root, mode: cfg.Mode, model: cfg.Model, cache: sandbox.NewMemoryCallCache()}
+	if cfg.Language == Python {
+		if a.language, a.pool, err = newPython(); err != nil {
+			root.Close()
+			return nil, nil, err
+		}
+	}
 	var warnings []string
 	note := func(err error) {
 		if err != nil {
@@ -136,7 +156,21 @@ func instructions(root, home string) ([]projectctx.Doc, error) {
 }
 
 // Close releases the workspace.
-func (a *Agent) Close() error { return a.root.Close() }
+func (a *Agent) Close() error {
+	var err error
+	if a.pool != nil {
+		err = a.pool.Close(context.Background())
+	}
+	return errors.Join(err, a.root.Close())
+}
+
+// languageName is the language as prose names it.
+func (a *Agent) languageName() string {
+	if a.language == nil {
+		return "JavaScript"
+	}
+	return a.language.Name()
+}
 
 // Mode is the approval mode in force.
 func (a *Agent) Mode() Mode {
@@ -198,7 +232,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	}
 	go func() {
 		defer close(out)
-		a.cfg.Trace.Write(run, "run", map[string]any{"message": message, "model": model.ID, "provider": model.Provider, "channel": model.Channel, "mode": a.Mode()})
+		a.cfg.Trace.Write(run, "run", map[string]any{"message": message, "model": model.ID, "provider": model.Provider, "channel": model.Channel, "mode": a.Mode(), "language": a.cfg.Language})
 		m := &meter{Client: a.cfg.Trace.Client(model.Client), model: model.ID, send: send,
 			spend: spending{next: a.cfg.AskTokens, max: a.cfg.MaxTokens}}
 		loop := agentloop.New(a.loopConfig(ctx, model, m, send))
@@ -237,9 +271,13 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 func (a *Agent) runContext(model config.Model) string {
 	notes := ""
 	if keepsNotes(model) {
-		notes = takesNotes
+		notes = fmt.Sprintf(takesNotes, a.languageName())
 	}
-	return notes + workspaceInfo(a.cfg.Root, time.Now()) + workingOnCode + a.context
+	working := workingOnCode
+	if a.language != nil {
+		working = workingOnPython
+	}
+	return notes + workspaceInfo(a.cfg.Root, time.Now()) + working + a.context
 }
 
 func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter, send func(Msg)) agentloop.Config {
@@ -288,6 +326,11 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 	}
 	if cfg.MaxIterations <= 0 {
 		cfg.MaxIterations = DefaultMaxSteps
+	}
+	if a.language != nil {
+		// The adapter rewrites a model's own tool markup into JavaScript, and
+		// the loop refuses it beside another language.
+		cfg.Language, cfg.ReplyAdapter = a.language, nil
 	}
 	if model.Channel == "tool" {
 		cfg.Channel = agentloop.ChannelTool
