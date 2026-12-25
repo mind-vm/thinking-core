@@ -81,7 +81,37 @@ func (e *Engine) release(agentID string, jobID int64) {
 	defer cancel()
 	if _, err := e.pool.Exec(ctx, `DELETE FROM tenant_leases WHERE agent_id = $1 AND job_id = $2`, agentID, jobID); err != nil {
 		e.log.Warn("workflow: lease not released, it expires on its own", "agent", agentID, "error", err)
+		return
 	}
+	if err := e.wakeNext(ctx, agentID); err != nil {
+		e.log.Warn("workflow: a waiting job was not woken, it comes back on its own", "agent", agentID, "error", err)
+	}
+}
+
+// wakeNext brings back one job that was turned away because the tenant of
+// agentID was full. Without it a slot that is free after 30 ms stays empty for
+// seconds, and a tenant with much to do gets less done the more workers there
+// are to turn its jobs away.
+//
+// A job that snoozes for less than River's five seconds stays 'available' with
+// a time in the future, as no other job does: one that sleeps or waits for its
+// deadline is 'scheduled'. A job that failed has errors and keeps its backoff.
+// Whatever this misses comes back when its snooze is over.
+func (e *Engine) wakeNext(ctx context.Context, agentID string) error {
+	// River tells its clients about new jobs, not about old ones that may run
+	// now, so the notification is sent here in the form River sends it.
+	_, err := e.pool.Exec(ctx,
+		`WITH next AS (
+			SELECT j.id FROM river_job j JOIN agents a ON a.id = (j.args->>'agent_id')::uuid
+			WHERE j.state = 'available' AND j.queue = $2 AND j.kind = 'agent_phase' AND j.scheduled_at > now() AND coalesce(cardinality(j.errors), 0) = 0
+			  AND a.tenant_id = (SELECT tenant_id FROM agents WHERE id = $1)
+			ORDER BY j.scheduled_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+		 ), woken AS (
+			UPDATE river_job SET scheduled_at = now() WHERE id = (SELECT id FROM next) RETURNING 1
+		 )
+		 SELECT pg_notify(current_schema() || '.river_insert', json_build_object('queue', $2::text)::text) FROM woken`,
+		agentID, QueueAgents)
+	return err
 }
 
 // snooze is the value a job returns when its tenant is full.

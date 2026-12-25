@@ -27,6 +27,12 @@ import (
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 )
 
+// fetchCooldown is the least time between two looks for new jobs. River's own
+// 100 ms suit jobs that take seconds; a phase of a workflow takes about 30 ms,
+// and a tenant that may run four at once would wait most of the time. River
+// looks this often only while jobs arrive or its workers are full.
+const fetchCooldown = 25 * time.Millisecond
+
 // Options configure an Engine. Zero values take the defaults noted.
 type Options struct {
 	// Pool is the Postgres database the schema of package migrate lives in.
@@ -332,6 +338,7 @@ func New(opts Options) (*Engine, error) {
 		JobTimeout:           opts.JobTimeout,
 		RescueStuckJobsAfter: opts.RescueStuckJobsAfter,
 		Logger:               opts.Logger,
+		FetchCooldown:        fetchCooldown,
 	}
 	if opts.Workers > 0 {
 		cfg.Queues = map[string]river.QueueConfig{
