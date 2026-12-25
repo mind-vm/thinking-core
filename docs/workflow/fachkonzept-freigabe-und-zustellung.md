@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, nichts davon ist gebaut · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkt 2 gebaut · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -47,7 +47,8 @@ if r["approved"]:
 | `data` | der Inhalt, mit den Änderungen des Menschen; bei Nein der ursprüngliche |
 | `edited` | Namen der geänderten Felder, leer ohne Änderung |
 | `expired` | die Frist lief ab; dann ist `approved` falsch |
-| `reason` | was der Mensch dazu geschrieben hat |
+| `withdrawn` | die Freigabe wurde von außen zurückgezogen; dann ist `approved` falsch |
+| `reason` | was der Mensch dazu geschrieben hat, oder warum zurückgezogen wurde |
 
 ### Entscheidungen
 
@@ -57,7 +58,7 @@ if r["approved"]:
 | **F2** | **Das Skript nennt die änderbaren Felder** (`edit`). Alles andere weist die Engine zurück | Sonst könnte jemand beim Korrigieren eines Textes den Empfänger oder Betrag ändern, ohne dass der Autor damit rechnet. |
 | **F3** | **Gespeichert wird nur, was geändert wurde.** Der Rest kommt aus dem Aufruf | Der Freigebende sieht den Inhalt ohne Geheimnisse. Käme alles von ihm zurück, stünde ein Platzhalter in der Mail. Ein geändertes Feld mit Platzhalter wird abgelehnt. |
 | **F4** | **Protokoll:** Original, geänderte Felder, Person, Zeit an der Freigabe. Im Ereignis stehen nur die Feldnamen | Ereignisse gehen an Webhooks. Inhalte gehören dort nicht hin. |
-| **F5** | **Zwei Ausgänge wie heute:** freigegeben und abgelehnt. Ablauf ist abgelehnt mit `expired` | Bild und Prüfung kennen diese zwei. Ein eigener Zweig entsteht erst, wenn das Skript `expired` abfragt. |
+| **F5** | **Zwei Ausgänge wie heute:** freigegeben und abgelehnt. Ablauf ist abgelehnt mit `expired`, Zurückziehen mit `withdrawn` | Bild und Prüfung kennen diese zwei. Ein eigener Zweig entsteht erst, wenn das Skript eines der Felder abfragt. |
 
 ### Fremder Text (Taint)
 
@@ -67,10 +68,11 @@ Heute gilt: Steht das Ziel einer Mail in fremdem Text und in keinem Text eines M
 steht und im Original dieses Feldes nicht, stammt von ihm. Stand sie schon vorher da, bleibt sie fremd. Sonst würde ein
 korrigierter Tippfehler eine untergeschobene Adresse freischalten.
 
-**Offene Frage O1:** Im Leitbeispiel kommt der Empfänger aus der Kundenmail. Nach der Freigabe des Entwurfs fragt die Engine
-beim Senden deshalb ein zweites Mal. Vorschlag: `review(..., confirm=["to"])`. Der Freigebende sieht diese Felder
-hervorgehoben, und sein Ja gilt für genau diese Werte in dieser Instanz. Das lockert eine Schutzregel und braucht
-deshalb eine eigene Entscheidung. Punkt 1 lässt sich ohne sie bauen.
+**Entscheidung O1** (von flowbook als zugestimmt gemeldet, 25.12.2026)**:** Im Leitbeispiel kommt der Empfänger aus der Kundenmail. Nach der Freigabe des Entwurfs fragt die Engine
+beim Senden deshalb ein zweites Mal. Lösung: `review(..., confirm=["to"])`. Der Freigebende sieht diese Felder
+hervorgehoben, und sein Ja gilt für genau diese Werte in dieser Instanz. Das lockert eine Schutzregel und
+kommt deshalb als eigener PR nach Punkt 1. Ein Test beweist, dass eine andere oder später geänderte Adresse weiter
+nachfragt.
 
 ### Schnittstelle
 
@@ -150,7 +152,7 @@ eines Menschen.
 | Simulation | stellt nichts zu. Der Bericht nennt Effekte, die ungeklärt enden können |
 | Abbruch einer Instanz | Eine ungeklärte Zustellung bleibt offen, denn sie kann geschehen sein |
 
-## 5. Fristablauf mit Erinnerung und Weitergabe
+## 5. Fristablauf, Parken und Zurückziehen
 
 ```python
 review("support", data, edit=["body"], ttl="2d", remind="1d", then={"role": "teamleitung", "ttl": "1d"})
@@ -167,6 +169,25 @@ review("support", data, edit=["body"], ttl="2d", remind="1d", then={"role": "tea
 **Folgen:** Der Timer prüft beim Auslösen, ob seine Frist noch gilt; ein alter Timer tut nichts. Replay braucht keine
 Zwischenstufen, nur das Ergebnis. In der Simulation löst `expire` die nächste Stufe aus, eine Liste von Antworten geht
 sie durch. Für eine wartende Instanz sind andere Fristen andere Argumente, wie heute bei `ttl`.
+
+### Parken
+
+Die Sachbearbeitung wartet auf eine Auskunft und kann noch nicht entscheiden. `PostponeApproval(id, until, reason)`
+verschiebt Frist, Erinnerung und Weitergabe auf einen Zeitpunkt. Das darf, wer entscheiden darf. **Obergrenze:** zusammen
+höchstens noch einmal die Frist der laufenden Stufe, sonst ließe sich jede Weitergabe umgehen. Jedes Parken steht mit
+Person, Zeitpunkt und Grund im Protokoll. Das Skript merkt davon nichts.
+
+### Zurückziehen
+
+Jemand hat die Kundenmail direkt beantwortet. Die App schließt die offene Freigabe mit
+`WithdrawApproval(id, reason, actor)`. Das Skript bekommt `approved` falsch und `withdrawn` wahr, bei `approve()` ein
+`false`.
+
+- Zurückziehen darf der Token des Mandanten, also die App, und wer entscheiden darf.
+- **Grenze:** Ist die Freigabe schon erteilt, kommt ein Fehler zurück. Die Mail ist dann eingereiht oder schon draußen. Wer
+  auch das abdecken will, braucht zusätzlich das Stornieren einer noch nicht begonnenen Zustellung. Vorschlag:
+  `CancelEffect` im selben PR, solange der Zustand `pending` ist und kein Versuch läuft.
+- Im Szenario: Antwort `withdraw`. Replay liest den Zustand aus der Freigabe.
 
 ## 6. Warten bei ungültigem Zugang
 
@@ -206,7 +227,8 @@ func (e *Engine) ConnectionReady(ctx context.Context, tenantID, connection strin
 - **Gezählt ab dem Ende** der Instanz. Kinder werden mit ihrem Auftraggeber gelöscht. Eine offene oder ungeklärte
   Zustellung hält die Löschung auf, denn sie braucht ihre Argumente.
 - **Je Person:** Die Engine kennt keine Personen. Sie bietet `EraseContent(tenant, instance)`, die App weiß, welche Instanzen
-  zu wem gehören.
+  zu wem gehören. Halten offene Zustellungen die Löschung auf, kommt ein Fehler mit deren Liste zurück. Die App lässt sie
+  entscheiden und löscht dann. Dasselbe gilt für eine Instanz, die noch läuft: erst beenden, dann löschen.
 - **Nicht erfasst:** Datensicherungen, Traces, Protokolle der App und was Empfänger schon haben.
 
 **Folgen:** Replay, Schattenlauf und Ansicht der Schritte sagen für gelöschte Instanzen, dass die Inhalte gelöscht sind, statt
@@ -221,15 +243,19 @@ die Engine nach 14 Tagen. Exportierte Szenarien liegen im Dateisystem des Nutzer
 | --- | --- | --- |
 | 1 | `review` mit Änderung, Core und Engine | Änderung kommt nach einem Absturz unverändert an; unerlaubtes Feld wird abgelehnt; untergeschobene Adresse bleibt fremd; Replay und Simulation liefern dasselbe |
 | 2 | ungeklärte Zustellungen | Absturz während des Sendens: kein zweiter Versuch, Eintrag `unclear`, jede der drei Entscheidungen wirkt genau einmal |
-| 3–5 | je ein PR | erst nach Zustimmung zu diesem Entwurf |
+| 1b | `confirm` | nur genau dieser Wert, nur in dieser Instanz |
+| 3–5 | je ein PR | nach 1 und 2 |
 
 Der Wortschatz für Python (`review`) entsteht in `gpy/adapters/workflow`, Bild und Prüfung für Python ebenfalls dort. Für
 JavaScript bekommt das Bild `review` als Freigabeknoten, ohne Bearbeiten im Bild.
+
+**Bild und Gegenproben für `review`:** Das Bild muss `if r["approved"]` so erkennen wie heute `if ok`, sonst stehen dort zwei
+Kästen statt einem. Die Gegenprobe „immer freigegeben" setzt ein ganzes Ergebnis ein. Eine zweite verwirft die Änderung des
+Menschen, damit ein Szenario merkt, wenn der ungeänderte Text verschickt wird.
 
 ## 9. Offene Entscheidungen
 
 | Nr. | Frage | Vorschlag |
 | --- | --- | --- |
-| O1 | Gilt das Ja zu einem hervorgehobenen Empfänger auch fürs Senden? | ja, über `confirm`, als eigener Schritt nach PR 1 |
 | O2 | Was geschieht mit exportierten Szenarien beim Löschen einer Person? | die App weist beim Export darauf hin |
 | O3 | Gibt es eine höchste Aufbewahrungsfrist je Mandant? | erst bei Bedarf |
