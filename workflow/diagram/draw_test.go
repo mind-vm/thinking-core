@@ -109,3 +109,39 @@ func TestDrawFoldsAnApproval(t *testing.T) {
 	g := draw(t, Script{End: Pos{9, 1}, Body: []Stmt{ask, {Kind: StmtIf, Span: at(2), Head: at(2), Test: no, Body: []Stmt{{Kind: StmtReturn, Span: at(3)}}}, does(4, CallPack, "book")}})
 	wantLines(t, g, "/approval:finance#rejected->/end:1", "/approval:finance#approved->/code:book", "/code:book#out->/end:2")
 }
+
+// The label is the author's, the condition and the arguments are the code's.
+func TestDrawSaysWhatTheCodeDoes(t *testing.T) {
+	big := asks(1, "over 100")
+	big.Condition = "amount > LIMIT (1000)"
+	send := does(2, CallEffect, "mail")
+	send.Top.Args = []string{"to: input.from"}
+	// An approval in the condition itself is one box, not a hidden step.
+	ask := Call{Kind: CallApprove, Name: "finance", Written: "approve", At: Pos{4, 9}, Span: at(4)}
+	no := asks(4, "declined")
+	no.Asks, no.Not, no.Calls = &ask, true, []Call{ask}
+	g := draw(t, Script{End: Pos{9, 1}, Body: []Stmt{
+		{Kind: StmtIf, Span: at(1), Head: at(1), Test: big, Body: []Stmt{send}},
+		{Kind: StmtIf, Span: at(4), Head: at(4), Test: no, Body: []Stmt{{Kind: StmtReturn, Span: at(5)}}},
+	}})
+	wantLines(t, g,
+		"/branch:over 100#when:over 100->/effect:mail",
+		"/branch:over 100#else->/approval:finance",
+		"/effect:mail#out->/approval:finance",
+		"/approval:finance#rejected->/end:1",
+		"/approval:finance#approved->/end:2")
+	if len(g.Warnings) > 0 {
+		t.Error(g.Warnings)
+	}
+	for _, n := range g.Nodes {
+		if n.ID == "/branch:over 100" && n.Data["condition"] != "amount > LIMIT (1000)" {
+			t.Errorf("condition %v", n.Data)
+		}
+		if n.ID == "/effect:mail" && !slices.Equal(n.Data["args"].([]string), send.Top.Args) {
+			t.Errorf("arguments %v", n.Data)
+		}
+	}
+	if w, ok := g.WhenAt(Pos{4, 4}); !ok || w.True != "rejected" || w.False != "approved" {
+		t.Errorf("when: %+v", w)
+	}
+}

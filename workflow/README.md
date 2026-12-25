@@ -258,7 +258,7 @@ nothing real behind it. `input:` is any JSON; `agents:` answers each child with
 `returns`/`error` or runs it with scripted `llm:` replies; `answers.approvals`
 is keyed `approve:<role>`, or `review:<role>` with the changed fields under
 `edits:`; `expect:` takes `stages`, `output` (a JSON subset),
-`agents` and the rest. The clock is virtual, so a 30-day `sleep` costs nothing,
+`agents`, `effects` (`contains:` is a text in one of the arguments) and the rest. The clock is virtual, so a 30-day `sleep` costs nothing,
 and a `race` is won by the child that ends first in virtual time. A simulation
 of `continueAsNew` stops at the continuation. The simulator and the engine use
 one decision and delivery code for `all`/`race`/timeouts; a parity test holds

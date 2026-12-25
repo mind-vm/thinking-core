@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -259,6 +260,31 @@ func describeCount(c *int) string {
 	return fmt.Sprintf("%d match(es)", *c)
 }
 
+// holdsText reports whether a text in raw, at any depth, contains s.
+func holdsText(raw json.RawMessage, s string) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	var in func(v any) bool
+	in = func(v any) bool {
+		switch v := v.(type) {
+		case string:
+			return strings.Contains(v, s)
+		case []any:
+			return slices.ContainsFunc(v, in)
+		case map[string]any:
+			for _, x := range v {
+				if in(x) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return in(v)
+}
+
 func matches(w CallExpect, name string, args []json.RawMessage, targets []string) bool {
 	if w.Call != name {
 		return false
@@ -270,6 +296,9 @@ func matches(w CallExpect, name string, args []json.RawMessage, targets []string
 		if !jsonSubset(w.Args[i], args[i]) {
 			return false
 		}
+	}
+	if w.Contains != "" && !slices.ContainsFunc(args, func(a json.RawMessage) bool { return holdsText(a, w.Contains) }) {
+		return false
 	}
 	if w.Target != "" {
 		found := false

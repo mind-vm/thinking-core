@@ -145,6 +145,13 @@ func (d drawer) step(c *Call, at Span) *Node {
 	default:
 		n = d.node(kindCode, d.ordinal(kindCode), labelProcessing, c.Span, map[string]any{"calls": []string{c.Written}})
 	}
+	if len(c.Args) > 0 {
+		args := make([]string, len(c.Args))
+		for i, a := range c.Args {
+			args[i] = clipLong(a)
+		}
+		n.Data["args"] = args
+	}
 	d.anchor(c, n)
 	d.code(at, n)
 	return n
@@ -263,11 +270,27 @@ func (d drawer) arms(first, second end, orders [2]int, body, els []Stmt) {
 	d.cur = append(outs, d.cur...)
 }
 
+// say adds what the code compares to a node that shows only a label.
+func say(n *Node, t *Test) {
+	if t.Condition != "" {
+		n.Data["condition"] = clipLong(t.Condition)
+	}
+}
+
+// clipLong is clip for text that is read and not part of an ID.
+func clipLong(s string) string {
+	return clipRunes(strings.Join(strings.Fields(s), " "), 300)
+}
+
 func (d drawer) ifStmt(s *Stmt) {
 	d.flush()
+	if d.askingIf(s) {
+		return
+	}
 	d.condition(s.Test.Span, s.Test.Calls)
 	label := clip(s.Test.Label)
 	n := d.node(kindBranch, label, label, s.Head, map[string]any{"kind": "if"})
+	say(n, &s.Test)
 	d.code(s.Test.Span, n)
 	d.g.Branches[n.ID] = []Arm{{Handle: "when:" + label, Label: label}, {Handle: "else"}}
 	d.when(s.Test.When, n, "when:"+label, "else")
@@ -290,17 +313,32 @@ func (d drawer) foldApproval(a, s *Stmt) bool {
 		s.Kind != StmtIf || s.Test.When == nil || s.Test.Var != answerOf(a) {
 		return false
 	}
+	d.flush()
+	d.approvalArms(d.step(a.Top, a.Span), s)
+	return true
+}
+
+// askingIf draws an if whose condition is the approval itself as the box
+// foldApproval draws.
+func (d drawer) askingIf(s *Stmt) bool {
+	if s.Test.Asks == nil || s.Test.When == nil || len(strongCalls(s.Test.Calls, s.Test.Asks)) > 0 {
+		return false
+	}
+	d.approvalArms(d.step(s.Test.Asks, s.Test.Span), s)
+	return true
+}
+
+// approvalArms draws the two ways of an if that asks for the answer of the
+// approval n.
+func (d drawer) approvalArms(n *Node, s *Stmt) {
 	handle, other, orders := "approved", "rejected", [2]int{0, 1}
 	if s.Test.Not {
 		handle, other, orders = "rejected", "approved", [2]int{1, 0}
 	}
-	d.flush()
-	n := d.step(a.Top, a.Span)
 	label := clip(s.Test.Label)
 	n.Data["when"] = label
 	d.when(s.Test.When, n, handle, other)
 	d.arms(end{node: n, handle: handle, label: label}, end{node: n, handle: other}, orders, s.Body, s.Else)
-	return true
 }
 
 func (d drawer) switchStmt(s *Stmt) {
@@ -311,6 +349,7 @@ func (d drawer) switchStmt(s *Stmt) {
 	}
 	label := clip(s.Test.Label)
 	n := d.node(kindBranch, label, label, s.Head, map[string]any{"kind": "switch"})
+	say(n, &s.Test)
 	d.code(s.Test.Span, n)
 	d.when(s.Test.When, n, "", "")
 	var arms []Arm
@@ -356,6 +395,7 @@ func (d drawer) loop(s *Stmt) {
 	waits := d.sig > sig
 	name := clip(s.Test.Label)
 	n := d.node(kindBranch, name, name, s.Head, map[string]any{"kind": "loop", "loop": s.Loop})
+	say(n, &s.Test)
 	d.code(s.Head, n)
 	d.g.Branches[n.ID] = []Arm{{Handle: "when:" + name, Label: name}}
 	if !s.Test.Always {

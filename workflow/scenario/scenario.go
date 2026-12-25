@@ -390,7 +390,7 @@ type ApprovalExpect struct {
 }
 
 // EffectExpect is {name: {…}} (the arguments are a subset of the first
-// argument) or the long form {call, args, target, count}. Short is set for
+// argument) or the long form {call, args, target, contains, count}. Short is set for
 // the first form.
 type EffectExpect struct {
 	CallExpect
@@ -403,7 +403,10 @@ type CallExpect struct {
 	Call   string            `json:"call"`
 	Args   []json.RawMessage `json:"args,omitempty"`
 	Target string            `json:"target,omitempty"`
-	Count  *int              `json:"count,omitempty"`
+	// Contains is a text that must stand somewhere in the arguments, for a
+	// scenario that knows what a mail says and not how it is sent.
+	Contains string `json:"contains,omitempty"`
+	Count    *int   `json:"count,omitempty"`
 }
 
 // AnswerExpect checks the run's answer; exactly one matcher is set.
