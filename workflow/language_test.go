@@ -10,6 +10,7 @@ import (
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/diagram"
+	"github.com/mind-vm/thinking-core/workflow/mutant"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -28,6 +29,15 @@ func (u upper) Signals(code string) ([]string, error) { return javaScript{}.Sign
 func (u upper) Diagram(code string, o diagram.Options) (*diagram.Graph, error) {
 	return javaScript{}.Diagram(u.js(code), o)
 }
+func (u upper) Mutants(code string, effects []string) []mutant.Mutant {
+	var edits []mutant.Edit
+	if i := strings.Index(code, " > "); i >= 0 {
+		e, _ := mutant.Shift("big", ">", i+1)
+		edits = append(edits, e)
+	}
+	return mutant.Apply(code, edits)
+}
+func (upper) Catalog(c Catalog) string      { return "SHOUT. " + c.Agents[0].Name }
 func (u upper) Program(code string) string  { return "PROGRAM\n" + code }
 func (u upper) Scripts() agentloop.Language { return upperScripts{u} }
 
@@ -86,7 +96,7 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	}
 }
 
-func TestOtherLanguagesAreNotEditedOrProposed(t *testing.T) {
+func TestOtherLanguagesAreNotEdited(t *testing.T) {
 	runs := 0
 	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
 	def := Definition{ID: "w", Kind: KindWorkflow, Language: "upper", Code: `RETURN 1;`}
@@ -105,13 +115,60 @@ func TestOtherLanguagesAreNotEditedOrProposed(t *testing.T) {
 	if _, err := BlueprintOf(o, def, nil); !errors.Is(err, ErrInvalidDefinition) {
 		t.Errorf("blueprint: %v", err)
 	}
-	if _, err := CheckProposal(context.Background(), o, CheckInput{Definition: def}); !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), "cannot be proposed") {
-		t.Errorf("proposal: %v", err)
-	}
 	def.Language = LanguageJavaScript
 	def.Code = `return 1;`
 	if err := CheckDefinition(def); err != nil {
 		t.Errorf("javascript by name: %v", err)
+	}
+}
+
+// The check of a proposal asks the language for the copies it runs.
+func TestProposalInAnotherLanguage(t *testing.T) {
+	runs := 0
+	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
+	def := Definition{ID: "wf", Kind: KindWorkflow, Language: "upper", Agents: map[string]int{"klassifizieren": 1},
+		Code: `const k = AGENT("klassifizieren", {}); if (WHEN("big", k.n > 10)) RETURN { s: "gross" }; RETURN { s: "klein" };`}
+	in := CheckInput{Definition: def, Agents: checkAgents(), Criteria: checkCriteria, Scenarios: fullSet(t)}
+	pc, err := CheckProposal(context.Background(), o, in)
+	if err != nil || pc.Status != CheckReady || len(pc.Mutants) != 1 || pc.Mutants[0].KilledBy != "grenze" {
+		t.Errorf("%+v %v", pc, err)
+	}
+	in.Scenarios = []*scenario.Scenario{in.Scenarios[0], checkScenario(t, "klein", 5, "klein", "K2")}
+	if pc, err = CheckProposal(context.Background(), o, in); err != nil || pc.Status != CheckBlocked || pc.Mutants[0].Outcome != MutantSurvived {
+		t.Errorf("%+v %v", pc, err)
+	}
+	if _, err := CheckProposal(context.Background(), Options{}, in); !errors.Is(err, ErrInvalidDefinition) {
+		t.Errorf("without the language: %v", err)
+	}
+}
+
+// A draft is in the language the host chose. The assistant learns it from its
+// prompt, the catalog and the case, and a person sees that it changed.
+func TestAuthoringLanguage(t *testing.T) {
+	runs := 0
+	langs := map[string]Language{"upper": upper{&runs}}
+	if _, err := New(Options{Pool: newRig(t, nil).pool, Authoring: &Authoring{Language: "klingon"}, Languages: langs}); err == nil || !strings.Contains(err.Error(), "Authoring.Language") {
+		t.Errorf("an unknown language: %v", err)
+	}
+	r := newRig(t, func(opt *Options) {
+		opt.Languages = langs
+		opt.Authoring = &Authoring{Language: "upper"}
+	})
+	if p := buildPack(t, r.eng, PackAuthor); !strings.Contains(p.Prompt, "Draft.code is written in upper") {
+		t.Error("the prompt does not name the language")
+	}
+	if d, err := r.eng.parseDraft(json.RawMessage(`{"kind":"workflow","code":"x"}`)); err != nil || d.Language != "upper" {
+		t.Errorf("draft %q %v", d.Language, err)
+	}
+	if d, err := r.eng.parseDraft(json.RawMessage(`{"kind":"workflow","code":"x","language":"javascript"}`)); err != nil || d.Language != LanguageJavaScript {
+		t.Errorf("draft %q %v", d.Language, err)
+	}
+	fields, _ := compareDefinitions(&Definition{}, Definition{Language: "upper"}, nil)
+	if len(fields) != 1 || fields[0] != (FieldChange{Field: "language", Was: "javascript", Now: "upper"}) {
+		t.Errorf("review %+v", fields)
+	}
+	if fields, _ := compareDefinitions(&Definition{}, Definition{Language: LanguageJavaScript}, nil); len(fields) != 0 {
+		t.Errorf("the same language by its other name: %+v", fields)
 	}
 }
 

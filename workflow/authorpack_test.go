@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mind-vm/goja"
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/internal/fakellm"
@@ -384,14 +385,14 @@ func authorGolden(t *testing.T) string {
 	return b.String()
 }
 
-func catalogFixture() catalogData {
-	return catalogData{
-		Agents: []catalogAgent{
+func catalogFixture() Catalog {
+	return Catalog{
+		Agents: []CatalogAgent{
 			{Name: "klassifizieren", Version: 2, Description: "Classifies an invoice.\nSecond line is left out.", Schema: json.RawMessage(`{"type":"object","required":["kategorie","betrag"],"properties":{"kategorie":{"type":"string","enum":["miete","material"]},"betrag":{"type":"number"},"positionen":{"type":"array","items":{"type":"string"}},"notiz":{"type":"string"}}}`)},
 			{Name: "zusammenfassen", Version: 1},
 		},
-		Packs:   []catalogPack{{Name: "createInvoice", Prompt: "declare function createInvoice(customer: string, amount: number): { id: string };", Funcs: []string{"createInvoice: write"}}},
-		Effects: []catalogEffect{{Name: "notify", Class: "external", Prompt: "declare function notify(to: string, text: string): { id: string; status: \"queued\" };"}},
+		Packs:   []CatalogPack{{Name: "createInvoice", Prompt: "declare function createInvoice(customer: string, amount: number): { id: string };", Funcs: []string{"createInvoice: write"}}},
+		Effects: []CatalogEffect{{Name: "notify", Class: "external", Prompt: "declare function notify(to: string, text: string): { id: string; status: \"queued\" };"}},
 		Roles:   []string{"finance", "management"},
 	}
 }
@@ -1160,5 +1161,72 @@ expect:
 	}
 	if res := rep.Runs[0]; res.Status != scenario.StatusCompleted || res.Expect == nil || !res.Expect.Passed {
 		t.Fatalf("status %s failure %q checks %+v", res.Status, res.Failure, res.Expect)
+	}
+}
+
+// The scenario in the prompt is one the check takes: a model copies its shape.
+func TestScenariosPromptExample(t *testing.T) {
+	_, ex, ok := strings.Cut(scenariosPrompt, "// { name: ")
+	ex, _, ok2 := strings.Cut(ex, "\n// The check also")
+	if !ok || !ok2 {
+		t.Fatal("no example")
+	}
+	ex = "{ name: " + strings.ReplaceAll(ex, "\n//", "\n")
+	v, err := goja.New().RunString("(" + ex + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := scenarioFrom(v.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkScenarioShape(sc, "invoice"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A scenario that forbids send_mail holds for every draft if the engine calls
+// it sendMail, so a spelling close to a real name is refused.
+func TestFunctionNamesAreTheEngines(t *testing.T) {
+	r := newRig(t, func(o *Options) {
+		o.Authoring = &Authoring{Packs: []string{"sendMail"}}
+		o.Effects = map[string]Effect{"sendMail": {Class: sandbox.Irreversible, Prompt: "declare function sendMail(to: string): void;",
+			Deliver: func(context.Context, Delivery) error { return nil }}}
+	})
+	ctx := context.Background()
+	author, err := r.eng.AuthorTools(r.tenant.ID, authorActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := OpenCaseSpec{DefinitionID: "wf", Intent: "x", Criteria: []string{"nothing is sent"}, Interface: Interface{Effects: []string{"send_mail"}}}
+	if _, err := author.OpenCase(ctx, spec, ""); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `the engine calls it "sendMail"`) {
+		t.Errorf("interface: %v", err)
+	}
+	spec.Interface.Effects = []string{"sendMail"}
+	if _, err := author.OpenCase(ctx, spec, ""); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := r.eng.Cases(ctx, r.tenant.ID, publisherActor, "")
+	if err != nil || len(cases) != 1 {
+		t.Fatal(cases, err)
+	}
+	if _, err := r.eng.ConfirmCriteria(ctx, r.tenant.ID, publisherActor, cases[0].ID, cases[0].CriteriaHash); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(expect string) error {
+		sc, err := scenario.Parse([]byte("name: x\nworkflow: wf\ninput: {}\nexpect: " + expect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = author.SubmitScenarios(ctx, cases[0].ID, []*scenario.Scenario{sc}, "")
+		return err
+	}
+	for _, bad := range []string{`{ never: [send_mail] }`, `{ never: [sendMail.sendMail] }`, `{ effects: [{ call: sendmail }] }`, `{ calls: [{ call: mail.send_mail }] }`} {
+		if err := submit(bad); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `the engine calls it "sendMail"`) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if err := submit(`{ never: [sendMail, deleteInvoice] }`); err != nil {
+		t.Error(err)
 	}
 }

@@ -79,11 +79,7 @@ func (t *AuthorTools) OpenCase(ctx context.Context, spec OpenCaseSpec, key strin
 		return nil, err
 	}
 	spec.IdempotencyKey = key
-	c, err := t.f.api.OpenCase(ctx, t.f.tenant, t.f.actor, spec)
-	if err != nil {
-		return nil, err
-	}
-	return writeView(c), nil
+	return t.f.openCase(ctx, spec)
 }
 
 // ReviseCriteria replaces the case's criteria and, when given, its interface.
@@ -95,11 +91,7 @@ func (t *AuthorTools) ReviseCriteria(ctx context.Context, caseID string, criteri
 	if err != nil {
 		return nil, err
 	}
-	c, err = t.f.api.ReviseCriteria(ctx, t.f.tenant, t.f.actor, c.ID, criteria, iface, key)
-	if err != nil {
-		return nil, err
-	}
-	return writeView(c), nil
+	return t.f.reviseCriteria(ctx, c.ID, criteria, iface, key)
 }
 
 // AddCriteria appends criteria to the case.

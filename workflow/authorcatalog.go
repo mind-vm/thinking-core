@@ -64,6 +64,18 @@ declare function coverage(caseId: string, draft: Draft): Coverage;
 declare function proposeWorkflow(draft: Draft): { id: string; revision: number; status: "checking" };
 declare function proposeWorkflow(caseId: string, draft: Draft): { id: string; revision: number; status: "checking" };`
 
+// authorPromptIn is authorPrompt for drafts in another language than
+// JavaScript. The assistant's own scripts may be in a third one: only the
+// code of the draft is meant.
+func authorPromptIn(language string) string {
+	if language == LanguageJavaScript {
+		return authorPrompt
+	}
+	return authorPrompt + fmt.Sprintf(`
+// Draft.code is written in %[1]s, not in the language of the script you write now: catalog() shows how. It is a string, so mind its escapes; in JavaScript use String.raw.
+// If caseInfo().base.language is not %[1]s, your draft translates the base: keep its stages, labels, names and order.`, language)
+}
+
 const scenariosPrompt = `// You write the scenarios that judge a workflow you never see. You see the intent, the criteria and the names the workflow uses, and what the engine's check found missing.
 // You cannot confirm criteria, propose or publish. Scenarios come after a person confirmed the criteria, and they are only added, never changed.
 // Every function that takes a case id takes it first and optionally; leave it out and the case your workflow instance opened is used.
@@ -72,16 +84,37 @@ type Scenario = {
   workflow: string;              // the case's definition
   criteria?: string[];           // ids of the criteria it is evidence for, "K1", "K2", ...
   input: any;                    // what the workflow is started with
-  expect: { status?: string; stages?: string[]; approvals?: any; effects?: any; never?: any[]; output?: any };
-  // plus the same answers a scenario file has: approvals, signals, agents (scripted replies), effects
+
+  // What the world answers. Time is virtual: a wait of days takes no time.
+  agents?: { [name: string]: { returns: any } | { error: string } | { sequence: ({ returns: any } | { error: string })[] } }; // every agent the way needs; sequence: one entry per call
+  answers?: { approvals: { [call: string]: "approve" | "deny" | "expire" } }; // key "approve:" and the role: { "approve:finance": "deny" }; expire: nobody answers in time
+  signals?: { name: string; payload?: object; at?: string }[];  // at: how long after the start, "5d"; a signal that is not listed never comes
+  functions?: { [name: string]: { returns: any } | { error: string } }; // only for functions that read the outside world; the others are simulated
+
+  // What must hold. Everything given is checked, so give what the criteria say and no more.
+  expect: {
+    status?: "completed" | "failed" | "waiting";
+    output?: any;                // a part of what the workflow returns; leave out what no criterion names
+    approvals?: { call: string; roles?: string[] }[];  // exactly the approvals asked for, [{ call: "approve:finance" }]; [] for none
+    effects?: { call: string; target?: string; count?: number }[]; // functions that changed something outside; target is the receiver of a mail; [] for none at all
+    calls?: { call: string; args?: any[]; count?: number }[];      // any function; without count at least once
+    never?: string[];            // functions that must not be called
+    stages?: string[];           // exactly the stages reached, in order; only if a criterion is about them
+  };
 };
+// Functions have the name the engine knows, which catalog() gives with each. For example:
+// { name: "over_limit_denied", workflow: "invoice", criteria: ["K2"], input: { text: "12500 EUR" },
+//   agents: { classify: { returns: { customer: "Ada", amount: 12500 } } }, answers: { approvals: { "approve:finance": "deny" } },
+//   expect: { status: "completed", approvals: [{ call: "approve:finance" }], never: ["createInvoice", "sendMail"] } }
+// The check also runs wrong copies of the workflow: a limit off by one, a condition turned round, a yes without asking, a missing
+// effect. So write a scenario at each limit itself, one for every answer a person can give, and count what is sent.
 type Criterion = { id: string; text: string; added_after_freeze?: boolean };
 
 // What exists to write scenarios about: agents, effects, roles and the workflow builtins, as declarations.
 declare function catalog(): string;
 // The case: intent, criteria, the names the workflow uses (interface), the scenarios already there (names and criteria) and gaps, the labels of what the engine's latest check found no scenario for.
 declare function caseBrief(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: { input?: any; agents: string[]; signals: string[]; stages: string[]; roles: string[]; effects: string[] }; scenarios: { name: string; criteria: string[] }[]; proposal?: { revision: number; status: string }; gaps: string[] };
-// Checks one scenario's shape (an object, or its YAML text) without storing it; submitting also checks the workflow name, the criteria ids and that the name is new. ok is false with the problem to fix.
+// Checks one scenario's shape (an object, or its YAML text) without storing it; submitting also checks the workflow name, the criteria ids, the names of functions and that the name is new. ok is false with the problem to fix.
 declare function checkScenario(s: Scenario | string): { ok: boolean; problem?: string; name?: string; criteria?: string[] };
 // Appends scenarios, all or none. Each needs an expect that checks something, scripted models only, no shadow or replay.
 declare function submitScenarios(scenarios: (Scenario | string)[]): { accepted: number; total: number };
@@ -107,40 +140,40 @@ declare function sleep(ms: number): void;
 declare function ms(duration: string): number;               // ms("2d")
 declare function continueAsNew(input: any): never;           // return continueAsNew(x)`
 
-// catalogAgent, catalogPack and catalogEffect are what the catalog is made of,
-// read by Catalog and rendered by renderCatalog, so that the rendering is a
-// function of data a test can write down.
-type catalogAgent struct {
+// CatalogAgent, CatalogPack and CatalogEffect are what a Catalog is made of.
+type CatalogAgent struct {
 	Name        string
 	Version     int
 	Description string
 	Schema      json.RawMessage
 }
 
-type catalogPack struct {
+type CatalogPack struct {
 	Name   string
 	Prompt string
 	// Funcs are "name: class", in the order the pack binds them.
 	Funcs []string
 }
 
-type catalogEffect struct {
+type CatalogEffect struct {
 	Name   string
 	Class  string
 	Prompt string
 }
 
-type catalogData struct {
-	Agents  []catalogAgent
-	Packs   []catalogPack
-	Effects []catalogEffect
+// Catalog is what a tenant has that a proposed workflow may use. Prompts are
+// the declarations its packs and effects have for JavaScript.
+type Catalog struct {
+	Agents  []CatalogAgent
+	Packs   []CatalogPack
+	Effects []CatalogEffect
 	Roles   []string
 }
 
 // renderCatalog writes the catalog as declarations. It is what the assistant
 // reads instead of the engine's documentation, so every line is one it can use
 // as written.
-func renderCatalog(d catalogData) string {
+func renderCatalog(d Catalog) string {
 	var b strings.Builder
 	b.WriteString("// Agents: agent(name, input) runs one and returns its answer. List the names you call in the draft's agents.\n")
 	if len(d.Agents) == 0 {
@@ -177,11 +210,7 @@ func renderCatalog(d catalogData) string {
 		b.WriteString("// Roles approve(role) may name: none are configured yet; name the role the criteria call for\n\n")
 	}
 	b.WriteString(catalogBuiltins)
-	out := b.String()
-	if len(out) > maxCatalogBytes {
-		out = clipText(out, maxCatalogBytes) + "\n// (the catalog is cut here; ask for less)"
-	}
-	return out
+	return b.String()
 }
 
 // schemaTS is an agent's output schema as the TypeScript type its answer has.
@@ -264,11 +293,19 @@ func (f *authorFacade) Catalog(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return renderCatalog(d), nil
+	lang, err := languageOf(&f.e.opts, Definition{Language: f.e.authoringLanguage()})
+	if err != nil {
+		return nil, err
+	}
+	out := lang.Catalog(d)
+	if len(out) > maxCatalogBytes {
+		out = clipText(out, maxCatalogBytes) + "\n(the catalog is cut here; ask for less)"
+	}
+	return out, nil
 }
 
-func (f *authorFacade) catalogData(ctx context.Context) (catalogData, error) {
-	var d catalogData
+func (f *authorFacade) catalogData(ctx context.Context) (Catalog, error) {
+	var d Catalog
 	rows, err := f.e.pool.Query(ctx,
 		`SELECT DISTINCT ON (id) id, version, description, output_schema::text, packs
 		 FROM definitions WHERE tenant_id = $1 AND kind = 'agent'
@@ -278,7 +315,7 @@ func (f *authorFacade) catalogData(ctx context.Context) (catalogData, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var a catalogAgent
+		var a CatalogAgent
 		var schema *string
 		var packs []string
 		if err := rows.Scan(&a.Name, &a.Version, &a.Description, &schema, &packs); err != nil {
@@ -312,7 +349,7 @@ func (f *authorFacade) catalogData(ctx context.Context) (catalogData, error) {
 	}
 	for _, name := range allowed {
 		if ef, ok := f.e.opts.Effects[name]; ok {
-			d.Effects = append(d.Effects, catalogEffect{Name: name, Class: ef.Class.String(), Prompt: ef.Prompt})
+			d.Effects = append(d.Effects, CatalogEffect{Name: name, Class: ef.Class.String(), Prompt: ef.Prompt})
 			continue
 		}
 		c, ok := caps[name]
@@ -324,7 +361,7 @@ func (f *authorFacade) catalogData(ctx context.Context) (catalogData, error) {
 			return d, fmt.Errorf("workflow: build pack %s for the catalog: %w", name, err)
 		}
 		for _, p := range packs {
-			cp := catalogPack{Name: name, Prompt: p.Prompt}
+			cp := CatalogPack{Name: name, Prompt: p.Prompt}
 			for _, fn := range p.Funcs {
 				cp.Funcs = append(cp.Funcs, fn.Name+": "+fn.Class.String())
 			}

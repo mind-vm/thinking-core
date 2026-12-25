@@ -53,7 +53,11 @@ func authoringFor(flagValue string, flagSet bool, opts Options) (*workflow.Autho
 			return nil, fmt.Errorf("%s: %q is not a capability or effect a workflow can use in this binary", source, n)
 		}
 	}
-	return &workflow.Authoring{Packs: names}, nil
+	a := &workflow.Authoring{Packs: names}
+	if opts.Authoring != nil {
+		a.Language = opts.Authoring.Language // the build's choice, as the languages are
+	}
+	return a, nil
 }
 
 func splitList(s string) []string {

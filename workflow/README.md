@@ -177,8 +177,10 @@ publishes, simulates or runs workflows. Python comes from
 [`gpy/adapters/workflow`](https://github.com/mind-vm/gpy/tree/main/adapters/workflow)
 and is where workflows are going ([ADR-0042](../docs/adr/0042-workflows-move-to-python.md)).
 A Python workflow can be published, run, simulated, drawn (with live state and
-coverage) and moved between versions. The Blueprint, edits in the diagram and
-proposals are missing so far, and the engine says so when asked. An instance
+coverage), proposed by the assistant and moved between versions. The Blueprint
+and edits in the diagram are missing, and the engine says so when asked.
+`Authoring.Language` is the language the assistant writes in: its catalog then
+describes that language, and a draft that names none is in it. An instance
 never changes its language, and a worker that does not know the language leaves
 the instance to the others.
 

@@ -479,6 +479,9 @@ func compareDefinitions(base *Definition, d Definition, agents map[string]Defini
 		str(name, fmt.Sprint(w), fmt.Sprint(n))
 	}
 	str("description", b.Description, d.Description)
+	if base != nil {
+		str("language", languageName(b.Language), languageName(d.Language))
+	}
 	str("model", b.Model, d.Model)
 	str("system_prompt", b.SystemPrompt, d.SystemPrompt)
 	list("packs", b.Packs, d.Packs)
