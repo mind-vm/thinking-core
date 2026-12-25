@@ -118,6 +118,9 @@ func runDiagramEdit(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 	}
 
+	if d.Language != "" && d.Language != workflow.LanguageJavaScript {
+		return usageErr("%s: it is written in %q; edits in the diagram are only there for JavaScript", *file, d.Language)
+	}
 	wopts := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages}
 	dopts := workflow.DiagramOptions(wopts, d, agentDefinitions(d, dirDefs))
 	g, err := workflow.DiagramOf(wopts, d, agentDefinitions(d, dirDefs))

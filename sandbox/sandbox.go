@@ -54,6 +54,7 @@ type Sandbox struct {
 	calls         int               // gated calls made by the running script
 	site          siteBase          // reads call positions back into the caller's code
 	siteBuf       []goja.StackFrame // reused by callSites
+	givenSites    []Pos             // see SetCallSites
 	declined      map[string]bool   // approvals a person refused during this sandbox's life
 	execCtx       context.Context   // the running script's context; nil outside Execute
 	answered      bool              // answer() was called during this Execute

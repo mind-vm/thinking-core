@@ -54,10 +54,11 @@ func DiagramOf(o Options, d Definition, agents map[string]Definition) (*diagram.
 	if d.Kind != KindWorkflow {
 		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
-	if err := drawable(d); err != nil {
-		return nil, err
+	lang, err := languageOf(&o, d)
+	if err != nil {
+		return nil, diagramErr(d, err)
 	}
-	g, err := diagram.Generate(d.Code, DiagramOptions(o, d, agents))
+	g, err := lang.Diagram(d.Code, DiagramOptions(o, d, agents))
 	if err != nil {
 		return nil, diagramErr(d, err)
 	}
@@ -70,7 +71,7 @@ func BlueprintOf(o Options, d Definition, agents map[string]Definition) (*diagra
 	if d.Kind != KindWorkflow {
 		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
-	if err := drawable(d); err != nil {
+	if err := editable(d); err != nil {
 		return nil, err
 	}
 	bp, err := diagram.BlueprintOf(d.Code, DiagramOptions(o, d, agents))
@@ -80,10 +81,11 @@ func BlueprintOf(o Options, d Definition, agents map[string]Definition) (*diagra
 	return bp, nil
 }
 
-// drawable refuses a script the generator would misread: it knows JavaScript.
-func drawable(d Definition) error {
+// editable refuses what is only there for JavaScript: the Blueprint, and
+// changes made in the diagram. Both work on its syntax tree.
+func editable(d Definition) error {
 	if !inJavaScript(d) {
-		return diagramErr(d, fmt.Errorf("it is written in %q; a diagram can only be drawn from JavaScript so far", d.Language))
+		return diagramErr(d, fmt.Errorf("it is written in %q; the Blueprint and edits in the diagram are only there for JavaScript", d.Language))
 	}
 	return nil
 }

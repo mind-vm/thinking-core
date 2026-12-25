@@ -56,6 +56,17 @@ func countLines(code string) int {
 	return n
 }
 
+// SetCallSites says where the calls that follow are made, for a script the
+// runtime does not run itself: a language that calls the bound functions from
+// Go (ADR-0041) has no frame of its own there. Positions are as callSites
+// reports them, innermost first. Nil goes back to the runtime's frames; a
+// language sets the sites before a call and nil after it.
+func (s *Sandbox) SetCallSites(sites []Pos) { s.givenSites = sites }
+
+// GivenCallSites are the sites SetCallSites set, for a function bound without
+// the gate.
+func (s *Sandbox) GivenCallSites() []Pos { return s.givenSites }
+
 // callSites reports where in the running script the current gated call was
 // made, innermost first: element 0 is the call itself, the rest are the
 // callers' open calls (a helper's caller, and so on).
@@ -78,6 +89,9 @@ func countLines(code string) int {
 // Execute): the wrapper's first line is subtracted, and a frame outside the
 // code (the wrapper's own closing call) is dropped.
 func (s *Sandbox) callSites() []Pos {
+	if s.givenSites != nil {
+		return append([]Pos(nil), s.givenSites[:min(len(s.givenSites), maxSites)]...)
+	}
 	// Only the innermost maxCapture frames are copied: an unbounded capture
 	// costs memory proportional to the recursion depth on every gated call,
 	// and only sixteen sites are kept anyway. A script frame deeper than that

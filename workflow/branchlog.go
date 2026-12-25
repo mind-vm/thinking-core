@@ -48,19 +48,17 @@ func (s *effectStage) noteBranch(frames []goja.StackFrame, label string, value b
 		if p.Line < 1 {
 			continue
 		}
-		hit := branchHit{line: p.Line - 1, col: p.Column, label: label, value: value}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if len(s.branches) >= maxBranchHits {
-			return
-		}
-		for _, h := range s.branches {
-			if h == hit {
-				return
-			}
-		}
-		s.branches = append(s.branches, hit)
+		s.addBranch(branchHit{line: p.Line - 1, col: p.Column, label: label, value: value})
 		return
+	}
+}
+
+// addBranch keeps one entry per place and outcome.
+func (s *effectStage) addBranch(hit branchHit) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.branches) < maxBranchHits && !slices.Contains(s.branches, hit) {
+		s.branches = append(s.branches, hit)
 	}
 }
 
@@ -80,24 +78,6 @@ func (s *effectStage) branchEntries(code string) []scenario.BranchEntry {
 			continue
 		}
 		out = append(out, scenario.BranchEntry{Line: at[0][0], Col: at[0][1], Label: h.label, Value: h.value})
-	}
-	return out
-}
-
-// branchLabels is the log of a script in another language. Its calls reach
-// when() without a position in the author's code, so the entries have none, and
-// two places with the same label and outcome are one entry.
-func (s *effectStage) branchLabels() []scenario.BranchEntry {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []scenario.BranchEntry
-	for _, h := range s.branches {
-		if e := (scenario.BranchEntry{Label: h.label, Value: h.value}); !slices.Contains(out, e) {
-			out = append(out, e)
-		}
 	}
 	return out
 }

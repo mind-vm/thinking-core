@@ -158,10 +158,11 @@ host adds others with `Options.Languages`, the same for every process that
 publishes, simulates or runs workflows. Python comes from
 [`gpy/adapters/workflow`](https://github.com/mind-vm/gpy/tree/main/adapters/workflow)
 and is where workflows are going ([ADR-0042](../docs/adr/0042-workflows-move-to-python.md)).
-A Python workflow can be published, run, simulated and moved between versions.
-Its diagram, live state, coverage and proposals are missing so far, and the
-engine says so when asked. An instance never changes its language, and a worker
-that does not know the language leaves the instance to the others.
+A Python workflow can be published, run, simulated, drawn (with live state and
+coverage) and moved between versions. The Blueprint, edits in the diagram and
+proposals are missing so far, and the engine says so when asked. An instance
+never changes its language, and a worker that does not know the language leaves
+the instance to the others.
 
 **Builtins.** All are synchronous: there is no `await`, and no `call()`.
 
