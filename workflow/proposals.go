@@ -27,6 +27,29 @@ type Authoring struct {
 	// host's own list would be code that reaches further than anyone chose
 	// when the host was set up.
 	Packs []string
+	// Language is what the assistant writes workflows in, and what a draft is
+	// in that does not say: a name of Options.Languages, or JavaScript if
+	// empty. A workflow published in another language is translated by the
+	// next draft; its running instances keep the version they have.
+	Language string
+}
+
+// authoringLanguage is the language of drafts, by its full name.
+func (e *Engine) authoringLanguage() string {
+	if a := e.opts.Authoring; a != nil {
+		return languageName(a.Language)
+	}
+	return LanguageJavaScript
+}
+
+// parseDraft is ParseDraft for a proposal: a draft without a language is in
+// the one the host chose.
+func (e *Engine) parseDraft(raw json.RawMessage) (Definition, error) {
+	def, err := ParseDraft(raw)
+	if err == nil && def.Kind == KindWorkflow && def.Language == "" {
+		def.Language = e.authoringLanguage()
+	}
+	return def, err
 }
 
 // Proposal statuses.
@@ -208,7 +231,7 @@ func (e *Engine) Propose(ctx context.Context, tenantID string, actor Actor, case
 	case len(idemKey) > maxIdempotencyKey:
 		return Proposal{}, invalidf("the idempotency key is %d bytes, over the %d it may have", len(idemKey), maxIdempotencyKey)
 	}
-	def, err := ParseDraft(draft)
+	def, err := e.parseDraft(draft)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -411,7 +434,7 @@ func (e *Engine) pinDraft(ctx context.Context, tx pgx.Tx, tenantID string, def *
 	if err := e.checkProposalPacks(def.Packs); err != nil {
 		return nil, nil, err
 	}
-	if err := checkProposable(*def); err != nil {
+	if err := CheckDefinitionWith(e.opts, *def); err != nil {
 		return nil, nil, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
 	}
 	pins, err := pinAgents(ctx, tx, tenantID, def.Agents)

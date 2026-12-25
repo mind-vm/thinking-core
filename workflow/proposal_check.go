@@ -65,7 +65,7 @@ type CheckInput struct {
 	// afterMutant is a test seam: it runs after each counter-test, so a test
 	// can cancel the caller in the middle of the loop.
 	afterMutant func()
-	// genMutants replaces mutant.Generate in tests, to hand the check copies
+	// genMutants replaces those of the language in tests, to hand the check copies
 	// that cannot be built.
 	genMutants func(code string, effects []string) []mutant.Mutant
 }
@@ -132,7 +132,7 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 	if in.Definition.Kind != KindWorkflow {
 		return nil, invalidf("a proposal check is for a workflow; %s is an agent", in.Definition.ID)
 	}
-	if err := checkProposable(in.Definition); err != nil {
+	if err := CheckDefinitionWith(o, in.Definition); err != nil {
 		return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
 	}
 	deadline := in.Deadline
@@ -279,7 +279,11 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 	if max <= 0 {
 		max = defaultMaxMutants
 	}
-	gen := mutant.Generate
+	lang, err := languageOf(&o, in.Definition)
+	if err != nil {
+		return nil, err
+	}
+	gen := lang.Mutants
 	if in.genMutants != nil {
 		gen = in.genMutants
 	}
@@ -336,7 +340,7 @@ func runMutant(ctx context.Context, o Options, in CheckInput, m mutant.Mutant) M
 	// Signals are read from the code, as publishing does; the original's list
 	// would hide a mutant that stops waiting for one.
 	d.Signals = nil
-	if err := checkProposable(d); err != nil {
+	if err := CheckDefinitionWith(o, d); err != nil {
 		res.Outcome, res.Detail = MutantInvalid, "the copy is not a valid workflow"
 		return res
 	}

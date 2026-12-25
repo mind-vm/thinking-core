@@ -69,3 +69,4 @@ have to be translated.
 - 2026-12-25 — Python can be published and run (`definitions.language`). Diagram, live state and proposals still refuse it.
 - 2026-12-25 — Scripts of agents decided in ADR-0043: Python as well.
 - 2026-12-25 — Diagram, live state and coverage for Python: `diagram.Draw` draws from a neutral tree (`diagram.Script`) that the language builds, and a language reports the positions of its calls (`sandbox.SetCallSites`). Editing in the diagram, the Blueprint and proposals are still JavaScript only.
+- 2026-12-25 — The assistant can propose in Python (`Authoring.Language`). The language writes its catalog and finds the counter-tests of its scripts; the check of a proposal is the same one. Only the Blueprint and edits in the diagram are still JavaScript only.

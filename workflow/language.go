@@ -7,6 +7,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/workflow/diagram"
+	"github.com/mind-vm/thinking-core/workflow/mutant"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
@@ -37,6 +38,14 @@ type Language interface {
 	// Diagram draws the script (diagram.Draw). The runtime has to report calls,
 	// with sandbox.SetCallSites, at the positions given there.
 	Diagram(code string, o diagram.Options) (*diagram.Graph, error)
+	// Mutants are the counter-tests of a proposed script: copies with one
+	// decision deliberately wrong (package mutant). effects are the names of
+	// the host's effects.
+	Mutants(code string, effects []string) []mutant.Mutant
+	// Catalog tells the assistant how to write a workflow: the vocabulary, and
+	// what c lists, in the words of the language. It is all the assistant knows
+	// of the language.
+	Catalog(c Catalog) string
 	// Scripts runs a program on the sandbox; nil is the loop's own JavaScript.
 	// Of its methods only Run matters. The loop composes a prompt for every
 	// run, so Protocol and API are called too, but no model reads them.
@@ -64,7 +73,11 @@ func (javaScript) Signals(code string) ([]string, error) { return scriptcheck.Si
 func (javaScript) Diagram(code string, o diagram.Options) (*diagram.Graph, error) {
 	return diagram.Generate(code, o)
 }
-func (javaScript) Program(code string) string  { return wrapWorkflow(code) }
+func (javaScript) Program(code string) string { return wrapWorkflow(code) }
+func (javaScript) Mutants(code string, effects []string) []mutant.Mutant {
+	return mutant.Generate(code, effects)
+}
+func (javaScript) Catalog(c Catalog) string    { return renderCatalog(c) }
 func (javaScript) Scripts() agentloop.Language { return nil }
 
 // languageOf finds the language a definition is written in. It never guesses:
@@ -83,6 +96,14 @@ func languageOf(o *Options, d Definition) (Language, error) {
 	}
 	sort.Strings(names[1:])
 	return nil, fmt.Errorf("the language %q is not one this program was built with; it knows: %s", d.Language, strings.Join(names, ", "))
+}
+
+// languageName is the language of a definition by its full name.
+func languageName(l string) string {
+	if l == "" {
+		return LanguageJavaScript
+	}
+	return l
 }
 
 func inJavaScript(d Definition) bool { return d.Language == "" || d.Language == LanguageJavaScript }

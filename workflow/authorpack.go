@@ -79,7 +79,10 @@ func checkAuthoringOptions(opts *Options) error {
 	}
 	// A copy: the list is what a proposal is held to, and a host that edits
 	// its slice afterwards must not widen a running engine.
-	a := Authoring{Packs: slices.Clone(opts.Authoring.Packs)}
+	a := Authoring{Packs: slices.Clone(opts.Authoring.Packs), Language: opts.Authoring.Language}
+	if _, err := languageOf(opts, Definition{Language: a.Language}); err != nil {
+		return fmt.Errorf("workflow: Authoring.Language: %w", err)
+	}
 	for _, p := range a.Packs {
 		if p == PackAuthor || p == PackAuthorScenarios {
 			return fmt.Errorf("workflow: Authoring.Packs lists %q; a proposed workflow cannot hold the pen", p)
@@ -111,7 +114,7 @@ func (e *Engine) authoringCapabilities() map[string]agentloop.Capability {
 				return []sandbox.Pack{{
 					Name:        PackAuthor,
 					Description: "open cases, write criteria, simulate and propose workflows",
-					Prompt:      authorPrompt,
+					Prompt:      authorPromptIn(e.authoringLanguage()),
 					Funcs:       f.authorFuncs(),
 				}}, nil
 			},
@@ -687,11 +690,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				if spec.IdempotencyKey, err = f.writeKey(c); err != nil {
 					return nil, err
 				}
-				kase, err := f.api.OpenCase(c.Context(), f.tenant, f.actor, spec)
-				if err != nil {
-					return nil, err
-				}
-				return writeView(kase), nil
+				return f.openCase(c.Context(), spec)
 			},
 			Simulate: func(c sandbox.Call, st *sandbox.SimState) (any, error) {
 				spec, err := openSpec(c)
@@ -717,11 +716,7 @@ func (f *authorFacade) authorFuncs() []sandbox.FuncSpec {
 				if err != nil {
 					return nil, err
 				}
-				kase, err = f.api.ReviseCriteria(c.Context(), f.tenant, f.actor, kase.ID, texts, iface, key)
-				if err != nil {
-					return nil, err
-				}
-				return writeView(kase), nil
+				return f.reviseCriteria(c.Context(), kase.ID, texts, iface, key)
 			},
 			Simulate: func(c sandbox.Call, st *sandbox.SimState) (any, error) {
 				id, texts, _, err := criteriaArgs(c, true)
@@ -996,6 +991,9 @@ func (f *authorFacade) CaseInfo(ctx context.Context, id string) (any, error) {
 			return nil, err
 		}
 		base["code_bytes"] = len(d.Code)
+		if lang := languageName(d.Language); lang != f.e.authoringLanguage() || lang != LanguageJavaScript {
+			base["language"] = lang
+		}
 		if len(d.Code) <= maxBaseCodeBytes {
 			base["code"] = d.Code
 		} else {
@@ -1071,7 +1069,7 @@ type resolved struct {
 }
 
 func (f *authorFacade) resolve(ctx context.Context, c Case, draft json.RawMessage) (resolved, error) {
-	def, err := ParseDraft(draft)
+	def, err := f.e.parseDraft(draft)
 	if err != nil {
 		return resolved{}, err
 	}
@@ -1104,6 +1102,67 @@ func (f *authorFacade) resolve(ctx context.Context, c Case, draft json.RawMessag
 // a finding for the author to fix, as opposed to a state or an engine error.
 func isProblem(err error) bool {
 	return errors.Is(err, ErrInvalid) || errors.Is(err, ErrInvalidDefinition) || errors.Is(err, ErrUnknownPack)
+}
+
+// checkNames refuses a function under another spelling than the engine's:
+// send_mail, as a script in Python calls sendMail, or the pack put before it. A
+// scenario would never see such a call, and one that says it must not happen
+// would hold whatever the workflow does. A name that is like none passes: a
+// criterion may well say that something nobody offers is never called.
+func (f *authorFacade) checkNames(ctx context.Context, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	d, err := f.catalogData(ctx)
+	if err != nil {
+		return err
+	}
+	bare := func(name string) string {
+		return strings.ToLower(strings.ReplaceAll(name[strings.LastIndexByte(name, '.')+1:], "_", ""))
+	}
+	known, like := map[string]bool{}, map[string]string{}
+	add := func(name string) { known[name], like[bare(name)] = true, name }
+	for _, e := range d.Effects {
+		add(e.Name)
+	}
+	for _, p := range d.Packs {
+		for _, fn := range p.Funcs {
+			name, _, _ := strings.Cut(fn, ": ")
+			add(name)
+		}
+	}
+	for _, n := range names {
+		if right, ok := like[bare(n)]; ok && !known[n] {
+			return invalidf("there is no function %q; the engine calls it %q", n, right)
+		}
+	}
+	return nil
+}
+
+// openCase opens a case, for the assistant and for a person's token.
+func (f *authorFacade) openCase(ctx context.Context, spec OpenCaseSpec) (any, error) {
+	if err := f.checkNames(ctx, spec.Interface.Effects); err != nil {
+		return nil, invalidf("interface.effects: %v", err)
+	}
+	c, err := f.api.OpenCase(ctx, f.tenant, f.actor, spec)
+	if err != nil {
+		return nil, err
+	}
+	return writeView(c), nil
+}
+
+// reviseCriteria replaces a case's criteria and, when given, its interface.
+func (f *authorFacade) reviseCriteria(ctx context.Context, caseID string, criteria []string, iface *Interface, key string) (any, error) {
+	if iface != nil {
+		if err := f.checkNames(ctx, iface.Effects); err != nil {
+			return nil, invalidf("interface.effects: %v", err)
+		}
+	}
+	c, err := f.api.ReviseCriteria(ctx, f.tenant, f.actor, caseID, criteria, iface, key)
+	if err != nil {
+		return nil, err
+	}
+	return writeView(c), nil
 }
 
 // CheckWorkflow is what a proposal would refuse about a draft before any
@@ -1279,6 +1338,24 @@ func (f *authorFacade) SubmitScenarios(ctx context.Context, id string, scs []*sc
 	c, err := f.caseOf(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	for _, sc := range scs {
+		var names []string
+		for n := range sc.Functions {
+			names = append(names, n)
+		}
+		if x := sc.Expect; x != nil {
+			names = append(names, x.Never...)
+			for _, w := range x.Calls {
+				names = append(names, w.Call)
+			}
+			for _, w := range x.Effects {
+				names = append(names, w.Call)
+			}
+		}
+		if err := f.checkNames(ctx, names); err != nil {
+			return nil, invalidf("scenario %s: %v", sc.Name, err)
+		}
 	}
 	out, err := f.api.SubmitScenarios(ctx, f.tenant, f.actor, c.ID, scs, key)
 	if err != nil {

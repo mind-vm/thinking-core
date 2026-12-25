@@ -55,16 +55,6 @@ func checkAuthoringPacks(d Definition) error {
 	return nil
 }
 
-// checkProposable is checkWorkflowIn for a draft somebody proposes. A proposal
-// is judged by the branches of its diagram and by wrong copies of its code, and
-// both are made from JavaScript only.
-func checkProposable(d Definition) error {
-	if !inJavaScript(d) {
-		return fmt.Errorf("a workflow in %q cannot be proposed so far: the check needs its diagram and counter-tests; simulate it and publish the definition", d.Language)
-	}
-	return checkWorkflowIn(javaScript{}, d)
-}
-
 // checkWorkflowIn is everything about a workflow that can be decided without
 // the database.
 func checkWorkflowIn(lang Language, d Definition) error {

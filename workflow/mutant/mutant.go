@@ -41,11 +41,44 @@ type Mutant struct {
 	Code  string `json:"-"`
 }
 
-type edit struct {
+// Edit is one deliberate mistake: a stretch of the author's code and what
+// replaces it. A language other than JavaScript finds its own and passes them
+// to Apply; the constructors keep the labels, which people read in a review,
+// the same in every language.
+type Edit struct {
 	kind       string
 	label      string
 	start, end int // byte span in the author's code that is replaced
 	with       string
+}
+
+// Negate replaces the condition of the when() called label by its opposite.
+func Negate(label string, start, end int, with string) Edit {
+	return Edit{WhenNegate, fmt.Sprintf("Bedingung von '%s' umgekehrt", label), start, end, with}
+}
+
+// Shift replaces the comparison operator at start by its neighbour, inside the
+// when() called label. ok is false for an operator that has none.
+func Shift(label, operator string, start int) (e Edit, ok bool) {
+	to, ok := map[string]string{">": ">=", ">=": ">", "<": "<=", "<=": "<"}[operator]
+	return Edit{Boundary, fmt.Sprintf("Grenze von '%s' (%s statt %s)", label, operator, to), start, start + len(operator), to}, ok
+}
+
+// Approve replaces an approval by its yes.
+func Approve(role string, start, end int, with string) Edit {
+	return Edit{ApproveTrue, fmt.Sprintf("Freigabe '%s' wird immer erteilt", role), start, end, with}
+}
+
+// Unedit replaces a review by one whose result holds the draft again instead
+// of what the person changed.
+func Unedit(role string, start, end int, with string) Edit {
+	return Edit{DropEdit, fmt.Sprintf("Änderung bei der Freigabe '%s' geht verloren", role), start, end, with}
+}
+
+// Drop replaces the call of an effect by nothing. name is what the engine
+// calls the effect.
+func Drop(name string, start, end int, with string) Edit {
+	return Edit{DropEffect, fmt.Sprintf("Aufruf von %s entfällt", name), start, end, with}
 }
 
 // Generate returns every mutant of code, ordered by position, so two calls
@@ -63,7 +96,7 @@ func Generate(code string, effects []string) []Mutant {
 	for _, e := range effects {
 		isEffect[e] = true
 	}
-	var edits []edit
+	var edits []Edit
 	walk(reflect.ValueOf(body), func(n ast.Node) {
 		call, ok := n.(*ast.CallExpression)
 		if !ok {
@@ -86,13 +119,13 @@ func Generate(code string, effects []string) []Mutant {
 			if cs < 0 || ce > len(code) || cs >= ce {
 				return
 			}
-			edits = append(edits, edit{WhenNegate, fmt.Sprintf("Bedingung von '%s' umgekehrt", label), cs, ce, "!(" + code[cs:ce] + ")"})
+			edits = append(edits, Negate(label, cs, ce, "!("+code[cs:ce]+")"))
 			walk(reflect.ValueOf(cond), func(m ast.Node) {
 				b, ok := m.(*ast.BinaryExpression)
 				if !ok {
 					return
 				}
-				from, to := flip(b.Operator)
+				from := comparison(b.Operator)
 				if from == "" {
 					return
 				}
@@ -104,11 +137,11 @@ func Generate(code string, effects []string) []Mutant {
 				if i < 0 {
 					return
 				}
-				os := ls + i
-				edits = append(edits, edit{Boundary, fmt.Sprintf("Grenze von '%s' (%s statt %s)", label, from, to), os, os + len(from), to})
+				e, _ := Shift(label, from, ls+i)
+				edits = append(edits, e)
 			})
 		case name == "approve":
-			edits = append(edits, edit{ApproveTrue, fmt.Sprintf("Freigabe '%s' wird immer erteilt", literal(first(call))), start, end, "true"})
+			edits = append(edits, Approve(literal(first(call)), start, end, "true"))
 		case name == "review" && len(call.ArgumentList) >= 2:
 			arg := call.ArgumentList[1]
 			as, ae := scriptcheck.CodeOffset(prog, arg.Idx0()), scriptcheck.CodeOffset(prog, scriptcheck.NodeEnd(prog, arg))
@@ -116,22 +149,25 @@ func Generate(code string, effects []string) []Mutant {
 				return
 			}
 			role, data := literal(first(call)), code[as:ae]
-			edits = append(edits, edit{ApproveTrue, fmt.Sprintf("Freigabe '%s' wird immer erteilt", role), start, end,
-				"({ approved: true, data: (" + data + "), edited: [], expired: false, reason: \"\" })"})
+			edits = append(edits, Approve(role, start, end,
+				"({ approved: true, data: ("+data+"), edited: [], expired: false, reason: \"\" })"))
 			if len(call.ArgumentList) > 2 && opensFields(call.ArgumentList[2]) {
 				// What a script gets wrong with a review is to go on with its
 				// own draft: the person's correction is lost and nothing fails.
-				edits = append(edits, edit{DropEdit, fmt.Sprintf("Änderung bei der Freigabe '%s' geht verloren", role), start, end,
-					"Object.assign({}, " + code[start:end] + ", { data: (" + data + "), edited: [] })"})
+				edits = append(edits, Unedit(role, start, end,
+					"Object.assign({}, "+code[start:end]+", { data: ("+data+"), edited: [] })"))
 			}
 		case isEffect[name]:
-			edits = append(edits, edit{DropEffect, fmt.Sprintf("Aufruf von %s entfällt", name), start, end, "undefined"})
+			edits = append(edits, Drop(name, start, end, "undefined"))
 		}
 	})
+	return Apply(code, edits)
+}
 
-	// The walk is in source order already, but a boundary edit sits inside its
-	// when's span and is appended after the when-negate: sort so the order is
-	// by position whatever the walk did.
+// Apply makes a copy of code for every edit, in the order of their position
+// whatever order they come in.
+func Apply(code string, edits []Edit) []Mutant {
+	edits = append([]Edit(nil), edits...)
 	sort.SliceStable(edits, func(i, j int) bool {
 		if edits[i].start != edits[j].start {
 			return edits[i].start < edits[j].start
@@ -194,21 +230,15 @@ func kindRank(k string) int {
 	return len(kinds)
 }
 
-// flip is the operator a boundary mutant swaps in: the strict and the
+// comparison is the operator a boundary mutant swaps: the strict and the
 // inclusive comparison are each other's neighbour, and an off-by-one there is
 // the mistake a limit is written to avoid.
-func flip(t token.Token) (from, to string) {
+func comparison(t token.Token) string {
 	switch t {
-	case token.GREATER:
-		return ">", ">="
-	case token.GREATER_OR_EQUAL:
-		return ">=", ">"
-	case token.LESS:
-		return "<", "<="
-	case token.LESS_OR_EQUAL:
-		return "<=", "<"
+	case token.GREATER, token.GREATER_OR_EQUAL, token.LESS, token.LESS_OR_EQUAL:
+		return t.String()
 	}
-	return "", ""
+	return ""
 }
 
 // opensFields reports whether review()'s options name fields to change. Options
