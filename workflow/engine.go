@@ -187,6 +187,12 @@ type Engine struct {
 	mu         sync.Mutex
 	stopListen context.CancelFunc
 	listenDone chan struct{}
+	// working ends with the worker; nil while there is none.
+	working context.Context
+	// looking has the tenants lookAgain is at work for; true asks it to start
+	// over.
+	looking map[string]bool
+	looks   sync.WaitGroup
 }
 
 // hooks let a test act between two steps of the worker, where a race
@@ -405,14 +411,18 @@ func (e *Engine) StartWorker(ctx context.Context) error {
 		<-done
 		return ctx.Err()
 	}
+	e.mu.Lock()
+	e.stopListen, e.listenDone = cancel, done
+	e.working, e.looking = lctx, map[string]bool{} // before the first job
+	e.mu.Unlock()
 	if err := e.river.Start(ctx); err != nil {
 		cancel()
 		<-done
+		e.mu.Lock()
+		e.stopListen, e.listenDone, e.working = nil, nil, nil
+		e.mu.Unlock()
 		return fmt.Errorf("workflow: start river: %w", err)
 	}
-	e.mu.Lock()
-	e.stopListen, e.listenDone = cancel, done
-	e.mu.Unlock()
 	return nil
 }
 
@@ -429,11 +439,12 @@ func (e *Engine) stop(ctx context.Context, stop func(context.Context) error) err
 	err := stop(ctx)
 	e.mu.Lock()
 	cancel, done := e.stopListen, e.listenDone
-	e.stopListen, e.listenDone = nil, nil
+	e.stopListen, e.listenDone, e.working = nil, nil, nil
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
 		<-done
+		e.looks.Wait()
 	}
 	return err
 }

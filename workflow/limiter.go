@@ -62,6 +62,7 @@ func (e *Engine) acquire(ctx context.Context, agentID string, jobID int64) (leas
 		return 0, err
 	}
 	if others >= max {
+		e.lookAgain(tenant, agentID)
 		return leaseFull, nil
 	}
 	if _, err := tx.Exec(ctx,
@@ -83,35 +84,94 @@ func (e *Engine) release(agentID string, jobID int64) {
 		e.log.Warn("workflow: lease not released, it expires on its own", "agent", agentID, "error", err)
 		return
 	}
-	if err := e.wakeNext(ctx, agentID); err != nil {
+	if _, _, err := e.wakeNext(ctx, agentID); err != nil {
 		e.log.Warn("workflow: a waiting job was not woken, it comes back on its own", "agent", agentID, "error", err)
 	}
 }
 
-// wakeNext brings back one job that was turned away because the tenant of
-// agentID was full. Without it a slot that is free after 30 ms stays empty for
-// seconds, and a tenant with much to do gets less done the more workers there
-// are to turn its jobs away.
+// wakeNext brings back jobs that were turned away because the tenant of
+// agentID was full, as many as there are free slots. Without it a slot that is
+// free after 30 ms stays empty for seconds, and a tenant with much to do gets
+// less done the more workers there are to turn its jobs away.
 //
 // A job that snoozes for less than River's five seconds stays 'available' with
 // a time in the future, as no other job does: one that sleeps or waits for its
 // deadline is 'scheduled'. A job that failed has errors and keeps its backoff.
 // Whatever this misses comes back when its snooze is over.
-func (e *Engine) wakeNext(ctx context.Context, agentID string) error {
+func (e *Engine) wakeNext(ctx context.Context, agentID string) (free, woken int, err error) {
 	// River tells its clients about new jobs, not about old ones that may run
 	// now, so the notification is sent here in the form River sends it.
-	_, err := e.pool.Exec(ctx,
-		`WITH next AS (
+	err = e.pool.QueryRow(ctx,
+		`WITH tenant AS (
+			SELECT t.id, greatest(t.max_concurrent - (SELECT count(*) FROM tenant_leases l WHERE l.tenant_id = t.id AND l.expires_at > $3), 0) AS free
+			FROM tenants t JOIN agents a ON a.tenant_id = t.id WHERE a.id = $1
+		 ), next AS (
 			SELECT j.id FROM river_job j JOIN agents a ON a.id = (j.args->>'agent_id')::uuid
 			WHERE j.state = 'available' AND j.queue = $2 AND j.kind = 'agent_phase' AND j.scheduled_at > now() AND coalesce(cardinality(j.errors), 0) = 0
-			  AND a.tenant_id = (SELECT tenant_id FROM agents WHERE id = $1)
-			ORDER BY j.scheduled_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+			  AND a.tenant_id = (SELECT id FROM tenant)
+			ORDER BY j.scheduled_at LIMIT (SELECT free FROM tenant) FOR UPDATE OF j SKIP LOCKED
 		 ), woken AS (
-			UPDATE river_job SET scheduled_at = now() WHERE id = (SELECT id FROM next) RETURNING 1
+			UPDATE river_job SET scheduled_at = now() WHERE id IN (SELECT id FROM next) RETURNING 1
+		 ), told AS (
+			SELECT pg_notify(current_schema() || '.river_insert', json_build_object('queue', $2::text)::text) FROM woken LIMIT 1
 		 )
-		 SELECT pg_notify(current_schema() || '.river_insert', json_build_object('queue', $2::text)::text) FROM woken`,
-		agentID, QueueAgents)
-	return err
+		 SELECT coalesce((SELECT free FROM tenant), 0), (SELECT count(*) FROM woken) + 0 * (SELECT count(*) FROM told)`,
+		agentID, QueueAgents, e.now()).Scan(&free, &woken)
+	return free, woken, err
+}
+
+// River writes a snooze down with others, up to a quarter of a second later. A
+// slot that becomes free in between finds nobody to wake, and if it was the
+// last one in use, nobody else would look. So whoever turns a job away looks
+// again, until there is no free slot or a job was woken.
+const (
+	lookAgainAfter = 300 * time.Millisecond
+	lookAgainTimes = 5
+)
+
+// lookAgain does that for a tenant that turned a job of agentID away. There is
+// one loop for a tenant; a job turned away meanwhile starts it over, because
+// the look under way may come too early for its snooze.
+func (e *Engine) lookAgain(tenantID, agentID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ctx := e.working
+	if ctx == nil {
+		return
+	}
+	if _, running := e.looking[tenantID]; running {
+		e.looking[tenantID] = true
+		return
+	}
+	e.looking[tenantID] = false
+	e.looks.Go(func() {
+		for n := 0; ; n++ {
+			select {
+			case <-ctx.Done():
+				return // the map ends with ctx
+			case <-time.After(lookAgainAfter):
+			}
+			// Not under ctx: a query that is cancelled costs its connection, and
+			// closing the pool would wait seconds for it. stop waits for this one.
+			qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			free, woken, err := e.wakeNext(qctx, agentID)
+			cancel()
+			done := err != nil || free == 0 || woken > 0 || n >= lookAgainTimes
+			e.mu.Lock()
+			switch {
+			case ctx.Err() != nil:
+				e.mu.Unlock()
+				return
+			case done && !e.looking[tenantID]:
+				delete(e.looking, tenantID)
+				e.mu.Unlock()
+				return
+			case e.looking[tenantID]:
+				e.looking[tenantID], n = false, 0
+			}
+			e.mu.Unlock()
+		}
+	})
 }
 
 // snooze is the value a job returns when its tenant is full.

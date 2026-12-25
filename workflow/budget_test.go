@@ -308,6 +308,39 @@ func TestLimiter_FreeSlotWakesTheNext(t *testing.T) {
 	}
 }
 
+// A slot that becomes free while River has not yet written down that a job was
+// turned away finds nobody to wake. Here nobody even tries: the slot belongs to
+// a worker that is gone.
+func TestLimiter_LooksAgainAfterTurningAway(t *testing.T) {
+	r := newPricedRig(t, nil, nil, answerNow)
+	ctx := context.Background()
+	r.definePriced("a", nil, Limits{})
+	if _, err := r.pool.Exec(ctx, `UPDATE tenants SET max_concurrent = 1 WHERE id = $1`, r.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO tenant_leases (tenant_id, agent_id, job_id, expires_at) VALUES ($1, gen_random_uuid(), 0, now() + interval '1 hour')`,
+		r.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	turned := make(chan struct{}, 10)
+	r.eng.hooks.snooze = func() time.Duration {
+		if _, err := r.pool.Exec(ctx, `DELETE FROM tenant_leases WHERE job_id = 0`); err != nil {
+			t.Error(err)
+		}
+		turned <- struct{}{}
+		return 4900 * time.Millisecond
+	}
+	ag := r.start("a", "hello")
+	r.run()
+	<-turned
+	start := time.Now()
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
 // Only a job that was turned away is woken: not one of another tenant, not one
 // that failed and backs off, not one that sleeps.
 func TestLimiter_WakesOnlyTheTurnedAway(t *testing.T) {
@@ -340,7 +373,7 @@ func TestLimiter_WakesOnlyTheTurnedAway(t *testing.T) {
 		return r.textOf(`SELECT coalesce(string_agg(args->>'agent_id', ','), '') FROM river_job WHERE kind = 'agent_phase' AND scheduled_at <= now() AND args->>'agent_id' <> '` + mine.ID + `'`)
 	}
 	for i, want := range []string{turned.ID, turned.ID} {
-		if err := r.eng.wakeNext(ctx, mine.ID); err != nil {
+		if _, _, err := r.eng.wakeNext(ctx, mine.ID); err != nil {
 			t.Fatal(err)
 		}
 		if got := due(); got != want {
