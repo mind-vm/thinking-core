@@ -155,3 +155,12 @@ func TestJSONSubset(t *testing.T) {
 		}
 	}
 }
+
+func TestExpectContains(t *testing.T) {
+	args := []json.RawMessage{json.RawMessage(`"ada@example.org"`), json.RawMessage(`{"body":["Hello","the \u00fcnew text here"]}`), json.RawMessage(`5`)}
+	for s, want := range map[string]bool{"": true, "the ünew text": true, "ada@": true, "body": false, "5": false, "old": false} {
+		if got := matches(CallExpect{Call: "f", Contains: s}, "f", args, nil); got != want {
+			t.Errorf("%q: %v", s, got)
+		}
+	}
+}

@@ -87,6 +87,9 @@ type Interface struct {
 	Stages  []string        `json:"stages"`
 	Roles   []string        `json:"roles"`
 	Effects []string        `json:"effects"`
+	// Edits are the fields a person may change in a review(): a scenario that
+	// answers with a change has to name them.
+	Edits []string `json:"edits,omitempty"`
 }
 
 // CaseScenario is a scenario in a case, with who wrote it and when: the
@@ -176,7 +179,7 @@ func normalizeInterface(in Interface) (Interface, error) {
 		dst  *[]string
 	}{
 		{"agents", in.Agents, &out.Agents}, {"signals", in.Signals, &out.Signals}, {"stages", in.Stages, &out.Stages},
-		{"roles", in.Roles, &out.Roles}, {"effects", in.Effects, &out.Effects},
+		{"roles", in.Roles, &out.Roles}, {"effects", in.Effects, &out.Effects}, {"edits", in.Edits, &out.Edits},
 	} {
 		*f.dst = []string{}
 		if len(f.src) > maxInterfaceNames {

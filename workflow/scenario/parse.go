@@ -376,10 +376,10 @@ func (a ApprovalExpect) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON accepts {name: {…}}, a subset of the call's first argument
-// (sendEmail takes one object), or the long {call, args, target, count}.
+// (sendEmail takes one object), or the long {call, args, target, contains, count}.
 func (e *EffectExpect) UnmarshalJSON(raw []byte) error {
 	if !isObject(raw) {
-		return errors.New("expected {name: {…}} or {call, args, target, count}")
+		return errors.New("expected {name: {…}} or {call, args, target, contains, count}")
 	}
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &probe); err != nil {

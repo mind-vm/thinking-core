@@ -34,7 +34,7 @@ type Draft = {
 };
 type Criterion = { id: string; text: string; added_after_freeze?: boolean };
 type CaseState = { id: string; status: "criteria" | "confirmed" | "closed"; hash: string; criteria: Criterion[] };
-type Iface = { input?: any; agents?: string[]; signals?: string[]; stages?: string[]; roles?: string[]; effects?: string[] };
+type Iface = { input?: any; agents?: string[]; signals?: string[]; stages?: string[]; roles?: string[]; effects?: string[]; edits?: string[] }; // edits: the fields of a review() the person may change
 
 // What you may use: agents, packs with their classes, effects, roles and the workflow builtins, as declarations.
 declare function catalog(): string;
@@ -87,7 +87,7 @@ type Scenario = {
 
   // What the world answers. Time is virtual: a wait of days takes no time.
   agents?: { [name: string]: { returns: any } | { error: string } | { sequence: ({ returns: any } | { error: string })[] } }; // every agent the way needs; sequence: one entry per call
-  answers?: { approvals: { [call: string]: "approve" | "deny" | "expire" | { decision: "approve"; edits: object } } }; // key "approve:" and the role, or "review:" and the role if the person may change the draft: { "approve:finance": "deny" }. expire: nobody answers in time. edits: only for review, the changed fields
+  answers?: { approvals: { [call: string]: "approve" | "deny" | "expire" | { decision: "approve"; edits: object } } }; // key "approve:" and the role, or "review:" and the role if the person may change the draft: { "approve:finance": "deny" }. expire: nobody answers in time. edits: only for review, the changed fields by the names in interface.edits
   signals?: { name: string; payload?: object; at?: string }[];  // at: how long after the start, "5d"; a signal that is not listed never comes
   functions?: { [name: string]: { returns: any } | { error: string } }; // only for functions that read the outside world; the others are simulated
 
@@ -96,8 +96,8 @@ type Scenario = {
     status?: "completed" | "failed" | "waiting";
     output?: any;                // a part of what the workflow returns; leave out what no criterion names
     approvals?: { call: string; roles?: string[] }[];  // exactly the approvals asked for, [{ call: "approve:finance" }]; [] for none
-    effects?: { call: string; target?: string; count?: number }[]; // functions that changed something outside; target is the receiver of a mail; [] for none at all
-    calls?: { call: string; args?: any[]; count?: number }[];      // any function; without count at least once
+    effects?: { call: string; target?: string; contains?: string; count?: number }[]; // functions that changed something outside; target is the receiver of a mail, contains a text in one of the arguments; [] for none at all
+    calls?: { call: string; contains?: string; count?: number }[]; // any function; without count at least once
     never?: string[];            // functions that must not be called
     stages?: string[];           // exactly the stages reached, in order; only if a criterion is about them
   };
@@ -108,13 +108,14 @@ type Scenario = {
 //   expect: { status: "completed", approvals: [{ call: "approve:finance" }], never: ["createInvoice", "sendMail"] } }
 // The check also runs wrong copies of the workflow: a limit off by one, a condition turned round, a yes without asking, a missing
 // effect. So write a scenario at each limit itself, one for every answer a person can give, one where
-// the person changes the draft if they may, and count what is sent.
+// the person changes the draft if they may, and count what is sent. Where the draft is changed, expect the new text in what is
+// sent, or nobody notices that the old one went out: effects: [{ call: "sendMail", target: "ada@example.org", contains: "the new text" }].
 type Criterion = { id: string; text: string; added_after_freeze?: boolean };
 
 // What exists to write scenarios about: agents, effects, roles and the workflow builtins, as declarations.
 declare function catalog(): string;
 // The case: intent, criteria, the names the workflow uses (interface), the scenarios already there (names and criteria) and gaps, the labels of what the engine's latest check found no scenario for.
-declare function caseBrief(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: { input?: any; agents: string[]; signals: string[]; stages: string[]; roles: string[]; effects: string[] }; scenarios: { name: string; criteria: string[] }[]; proposal?: { revision: number; status: string }; gaps: string[] };
+declare function caseBrief(caseId?: string): { id: string; status: string; hash: string; intent: string; criteria: Criterion[]; interface: { input?: any; agents: string[]; signals: string[]; stages: string[]; roles: string[]; effects: string[]; edits?: string[] }; scenarios: { name: string; criteria: string[] }[]; proposal?: { revision: number; status: string }; gaps: string[] };
 // Checks one scenario's shape (an object, or its YAML text) without storing it; submitting also checks the workflow name, the criteria ids, the names of functions and that the name is new. ok is false with the problem to fix.
 declare function checkScenario(s: Scenario | string): { ok: boolean; problem?: string; name?: string; criteria?: string[] };
 // Appends scenarios, all or none. Each needs an expect that checks something, scripted models only, no shadow or replay.
