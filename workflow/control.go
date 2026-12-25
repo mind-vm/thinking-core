@@ -363,7 +363,10 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 			}
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status = 'pending'`, ag.ID); err != nil {
+			// One that may have happened is not taken back by saying so: its
+			// attempt, or the sweep after it, records it as unclear.
+			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status = 'pending'
+			   AND NOT (unrepeatable AND attempt_started_at IS NOT NULL)`, ag.ID); err != nil {
 			return fmt.Errorf("workflow: cancel effects: %w", err)
 		}
 		// In the same transaction as the status: delivered only if it commits.
@@ -446,27 +449,8 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		}
 		// Before the state checks: a refused caller learns nothing about
 		// whether the approval was still open.
-		if !actor.Admin {
-			var raw string
-			if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&raw); err != nil {
-				return err
-			}
-			var pol tenantPolicy
-			// Unreadable rules fail closed: only the tenant token decides.
-			if err := json.Unmarshal([]byte(raw), &pol); err != nil {
-				return fmt.Errorf("%w: the tenant's approver rules cannot be read", ErrForbidden)
-			}
-			need := pol.approverRoles(fn, class)
-			if role != nil {
-				// A question addressed to a role is that role's to answer,
-				// whatever the tenant's rules say about the function: a rule
-				// written for payments must neither let legal's question be
-				// decided by finance nor lock the role out.
-				need = []string{*role}
-			}
-			if !actor.mayDecide(need) {
-				return fmt.Errorf("%w: deciding %s needs one of the roles %v", ErrForbidden, fn, need)
-			}
+		if err := checkDecider(ctx, tx, tenantID, actor, fn, class, role); err != nil {
+			return err
 		}
 		ag, err := lockAgent(ctx, tx, tenantID, agentID)
 		if err != nil {
@@ -497,6 +481,35 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 		}
 		return e.wake(ctx, tx, ag, pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}, actor.Name)
 	})
+}
+
+// checkDecider is who may decide about a call: the roles the tenant's rules
+// name for the function, or the one role the question was addressed to.
+func checkDecider(ctx context.Context, tx pgx.Tx, tenantID string, actor Actor, fn, class string, role *string) error {
+	if actor.Admin {
+		return nil
+	}
+	var raw string
+	if err := tx.QueryRow(ctx, `SELECT policy::text FROM tenants WHERE id = $1`, tenantID).Scan(&raw); err != nil {
+		return err
+	}
+	var pol tenantPolicy
+	// Unreadable rules fail closed: only the tenant token decides.
+	if err := json.Unmarshal([]byte(raw), &pol); err != nil {
+		return fmt.Errorf("%w: the tenant's approver rules cannot be read", ErrForbidden)
+	}
+	need := pol.approverRoles(fn, class)
+	if role != nil {
+		// A question addressed to a role is that role's to answer, whatever the
+		// tenant's rules say about the function: a rule written for payments
+		// must neither let legal's question be decided by finance nor lock the
+		// role out.
+		need = []string{*role}
+	}
+	if !actor.mayDecide(need) {
+		return fmt.Errorf("%w: deciding %s needs one of the roles %v", ErrForbidden, fn, need)
+	}
+	return nil
 }
 
 // Answer answers an ask(). Like Decide it settles the input and wakes the

@@ -48,6 +48,13 @@ type Effect struct {
 	// model, not in the queue where nobody reads the error.
 	Validate func(c sandbox.Call) error
 
+	// Unrepeatable says that performing the effect twice does harm and that the
+	// receiver does not recognise Delivery.Key: mail over SMTP, a bank transfer
+	// without a reference. An attempt whose outcome is not known is then not
+	// repeated. The delivery becomes unclear, and a person says what happened
+	// (Engine.ResolveEffect).
+	Unrepeatable bool
+
 	// MaxAttempts is how often a delivery is tried before it is marked
 	// failed. Default 10.
 	MaxAttempts int
@@ -56,6 +63,9 @@ type Effect struct {
 	// (at-least-once: a worker can die after the effect and before it is
 	// recorded), so a receiver that cannot dedupe on Key must tolerate that.
 	// Return Permanent(err) for an error no retry can fix.
+	//
+	// For an Unrepeatable effect any other error means that nobody knows
+	// whether it happened, unless it is marked with NotPerformed.
 	Deliver func(ctx context.Context, d Delivery) error
 }
 
@@ -86,6 +96,23 @@ func Permanent(err error) error {
 		return nil
 	}
 	return permanentError{err}
+}
+
+type notPerformedError struct{ err error }
+
+func (n notPerformedError) Error() string { return n.err.Error() }
+func (n notPerformedError) Unwrap() error { return n.err }
+
+// NotPerformed marks a delivery error after which certainly nothing has
+// happened (the connection was refused, the login failed), so that an
+// Unrepeatable effect may be tried again. An error in the middle of the
+// exchange is not one: a mail server that stops answering after the message was
+// sent may well have taken it.
+func NotPerformed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return notPerformedError{err}
 }
 
 const defaultEffectAttempts = 10

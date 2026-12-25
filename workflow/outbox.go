@@ -74,7 +74,8 @@ func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
 	err := e.withTx(ctx, func(tx pgx.Tx) error {
 		n = 0
 		rows, err := tx.Query(ctx,
-			`SELECT o.id::text, o.tenant_id::text, o.agent_id::text, o.name, o.idem_key, o.attempts, o.script_seq, o.call_index FROM outbox o
+			`SELECT o.id::text, o.tenant_id::text, o.agent_id::text, o.name, o.idem_key, o.attempts, o.script_seq, o.call_index,
+			        o.unrepeatable AND o.attempt_started_at IS NOT NULL, o.attempt_limit FROM outbox o
 			 WHERE o.status = 'pending' AND o.created_at < $1
 			   AND NOT EXISTS (SELECT 1 FROM river_job j WHERE j.kind = 'outbox_effect' AND j.args->>'effect_id' = o.id::text AND `+liveJob+`)
 			 ORDER BY o.created_at LIMIT 500 FOR UPDATE OF o SKIP LOCKED`, e.now().Add(-(e.opts.EffectTimeout + time.Minute)))
@@ -86,16 +87,27 @@ func (e *Engine) sweepOutbox(ctx context.Context) (int, error) {
 			attempts                     int
 			seq                          int64
 			index                        int
+			interrupted                  bool
+			limit                        *int
 		}
 		pending, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.id, &x.tenant, &x.agent, &x.name, &x.key, &x.attempts, &x.seq, &x.index)
+			return x, r.Scan(&x.id, &x.tenant, &x.agent, &x.name, &x.key, &x.attempts, &x.seq, &x.index, &x.interrupted, &x.limit)
 		})
 		if err != nil {
 			return err
 		}
 		for _, r := range pending {
+			if r.interrupted {
+				if err := e.markUnclear(ctx, tx, r.id, r.tenant, r.agent, r.key, r.name, r.seq, r.index, interruptedText); err != nil {
+					return err
+				}
+				continue
+			}
 			left := e.effectMaxAttempts(r.name) - r.attempts
+			if r.limit != nil {
+				left = *r.limit - r.attempts
+			}
 			if left <= 0 {
 				const msg = "delivery attempts ran out without an answer (the worker died on the last one)"
 				if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'failed', last_error = $2 WHERE id = $1`, r.id, msg); err != nil {
@@ -130,10 +142,11 @@ func (e *Engine) enqueueEffects(ctx context.Context, tx pgx.Tx, ag Agent, items 
 		key := effectKey(ag.ID, it.Seq, it.Index)
 		var id string
 		err := tx.QueryRow(ctx,
-			`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status)
-			 VALUES ($1, $2, $3, $4, $5, $6::json, $7, 'pending')
+			`INSERT INTO outbox (tenant_id, agent_id, script_seq, call_index, name, args, idem_key, status, unrepeatable, class)
+			 VALUES ($1, $2, $3, $4, $5, $6::json, $7, 'pending', $8, $9)
 			 ON CONFLICT DO NOTHING RETURNING id::text`,
-			ag.TenantID, ag.ID, it.Seq, it.Index, it.Name, string(it.Args), key).Scan(&id)
+			ag.TenantID, ag.ID, it.Seq, it.Index, it.Name, string(it.Args), key,
+			e.opts.Effects[it.Name].Unrepeatable, e.opts.Effects[it.Name].Class.String()).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Queued by an earlier commit. The same call again is the replay
 			// of a script, and nothing is owed; a different one means the
@@ -190,24 +203,30 @@ func (w *outboxWorker) NextRetry(job *river.Job[OutboxArgs]) time.Time {
 // Work delivers one row. The delivery runs outside any transaction, so a slow
 // receiver holds no lock; what it costs is that the row can say pending for
 // an effect that happened, if the worker dies in between. That is the
-// at-least-once the Key is for.
+// at-least-once the Key is for, and for an Unrepeatable effect the reason to
+// ask a person instead (see markUnclear).
 func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) error {
 	e := w.e
 	var (
 		tenantID, agentID, name, args, key string
 		attempt, index                     int
 		seq                                int64
+		unrepeatable                       bool
 	)
 	// Counted before the delivery, so an attempt that killed its worker still
 	// counts toward MaxAttempts and a poison effect cannot be retried forever.
 	err := e.pool.QueryRow(ctx,
-		`UPDATE outbox SET attempts = attempts + 1 WHERE id = $1 AND status = 'pending'
-		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts, script_seq, call_index`,
-		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt, &seq, &index)
+		// The start of an attempt is committed before the attempt, so that the
+		// next one can tell that this one may have got through. A row that was
+		// left in the middle and must not be repeated is not taken.
+		`UPDATE outbox SET attempts = attempts + 1, attempt_started_at = now()
+		 WHERE id = $1 AND status = 'pending' AND NOT (unrepeatable AND attempt_started_at IS NOT NULL)
+		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts, script_seq, call_index, unrepeatable`,
+		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt, &seq, &index, &unrepeatable)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Delivered by an earlier attempt, cancelled by a kill, or gone
-		// with its agent.
-		return nil
+		// Delivered by an earlier attempt, cancelled by a kill, gone with its
+		// agent, or left in the middle of an attempt.
+		return e.settleInterrupted(ctx, job.Args.EffectID)
 	}
 	if err != nil {
 		return err
@@ -224,14 +243,34 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	if derr == nil {
 		return e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, seq, index, "delivered", "", "effect_delivered")
 	}
+	msg := e.opts.Redactor.Apply(derr.Error())
+	var (
+		perm permanentError
+		not  notPerformedError
+	)
+	nothingHappened := errors.As(derr, &perm) || errors.As(derr, &not)
+	if unrepeatable && !nothingHappened {
+		// Before the check for a process that is going away: the next one would
+		// find the same unanswered question.
+		if err := e.settleUnclear(ctx, job.Args.EffectID, attempt, msg); err != nil {
+			return err
+		}
+		return river.JobCancel(derr)
+	}
+	if nothingHappened {
+		// Without this the next attempt would take this one for interrupted.
+		// The attempt's number keeps a late answer from clearing a newer one.
+		if _, err := e.pool.Exec(context.WithoutCancel(ctx),
+			`UPDATE outbox SET attempt_started_at = NULL WHERE id = $1 AND attempts = $2`, job.Args.EffectID, attempt); err != nil {
+			return fmt.Errorf("workflow: record that %s did not happen: %w", key, err)
+		}
+	}
 	if ctx.Err() != nil {
 		// The process is going away; nothing is known about the outcome, and
 		// a half-recorded failure would only hide that. The job comes back.
 		return ctx.Err()
 	}
 
-	msg := e.opts.Redactor.Apply(derr.Error())
-	var perm permanentError
 	if errors.As(derr, &perm) || job.Attempt >= job.MaxAttempts {
 		if err := e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, seq, index, "failed", msg, "effect_failed"); err != nil {
 			return err
@@ -268,7 +307,8 @@ func (e *Engine) deliver(ctx context.Context, ef Effect, d Delivery) (err error)
 
 // settleEffect records the end of a delivery with its event. A delivery that
 // happened is recorded over a kill's cancellation, because the kill could not
-// recall a call already in progress and the row must not say otherwise. A
+// recall a call already in progress and the row must not say otherwise; and over
+// unclear, because it is the answer to that question. A
 // failure is only recorded on a pending row: a cancelled one stays cancelled.
 func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, name string, seq int64, index int, status, errText, event string) error {
 	ctx = context.WithoutCancel(ctx)
@@ -276,7 +316,7 @@ func (e *Engine) settleEffect(ctx context.Context, id, tenantID, agentID, key, n
 		tag, err := tx.Exec(ctx,
 			`UPDATE outbox SET status = $2, last_error = nullif($3, ''),
 			        delivered_at = CASE WHEN $2 = 'delivered' THEN now() END
-			 WHERE id = $1 AND (status = 'pending' OR ($2 = 'delivered' AND status = 'cancelled'))`, id, status, errText)
+			 WHERE id = $1 AND (status = 'pending' OR ($2 = 'delivered' AND status IN ('cancelled', 'unclear')))`, id, status, errText)
 		if err != nil {
 			return fmt.Errorf("workflow: settle effect: %w", err)
 		}

@@ -3,7 +3,7 @@
 - **Status:** Exploring
 - **Confidence:** Medium — crash-tested (SIGKILL mid-phase, failed commit, rescued job), never run against a real mail or payment backend
 - **Decided:** 2026-12-12
-- **Last reviewed:** 2026-12-12
+- **Last reviewed:** 2026-12-25
 - **Consumers:** the workflow engine (`Options.Effects`), and any host that
   embeds it and sends mail, payments or webhooks of its own.
 
@@ -78,3 +78,7 @@ handler is cheap, the other way is the point of the record.
 - 2026-12-12 — Written from the Phase 1.1 outbox PRs (#60, #65). Closes the
   at-least-once gap [ADR-0023](0023-suspend-as-the-one-way-to-wait.md) leaves
   for effects.
+- 2026-12-25 — An effect may be `Unrepeatable`: an attempt with an unknown
+  outcome becomes `unclear` and waits for a person instead of being tried again.
+  At-least-once stays the default. It narrows the gap for receivers that cannot
+  dedupe; a person who says "retry" can still cause a second delivery.

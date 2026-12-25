@@ -298,3 +298,18 @@ func TestQuestionWithoutARole(t *testing.T) {
 		t.Errorf("mail = %+v", n)
 	}
 }
+
+// A delivery nobody knows the outcome of must not look done or merely queued,
+// and what a person says about it replaces that.
+func TestUnclearDeliveryOnTheDiagram(t *testing.T) {
+	code := readExample(t)
+	g := generate(t, code)
+	for outcome, want := range map[string]string{"": StatusError, "performed": StatusDone, "retry": StatusQueued, "abandon": StatusError} {
+		r := finishUnderLimit(t, code, "completed")
+		r.add(Event{Type: "effect_unclear", Keyed: true, Name: "notify", Error: "no answer"})
+		if outcome != "" {
+			r.add(Event{Type: "effect_resolved", Keyed: true, Name: "notify", Status: outcome})
+		}
+		status(t, Fold(g, AgentView{Status: "completed"}, r.events), nNotify2, want)
+	}
+}
