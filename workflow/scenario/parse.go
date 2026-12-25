@@ -305,7 +305,7 @@ func parseApprovalAnswer(raw json.RawMessage) (ApprovalAnswer, error) {
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return out, errors.New("expected approve, deny, expire, an object or a list")
+		return out, errors.New("expected approve, deny, expire, withdraw, an object or a list")
 	}
 	out.Decision = s
 	return out, nil

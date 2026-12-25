@@ -33,6 +33,9 @@ const (
 	// EffectAbandon: leave it, whether or not it happened. A customer who was
 	// called in the meantime needs no mail.
 	EffectAbandon EffectOutcome = "abandon"
+	// EffectCancel: CancelEffect took it back before it began. It is no answer
+	// to an unclear delivery, so ResolveEffect refuses it.
+	EffectCancel EffectOutcome = "cancel"
 )
 
 // EffectRecord is one delivery an instance asked for.
@@ -175,6 +178,52 @@ func (e *Engine) ResolveEffect(ctx context.Context, tenantID, effectID string, d
 		}
 		return addEvent(ctx, tx, tenantID, agentID, nil, "effect_resolved", map[string]any{
 			"id": effectID, "name": name, "key": key, "status": d.Outcome, "by": d.Actor.Name, "reason": reason, "seq": seq, "index": index,
+		})
+	})
+}
+
+// CancelEffect takes back a delivery before its first attempt, so that what it
+// would have done certainly does not happen. Once an attempt has begun it is
+// ErrState, also between two attempts: the first may have got through whatever
+// it reported, and "cancelled" would be a promise nobody can keep. Who may
+// decide the call may cancel it. The script had its receipt and learns nothing.
+func (e *Engine) CancelEffect(ctx context.Context, tenantID, effectID, reason string, actor Actor) error {
+	if err := notFoundIfNotUUID(tenantID, effectID); err != nil {
+		return err
+	}
+	return e.withTx(ctx, func(tx pgx.Tx) error {
+		var agentID, key, name, class, status string
+		var seq int64
+		var index, attempts int
+		// The worker counts its attempt on this row before it delivers, so
+		// under the lock either it finds the row cancelled or we find it begun.
+		err := tx.QueryRow(ctx,
+			`SELECT agent_id::text, idem_key, name, class, status, script_seq, call_index, attempts FROM outbox
+			 WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, effectID, tenantID).
+			Scan(&agentID, &key, &name, &class, &status, &seq, &index, &attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkDecider(ctx, tx, tenantID, actor, name, class, nil); err != nil {
+			return err
+		}
+		if status != EffectPending {
+			return fmt.Errorf("%w: the delivery is already %s", ErrState, status)
+		}
+		if attempts > 0 {
+			return fmt.Errorf("%w: the delivery has begun and may have happened", ErrState)
+		}
+		reason := e.opts.Redactor.Apply(reason)
+		if _, err := tx.Exec(ctx,
+			`UPDATE outbox SET status = 'cancelled', decision = 'cancel', decided_by = $2, decision_reason = $3, decided_at = now() WHERE id = $1`,
+			effectID, nullIfEmpty(actor.Name), nullIfEmpty(reason)); err != nil {
+			return fmt.Errorf("workflow: cancel effect: %w", err)
+		}
+		return addEvent(ctx, tx, tenantID, agentID, nil, "effect_resolved", map[string]any{
+			"id": effectID, "name": name, "key": key, "status": EffectCancel, "by": actor.Name, "reason": reason, "seq": seq, "index": index,
 		})
 	})
 }

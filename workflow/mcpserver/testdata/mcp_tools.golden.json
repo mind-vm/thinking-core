@@ -551,7 +551,7 @@
             "type": "integer"
           },
           "status": {
-            "description": "pending, approved, denied or expired; omit for all",
+            "description": "pending, approved, denied, expired or withdrawn; omit for all",
             "type": "string"
           }
         },

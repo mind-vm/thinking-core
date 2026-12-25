@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, Punkte 1 und 2 gebaut · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkte 1 und 2 gebaut, von Punkt 3 Zurückziehen und Stornieren · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -47,7 +47,7 @@ if r["approved"]:
 | `data` | der Inhalt, mit den Änderungen des Menschen; bei Nein der ursprüngliche |
 | `edited` | Namen der geänderten Felder, leer ohne Änderung |
 | `expired` | die Frist lief ab; dann ist `approved` falsch |
-| `withdrawn` | die Freigabe wurde von außen zurückgezogen; dann ist `approved` falsch. Kommt mit Punkt 3 |
+| `withdrawn` | die Freigabe wurde von außen zurückgezogen; dann ist `approved` falsch. |
 | `reason` | was der Mensch dazu geschrieben hat, oder warum zurückgezogen wurde |
 
 ### Entscheidungen
@@ -193,7 +193,8 @@ Jemand hat die Kundenmail direkt beantwortet. Die App schließt die offene Freig
 - Zurückziehen darf der Token des Mandanten, also die App, und wer entscheiden darf.
 - **Grenze:** Ist die Freigabe schon erteilt, kommt ein Fehler zurück. Die Mail ist dann eingereiht oder schon draußen. Wer
   auch das abdecken will, braucht zusätzlich das Stornieren einer noch nicht begonnenen Zustellung. Dafür kommt
-  `CancelEffect` im selben PR dazu, solange der Zustand `pending` ist und kein Versuch läuft.
+  `CancelEffect` im selben PR dazu, und zwar nur **vor dem ersten Versuch**. Zwischen zwei Versuchen läuft zwar keiner, aber
+  der erste kann angekommen sein. „Storniert" wäre dann ein Versprechen, das niemand halten kann.
 - Im Szenario: Antwort `withdraw`. Replay liest den Zustand aus der Freigabe.
 
 ## 6. Warten bei ungültigem Zugang

@@ -304,7 +304,7 @@ func TestQuestionWithoutARole(t *testing.T) {
 func TestUnclearDeliveryOnTheDiagram(t *testing.T) {
 	code := readExample(t)
 	g := generate(t, code)
-	for outcome, want := range map[string]string{"": StatusError, "performed": StatusDone, "retry": StatusQueued, "abandon": StatusError} {
+	for outcome, want := range map[string]string{"": StatusError, "performed": StatusDone, "retry": StatusQueued, "abandon": StatusError, "cancel": StatusSkipped} {
 		r := finishUnderLimit(t, code, "completed")
 		r.add(Event{Type: "effect_unclear", Keyed: true, Name: "notify", Error: "no answer"})
 		if outcome != "" {

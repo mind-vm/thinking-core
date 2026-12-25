@@ -144,16 +144,16 @@ func (s *server) instanceSignals(ctx context.Context, c caller, in signalsArgs) 
 }
 
 type approvalsArgs struct {
-	Status string `json:"status,omitempty" jsonschema:"pending, approved, denied or expired; omit for all"`
+	Status string `json:"status,omitempty" jsonschema:"pending, approved, denied, expired or withdrawn; omit for all"`
 	After  string `json:"after,omitempty" jsonschema:"the id of the last approval seen; returns the ones older than it"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most this many, up to 200; default 50"`
 }
 
 func (s *server) approvalsList(ctx context.Context, c caller, in approvalsArgs) (any, error) {
 	switch in.Status {
-	case "", "pending", "approved", "denied", "expired":
+	case "", "pending", "approved", "denied", "expired", "withdrawn":
 	default:
-		return nil, clientError("status is pending, approved, denied or expired")
+		return nil, clientError("status is pending, approved, denied, expired or withdrawn")
 	}
 	limit := pageLimit(in.Limit)
 	// One more than asked, to know whether there is a next page.

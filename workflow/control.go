@@ -440,6 +440,20 @@ func (e *Engine) Decide(ctx context.Context, tenantID, approvalID string, d Deci
 	return e.settleApproval(ctx, tenantID, approvalID, status, kind, d.Reason, d.Edits, d.Actor)
 }
 
+// withdrawnReason starts what a script reads about a withdrawn question. It says
+// that nobody decided, which "denied" would not.
+const withdrawnReason = "approval withdrawn"
+
+// WithdrawApproval closes a question that no longer needs an answer: somebody
+// has dealt with the matter another way. The script goes on as after a no; a
+// review() says withdrawn. The tenant token and whoever may decide may do it.
+//
+// A question that has been answered is ErrState. After a yes the effect may be
+// queued or gone; CancelEffect takes back one that has not begun.
+func (e *Engine) WithdrawApproval(ctx context.Context, tenantID, approvalID, reason string, actor Actor) error {
+	return e.settleApproval(ctx, tenantID, approvalID, "withdrawn", agentloop.ResumeDenied, reason, nil, actor)
+}
+
 func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, status string, kind agentloop.ResumeKind, reason string, edits map[string]json.RawMessage, actor Actor) error {
 	if err := notFoundIfNotUUID(tenantID, approvalID); err != nil {
 		return err
@@ -484,6 +498,12 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 			return invalidf("this approval takes a yes or a no; only a review() can be changed")
 		}
 		resume := pendingResume{Call: ag.Suspension.Call, Kind: kind, Reason: reason}
+		if status == "withdrawn" {
+			resume.Reason = withdrawnReason
+			if reason != "" {
+				resume.Reason += ": " + reason
+			}
+		}
 		var storedEdits *string
 		names := []string{}
 		if editable != nil {
@@ -494,7 +514,7 @@ func (e *Engine) settleApproval(ctx context.Context, tenantID, approvalID, statu
 			if edits, err = checkEdits(e.opts.Redactor, p.Args, editable, edits); err != nil {
 				return err
 			}
-			a := reviewAnswer{Approved: kind == agentloop.ResumeGranted, Expired: status == "expired", Reason: reason, Edits: edits}
+			a := reviewAnswer{Approved: kind == agentloop.ResumeGranted, Expired: status == "expired", Withdrawn: status == "withdrawn", Reason: reason, Edits: edits}
 			value, err := json.Marshal(a)
 			if err != nil {
 				return invalidf("the changes cannot be stored: %v", err)

@@ -61,7 +61,7 @@ func TestReview_TheScriptGetsWhatThePersonMadeOfIt(t *testing.T) {
 	if err := r.release(ap.ID, `{"body":"the offer","n":5,"note":"hi"}`); err != nil {
 		t.Fatal(err)
 	}
-	r.wantOutput(ag, `{"approved":true,"data":{"to":"ada@example.com","body":"the offer","n":5,"note":"hi"},"edited":["body","note"],"expired":false,"reason":""}`)
+	r.wantOutput(ag, `{"approved":true,"data":{"to":"ada@example.com","body":"the offer","n":5,"note":"hi"},"edited":["body","note"],"expired":false,"withdrawn":false,"reason":""}`)
 	if n := r.count(`SELECT count(*) FROM approvals WHERE agent_id = $1`, ag.ID); n != 1 {
 		t.Fatalf("%d approvals, want 1: the re-run asked again", n)
 	}
@@ -87,7 +87,7 @@ func TestReview_ANoAndAMissedDeadlineAreAnswers(t *testing.T) {
 	if err := r.decide(ap.ID, false, salesperson); err != nil {
 		t.Fatal(err)
 	}
-	r.wantOutput(ag, `{"approved":false,"data":{"to":"ada@example.com","body":"x","n":5,"note":null},"edited":[],"expired":false,"reason":"because"}`)
+	r.wantOutput(ag, `{"approved":false,"data":{"to":"ada@example.com","body":"x","n":5,"note":null},"edited":[],"expired":false,"withdrawn":false,"reason":"because"}`)
 
 	ag = r.startInstance("brief", `null`)
 	got := r.waitStatus(ag.ID, StatusCompleted, wait)
