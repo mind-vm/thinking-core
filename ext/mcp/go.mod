@@ -4,12 +4,13 @@ go 1.26.0
 
 require github.com/mind-vm/thinking-core v0.10.0
 
+require github.com/dop251/goja v0.0.0-20260820211235-95a30dcd3fa5 // indirect
+
 require (
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
-	github.com/dop251/goja v0.0.0-20261224144934-61795315d335 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/getkin/kin-openapi v0.147.0 // indirect
 	github.com/go-openapi/jsonpointer v0.22.5 // indirect

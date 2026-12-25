@@ -1,6 +1,6 @@
 package sandbox
 
-import "github.com/dop251/goja"
+import "github.com/mind-vm/goja"
 
 // harden closes the routes from a script to compiling code out of a string.
 //

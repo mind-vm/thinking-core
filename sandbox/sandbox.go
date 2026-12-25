@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // LogEntry is a captured log() call retained for the current Execute
@@ -129,6 +129,7 @@ type Sandbox struct {
 // system.
 func New(packs ...Pack) *Sandbox {
 	rt := goja.New()
+	limitRuntime(rt)
 	s := &Sandbox{
 		runtime:      rt,
 		helpEntries:  make(map[string]string),

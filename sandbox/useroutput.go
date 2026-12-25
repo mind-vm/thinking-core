@@ -3,7 +3,7 @@ package sandbox
 import (
 	"strings"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // EnableUserOutput separates what a script shows the user from what it

@@ -86,6 +86,11 @@ type DefaultSandboxBuilder struct {
 	// from a model's window.
 	MaxLogBytes int
 
+	// MemoryLimit is what the values of one run's scripts may take, in bytes.
+	// Zero uses sandbox.DefaultMemoryLimit; negative removes the limit. A host
+	// with many runs at once lowers it: see sandbox.Sandbox.SetMemoryLimit.
+	MemoryLimit int64
+
 	// CorePrompt replaces the sandbox's core declarations (answer, log,
 	// console, …) in the system prompt; the globals stay registered.
 	// Empty keeps the default.
@@ -163,6 +168,9 @@ func (b *DefaultSandboxBuilder) Build(ctx context.Context, sess Session, scope S
 	sb.SetCorePrompt(b.CorePrompt)
 	sb.SetOnEvent(onEvent)
 	sb.SetMaxLogBytes(b.MaxLogBytes)
+	if b.MemoryLimit != 0 {
+		sb.SetMemoryLimit(b.MemoryLimit)
+	}
 	return sb, func() {}, nil
 }
 

@@ -4,10 +4,9 @@ go 1.26.0
 
 require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
-	github.com/dlclark/regexp2/v2 v2.11.0
-	github.com/dop251/goja v0.0.0-20261224144934-61795315d335
 	github.com/getkin/kin-openapi v0.147.0
 	github.com/google/uuid v1.6.0
+	github.com/mind-vm/goja v0.0.0-20261224232108-99caf2362b3c
 	github.com/yuin/goldmark v1.8.5
 	go.opentelemetry.io/otel v1.45.0
 	go.opentelemetry.io/otel/sdk v1.45.0
@@ -19,6 +18,7 @@ require (
 require (
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

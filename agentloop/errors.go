@@ -82,6 +82,15 @@ func retryHintForError(errMsg string) string {
 			"like (a+)+, or search with indexOf or line by line."
 	}
 
+	if strings.Contains(lower, "memory limit of ") && strings.Contains(lower, " exceeded") {
+		return "The script held too much at once. Work through the data in parts and keep only what you need, " +
+			"such as counts or the matching lines; a loop that never ends does this too."
+	}
+	if strings.Contains(lower, "nested too deep") {
+		return "A function calls itself without end, or a value is nested thousands of levels deep. Check what ends the " +
+			"recursion, or use a loop."
+	}
+
 	// Transient infrastructure errors — timeouts and cancellations. These are
 	// NOT the model's fault, and a write may or may not have landed, so
 	// blindly repeating it risks a duplicate. Tell it to verify first.

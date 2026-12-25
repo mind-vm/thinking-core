@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // execClock is the per-execution wall-clock budget. It exists as its own

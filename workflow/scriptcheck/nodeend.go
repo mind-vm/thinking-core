@@ -3,9 +3,9 @@ package scriptcheck
 import (
 	"unicode/utf8"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/unistring"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/file"
+	"github.com/mind-vm/goja/unistring"
 )
 
 // NodeEnd is the end of n in the program's source, as a file.Idx a caller can

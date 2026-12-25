@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 
 	"github.com/mind-vm/thinking-core/sandbox"
 )
@@ -225,6 +225,18 @@ func TestDescribeScriptError(t *testing.T) {
 				t.Errorf("hint = %q, want %q in it", hint, tc.wantHint)
 			}
 		})
+	}
+}
+
+func TestALimitTellsWhatToDo(t *testing.T) {
+	for msg, want := range map[string]string{
+		"memory limit of 256 MB exceeded at push (native)":         "in parts",
+		"calls or values are nested too deep at f (<eval>:2:3(4))": "recursion",
+	} {
+		clean, _, _ := describeScriptError(msg, "x", 0)
+		if hint := retryHintForError(clean); !strings.Contains(hint, want) {
+			t.Errorf("%s: hint = %q", clean, hint)
+		}
 	}
 }
 

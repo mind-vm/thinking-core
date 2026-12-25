@@ -3,7 +3,7 @@ package scriptcheck
 import (
 	"testing"
 
-	"github.com/dop251/goja/ast"
+	"github.com/mind-vm/goja/ast"
 )
 
 // A statement must end where its text ends, also when it finishes on a name

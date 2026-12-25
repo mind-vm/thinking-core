@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"sort"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 var validIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)

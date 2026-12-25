@@ -15,8 +15,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/token"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/token"
 
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )

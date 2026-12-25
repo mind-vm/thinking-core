@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dop251/goja/ast"
-	"github.com/dop251/goja/token"
+	"github.com/mind-vm/goja/ast"
+	"github.com/mind-vm/goja/token"
 )
 
 // Refusal codes of a near miss, as they appear in data.edits. They are the

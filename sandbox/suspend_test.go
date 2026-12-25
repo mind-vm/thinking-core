@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/mind-vm/goja"
 )
 
 // The whole suspend design rests on one goja behaviour: an interrupt is

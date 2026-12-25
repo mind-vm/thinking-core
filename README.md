@@ -884,13 +884,15 @@ engine:
   warns the model off this).
 - **Process-level isolation only.** goja is memory-safe and
   interruptible (the exec timeout and a cancelled `Run` context both
-  interrupt a running script), but sandboxes share the host process's
-  heap/CPU — no per-run memory or CPU quota.
+  interrupt a running script, long built-ins included), and a script that
+  holds more than `sandbox.DefaultMemoryLimit` or nests too deep ends with an
+  error (`Sandbox.SetMemoryLimit`, `DefaultSandboxBuilder.MemoryLimit`). But
+  sandboxes share the host's heap and CPU: the process needs a multiple of the
+  limit at its peak, and there is no share of the CPU per run.
 - **State carry is bounded by bytes, not by the heap.**
   `Config.MaxStateBytes` (default 4 MiB, negative = unlimited) caps the
   JSON a turn may leave in `state`; over it the turn is a script error and
-  the previous state is kept. What a script allocates during a turn is
-  not limited.
+  the previous state is kept.
 - **No built-in cost ceiling.** `MaxIterations` bounds turns and token
   usage is tracked, but there's no per-run or per-tenant token budget.
 

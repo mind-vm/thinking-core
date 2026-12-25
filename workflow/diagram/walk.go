@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/dop251/goja/ast"
+	"github.com/mind-vm/goja/ast"
 )
 
 // walkAST visits every node under v in source order. f returns false to skip
