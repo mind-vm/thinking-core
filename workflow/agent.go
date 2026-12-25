@@ -139,6 +139,9 @@ type Definition struct {
 // Agent is an addressable identity with an assignment and a status. In the
 // core it is a session.
 type Agent struct {
+	// ErasedAt is when the contents were erased (EraseContent, SetRetention),
+	// nil while they are there.
+	ErasedAt          *time.Time
 	ID                string
 	TenantID          string
 	DefinitionID      string

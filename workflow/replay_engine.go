@@ -349,6 +349,9 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 	if errors.Is(err, ErrNotFound) {
 		return in, "the instance no longer exists; queue the replay again", nil
 	}
+	if errors.Is(err, ErrErased) {
+		return in, "the contents of the instance were erased; there is nothing left to replay", nil
+	}
 	if err != nil {
 		return in, "", err
 	}

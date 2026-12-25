@@ -167,6 +167,27 @@ calls `ConnectionReady`, or `POST /v1/connections/ready` with
 is the application's own; the engine stores no credentials. A script does not
 notice any of it and cannot catch it.
 
+**Erasing contents.** Nothing is erased unless somebody asks for it.
+`PUT /v1/retention` sets for how many days after its end an instance keeps its
+contents, for one definition or as the tenant's default. It holds for instances
+that have ended already, so `dry_run: true` first says how many are due.
+`POST /v1/agents/{id}/erase` does it at once, for a person who asks to be
+forgotten: the engine knows no persons, the application says which instances
+are theirs.
+
+Erased for good are the steps, the state, the result, inputs, messages, signals,
+the arguments and results of calls, what was approved and why, and every text
+in the feed. What stays is that it ran, when, at what cost, the name and outcome
+of each call, and who decided what and when, with a checksum of what was
+approved. An instance goes together with the agents it started. One that has
+not ended, or has a delivery that is pending, blocked or unclear, is refused
+with `409` and the list; a retention waits for it. Asking for erased contents is
+`410`, so that nobody takes the instance for one that did nothing.
+
+Not reached are copies: backups, traces, logs, what a receiver already has,
+exported scenarios, and for up to 14 days the shadow runs and replays made of
+the instance.
+
 ## Workflows
 
 A workflow is a JavaScript program a person wrote, run durably by the same loop
@@ -504,6 +525,9 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/effects/{id}/cancel` | `{reason?}`; takes back a delivery before its first attempt; `409` once one has begun |
 | `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
 | `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
+| `POST /v1/agents/{id}/erase` | admin: erases the contents of an ended instance for good; `409` with `effects` while deliveries are open |
+| `GET /v1/retention` | admin: `{retention: [{definition?, days, set_by, set_at}]}`; without `definition` it is the tenant's default |
+| `PUT /v1/retention` | admin: `{definition?, days, dry_run}`, both `days` and `dry_run` required, `days: 0` removes the setting; answers `{due: n}`, the instances past their time |
 | `GET /v1/connections` | admin: `{connections: [{connection, since, agents, effects}]}`, the sign-ins something waits for |
 | `POST /v1/connections/ready` | admin: `{connection}`; answers `{woken: n}`. A call that still fails goes back to waiting |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
