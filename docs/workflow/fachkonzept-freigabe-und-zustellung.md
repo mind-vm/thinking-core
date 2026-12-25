@@ -173,8 +173,9 @@ sie durch. Für eine wartende Instanz sind andere Fristen andere Argumente, wie 
 ### Parken
 
 Die Sachbearbeitung wartet auf eine Auskunft und kann noch nicht entscheiden. `PostponeApproval(id, until, reason)`
-verschiebt Frist, Erinnerung und Weitergabe auf einen Zeitpunkt. Das darf, wer entscheiden darf. **Obergrenze:** zusammen
-höchstens noch einmal die Frist der laufenden Stufe, sonst ließe sich jede Weitergabe umgehen. Jedes Parken steht mit
+verschiebt Frist, Erinnerung und Weitergabe auf einen Zeitpunkt. Das darf, wer entscheiden darf. **Obergrenze:** Der
+Workflow nennt sie (`postpone="14d"`, alles Parken zusammen), so steht sie sichtbar im Ablauf. Ohne Angabe ist es noch
+einmal die Frist der laufenden Stufe. Ohne Grenze ließe sich jede Weitergabe umgehen. Jedes Parken steht mit
 Person, Zeitpunkt und Grund im Protokoll. Das Skript merkt davon nichts.
 
 ### Zurückziehen
@@ -185,8 +186,8 @@ Jemand hat die Kundenmail direkt beantwortet. Die App schließt die offene Freig
 
 - Zurückziehen darf der Token des Mandanten, also die App, und wer entscheiden darf.
 - **Grenze:** Ist die Freigabe schon erteilt, kommt ein Fehler zurück. Die Mail ist dann eingereiht oder schon draußen. Wer
-  auch das abdecken will, braucht zusätzlich das Stornieren einer noch nicht begonnenen Zustellung. Vorschlag:
-  `CancelEffect` im selben PR, solange der Zustand `pending` ist und kein Versuch läuft.
+  auch das abdecken will, braucht zusätzlich das Stornieren einer noch nicht begonnenen Zustellung. Dafür kommt
+  `CancelEffect` im selben PR dazu, solange der Zustand `pending` ist und kein Versuch läuft.
 - Im Szenario: Antwort `withdraw`. Replay liest den Zustand aus der Freigabe.
 
 ## 6. Warten bei ungültigem Zugang
