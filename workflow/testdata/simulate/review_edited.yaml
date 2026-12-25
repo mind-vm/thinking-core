@@ -1,0 +1,20 @@
+# review() in a workflow: the scenario answers as the person would, with the
+# fields they change, under "review:<role>".
+name: wf-review-edited
+definition:
+  id: offer
+  kind: workflow
+  code: |
+    stage("draft");
+    const r = review("sales", { to: input.to, body: "teh offer", n: 5 }, { edit: ["body", "n"], ttl: ms("2d") });
+    if (when("released", r.approved)) {
+      return { body: r.data.body, to: r.data.to, n: r.data.n, edited: r.edited };
+    }
+    return { released: false, expired: r.expired, reason: r.reason };
+input: { to: "ada@example.com" }
+answers:
+  approvals: { "review:sales": { decision: approve, role: sales, edits: { body: "the offer", n: 6 } } }
+expect:
+  status: completed
+  output: { body: "the offer", to: "ada@example.com", n: 6, edited: [body, n] }
+  approvals: [ { call: "review:sales", roles: [sales] } ]

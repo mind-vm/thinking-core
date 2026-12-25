@@ -126,8 +126,11 @@ func (d drawer) step(c *Call, at Span) *Node {
 			data["description"] = s
 		}
 		n = d.node(kindAgent, c.Name, c.Name, c.Span, data)
-	case CallApprove:
+	case CallApprove, CallReview:
 		n = d.node(kindApproval, c.Name, approvalLabel(c.Name), c.Span, deadline(map[string]any{"role": c.Name}, "ttl"))
+		if c.Kind == CallReview {
+			n.Data[reviewKey] = true
+		}
 		d.g.Branches[n.ID] = []Arm{{Handle: "approved"}, {Handle: "rejected"}}
 		d.cur = []end{{node: n, handle: "approved"}, {node: n, handle: "rejected"}}
 	case CallSignal:
@@ -270,11 +273,20 @@ func (d drawer) ifStmt(s *Stmt) {
 	d.arms(end{node: n, handle: "when:" + label}, end{node: n, handle: "else"}, [2]int{0, 1}, s.Body, s.Else)
 }
 
+// answerOf is what an if has to ask for to be the question a answers: the name
+// itself for approve(), its field approved for review().
+func answerOf(a *Stmt) string {
+	if a.Top.Kind == CallReview {
+		return a.Sets + ".approved"
+	}
+	return a.Sets
+}
+
 // foldApproval draws an approval and the if that asks for its answer as one
 // box with the approval's own two ways out.
 func (d drawer) foldApproval(a, s *Stmt) bool {
-	if a.Kind != StmtPlain || a.Top == nil || a.Top.Kind != CallApprove || a.Sets == "" || len(strongCalls(a.Calls, a.Top)) > 0 ||
-		s.Kind != StmtIf || s.Test.When == nil || s.Test.Var != a.Sets {
+	if a.Kind != StmtPlain || a.Top == nil || (a.Top.Kind != CallApprove && a.Top.Kind != CallReview) || a.Sets == "" || len(strongCalls(a.Calls, a.Top)) > 0 ||
+		s.Kind != StmtIf || s.Test.When == nil || s.Test.Var != answerOf(a) {
 		return false
 	}
 	handle, other, orders := "approved", "rejected", [2]int{0, 1}

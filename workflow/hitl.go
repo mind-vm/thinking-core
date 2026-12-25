@@ -34,7 +34,11 @@ type Approval struct {
 	// included: what the approver sees of the call.
 	Payload json.RawMessage
 	// Script is the script the call belongs to, as the model wrote it.
-	Script         string
+	Script string
+	// Editable are the fields of the data the person may change with a yes,
+	// and nil unless the question is a review(). Edits is what they changed.
+	Editable       []string
+	Edits          json.RawMessage
 	Status         string
 	DecidedBy      string
 	DecisionReason string
@@ -147,7 +151,7 @@ func redactJSONWhole(r *redact.Redactor, raw json.RawMessage) json.RawMessage {
 // leave it waiting for nothing.
 func (e *Engine) onSuspended(ctx context.Context, tx pgx.Tx, ag Agent, s *sandbox.Suspension) error {
 	switch s.Reason {
-	case sandbox.SuspendApproval:
+	case sandbox.SuspendApproval, sandbox.SuspendReview:
 		return e.openApproval(ctx, tx, ag, s)
 	case sandbox.SuspendInput:
 		return e.openInput(ctx, tx, ag, s)
@@ -176,14 +180,18 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 		ttl = time.Duration(p.TTLMs) * time.Millisecond
 	}
 	expires := e.now().Add(ttl)
+	var editable []string
+	if p.Review {
+		editable = nonNil(p.Editable) // empty is a review without fields to change
+	}
 	var id string
 	err = tx.QueryRow(ctx,
-		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status, role)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending', $13)
+		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status, role, editable)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending', $13, $14)
 		 ON CONFLICT (agent_id, script_seq, call_index) DO NOTHING
 		 RETURNING id::text`,
 		ag.TenantID, ag.ID, s.Call.Seq, s.Call.Index, p.Func, p.Class, p.Question, p.Reason, nonNil(p.Targets),
-		string(payload), script, expires, nullIfEmpty(p.Role)).Scan(&id)
+		string(payload), script, expires, nullIfEmpty(p.Role), editable).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The same call suspended again (a repair that re-derived the
 		// suspension): the question already exists and so does its timer.

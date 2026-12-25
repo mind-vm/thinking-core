@@ -549,7 +549,11 @@ func (b *bpBuild) producerPins() {
 		case kindAgent:
 			b.agentPins(n)
 		case kindApproval:
-			if !p.folded && !b.folded[n.ID] {
+			if g := nodeByID(b.g, n.ID); g != nil && g.Data[reviewKey] != nil {
+				if p.whole {
+					b.out(n, "v:", "object", bpReviewed, "")
+				}
+			} else if !p.folded && !b.folded[n.ID] {
 				b.out(n, "v:", "boolean", bpApproved, "")
 			}
 		case kindJoin:

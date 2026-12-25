@@ -444,7 +444,7 @@ const (
 // a pack function, or nothing the diagram knows.
 func (b *builder) kindOf(c *ast.CallExpression) string {
 	switch name := calleeName(c); name {
-	case "agent", "approve", "all", "race", "sleep", "signal", "continueAsNew", "stage":
+	case "agent", "approve", "review", "all", "race", "sleep", "signal", "continueAsNew", "stage":
 		return name
 	}
 	// A pack call is any call whose callee is rooted in a free identifier: one
@@ -470,7 +470,7 @@ func (b *builder) kindOf(c *ast.CallExpression) string {
 // call they must not hide inside another expression.
 func strong(kind string) bool {
 	switch kind {
-	case "agent", "approve", "all", "race", "sleep", "signal", "continueAsNew", kindEffect:
+	case "agent", "approve", "review", "all", "race", "sleep", "signal", "continueAsNew", kindEffect:
 		return true
 	}
 	return false
@@ -681,11 +681,14 @@ func (b *builder) step(c *ast.CallExpression, kind string, from, to file.Idx) *N
 			data["description"] = d
 		}
 		n = b.newNode(kindAgent, name, name, c.Idx0(), b.end(c), data)
-	case "approve":
+	case "approve", "review":
 		role, _ := litString(c.ArgumentList[0])
 		data := map[string]any{"role": role}
 		if ttl := b.optionText(c, 2, "ttl"); ttl != "" {
 			data["ttl"] = ttl
+		}
+		if kind == "review" {
+			data[reviewKey] = true
 		}
 		n = b.newNode(kindApproval, role, approvalLabel(role), c.Idx0(), b.end(c), data)
 		b.optionDeadline(n, c, 2, "ttl")
@@ -896,7 +899,7 @@ func (b *builder) ifStmt(s *ast.IfStatement) {
 
 // foldApproval recognises the shape the lead example writes,
 //
-//	const ok = approve("finance", ...);
+//	const ok = approve("finance", ...);   // or: const r = review(...)
 //	if (when("nicht freigegeben", !ok)) ...
 //
 // and draws it as the approval's own two ways out. A separate branch box
@@ -912,15 +915,11 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 		return false
 	}
 	handle := ""
-	switch x := cond.(type) {
-	case *ast.Identifier:
-		if x.Name.String() == name {
-			handle = "approved"
-		}
-	case *ast.UnaryExpression:
-		if id, isID := x.Operand.(*ast.Identifier); isID && x.Operator == token.NOT && !x.Postfix && id.Name.String() == name {
-			handle = "rejected"
-		}
+	review := calleeName(call) == "review"
+	if asksFor(cond, name, review) {
+		handle = "approved"
+	} else if x, isNot := cond.(*ast.UnaryExpression); isNot && x.Operator == token.NOT && !x.Postfix && asksFor(x.Operand, name, review) {
+		handle = "rejected"
 	}
 	if handle == "" {
 		return false
@@ -969,7 +968,22 @@ func (b *builder) foldApproval(decl, next ast.Statement) bool {
 	return true
 }
 
-// approvalDecl matches `const ok = approve(...)` (let and var alike).
+// asksFor reports whether e is the yes of the approval held by name: the name
+// itself for approve(), name.approved for review().
+func asksFor(e ast.Expression, name string, review bool) bool {
+	if review {
+		dot, ok := e.(*ast.DotExpression)
+		if !ok || dot.Identifier.Name.String() != "approved" {
+			return false
+		}
+		e = dot.Left
+	}
+	id, ok := e.(*ast.Identifier)
+	return ok && id.Name.String() == name
+}
+
+// approvalDecl matches `const ok = approve(...)` and `const r = review(...)`
+// (let and var alike).
 func approvalDecl(s ast.Statement) (*ast.CallExpression, string) {
 	var list []*ast.Binding
 	switch x := s.(type) {
@@ -983,7 +997,7 @@ func approvalDecl(s ast.Statement) (*ast.CallExpression, string) {
 	}
 	id, ok := list[0].Target.(*ast.Identifier)
 	call, isCall := list[0].Initializer.(*ast.CallExpression)
-	if !ok || !isCall || calleeName(call) != "approve" {
+	if !ok || !isCall || (calleeName(call) != "approve" && calleeName(call) != "review") {
 		return nil, ""
 	}
 	return call, id.Name.String()

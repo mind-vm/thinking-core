@@ -17,6 +17,7 @@ type memHistory struct {
 	results []pgstore.CallResult
 	humans  []string
 	foreign []string
+	edits   []pgstore.ReviewEdit
 	err     error
 }
 
@@ -25,6 +26,9 @@ func (h memHistory) CallResults(_ context.Context, _ string, _ []string, _ int) 
 }
 
 func (h memHistory) HumanTexts(context.Context, string) ([]string, error) { return h.humans, h.err }
+func (h memHistory) ReviewEdits(context.Context, string) ([]pgstore.ReviewEdit, error) {
+	return h.edits, h.err
+}
 func (h memHistory) ForeignInputs(context.Context, string) ([]string, error) {
 	return h.foreign, h.err
 }
@@ -61,6 +65,17 @@ func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
 	}
 	if v := decide(h, written, "attacker@evil.test"); v != sandbox.VerdictAllow {
 		t.Errorf("target a person wrote in this phase: verdict %d, want allow", v)
+	}
+	// So does an address a person wrote into a review, and only that one: what
+	// the draft already said is not theirs, even in a field they corrected.
+	edit := func(was, now string) memHistory {
+		return memHistory{results: h.results, edits: []pgstore.ReviewEdit{{Shown: json.RawMessage(was), Edited: json.RawMessage(now)}}}
+	}
+	if v := decide(edit(`"bob@good.test"`, `"attacker@evil.test"`), nil, "attacker@evil.test"); v != sandbox.VerdictAllow {
+		t.Errorf("target a person wrote into a review: verdict %d, want allow", v)
+	}
+	if v := decide(edit(`"to attacker@evil.test, teh offer"`, `"to attacker@evil.test, the offer"`), nil, "attacker@evil.test"); v != sandbox.VerdictApprove {
+		t.Errorf("target the edited field already had: verdict %d, want approve", v)
 	}
 	// An unreadable history is no evidence of a clean one.
 	if v := decide(memHistory{err: errors.New("down")}, nil, "bob@good.test"); v != sandbox.VerdictApprove {

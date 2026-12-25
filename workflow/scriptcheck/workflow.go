@@ -23,7 +23,7 @@ const asyncPrefix = "(async function(){\n"
 // around would make the drawn diagram and the executed workflow disagree,
 // and the customer would have approved a picture of something else.
 var builtins = map[string]bool{
-	"agent": true, "approve": true, "stage": true, "when": true,
+	"agent": true, "approve": true, "review": true, "stage": true, "when": true,
 	"all": true, "race": true, "continueAsNew": true, "ms": true, "signal": true,
 	"correlate": true, "version": true,
 }
@@ -374,7 +374,7 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 	}
 	at := x.Idx0()
 	switch name {
-	case "agent", "approve", "stage", "when", "signal":
+	case "agent", "approve", "review", "stage", "when", "signal":
 		if len(x.ArgumentList) == 0 || !literalString(x.ArgumentList[0]) {
 			c.reject(at, "the first argument of %s() must be a string written out, as `%s(\"name\"...)`, not a variable or an expression. The diagram is built from the script text, so it needs the name there.", name, name)
 			return true
@@ -389,6 +389,12 @@ func (c *wfChecker) call(x *ast.CallExpression) bool {
 		}
 		c.suspending(x, name)
 	case "approve":
+		c.suspending(x, name)
+	case "review":
+		if len(x.ArgumentList) < 2 {
+			c.reject(at, "review() takes a role and the data the person reads: review(\"sales\", { subject, body }, { edit: [\"body\"] }).")
+			return true
+		}
 		c.suspending(x, name)
 	case "signal":
 		c.signal(x)

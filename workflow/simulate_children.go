@@ -605,6 +605,13 @@ func (h childHistory) HumanTexts(ctx context.Context, session string) ([]string,
 	return h.selfRec.HumanTexts(ctx, session)
 }
 
+func (h childHistory) ReviewEdits(ctx context.Context, session string) ([]pgstore.ReviewEdit, error) {
+	if session == h.parent {
+		return h.parentRec.ReviewEdits(ctx, session)
+	}
+	return h.selfRec.ReviewEdits(ctx, session)
+}
+
 func (h childHistory) ForeignInputs(ctx context.Context, session string) ([]string, error) {
 	switch session {
 	case h.self:

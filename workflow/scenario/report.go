@@ -303,6 +303,7 @@ type ApprovalEntry struct {
 	Reason   string   `json:"reason"`
 	Roles    []string `json:"roles"`
 	Answer   string   `json:"answer"`
+	Edited   []string `json:"edited,omitempty"`
 	Agent    string   `json:"agent,omitempty"`
 }
 

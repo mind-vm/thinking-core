@@ -382,14 +382,14 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 	// up on) is where the instance stopped, so the replay waits there too.
 	in.approvals = map[string]scenario.ApprovalAnswers{}
 	rows, err := q.Query(ctx,
-		`SELECT func, status, role, decision_reason FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index`, row.ID)
+		`SELECT func, status, role, decision_reason, edits::text FROM approvals WHERE agent_id = $1 ORDER BY script_seq, call_index`, row.ID)
 	if err != nil {
 		return in, "", err
 	}
 	for rows.Next() {
 		var fn, status string
-		var role, reason *string
-		if err := rows.Scan(&fn, &status, &role, &reason); err != nil {
+		var role, reason, edits *string
+		if err := rows.Scan(&fn, &status, &role, &reason, &edits); err != nil {
 			rows.Close()
 			return in, "", err
 		}
@@ -397,6 +397,12 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 		switch status {
 		case "approved":
 			a.Decision = scenario.DecisionApprove
+			if edits != nil {
+				if err := json.Unmarshal([]byte(*edits), &a.Edits); err != nil {
+					rows.Close()
+					return in, "", err
+				}
+			}
 			if role != nil {
 				a.Role = *role
 			}

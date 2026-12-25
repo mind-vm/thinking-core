@@ -57,7 +57,8 @@ const (
 	// ResumeDenied answers a SuspendApproval: the call throws in the script,
 	// carrying Resume.Reason.
 	ResumeDenied ResumeKind = "denied"
-	// ResumeAnswered answers a SuspendInput with Resume.Value.
+	// ResumeAnswered answers a SuspendInput or a SuspendReview with
+	// Resume.Value.
 	ResumeAnswered ResumeKind = "answered"
 	// ResumeWoke answers a SuspendSleep.
 	ResumeWoke ResumeKind = "woke"
@@ -72,7 +73,7 @@ func (k ResumeKind) answers(r sandbox.SuspendReason) bool {
 	switch r {
 	case sandbox.SuspendApproval:
 		return k == ResumeGranted || k == ResumeDenied
-	case sandbox.SuspendInput:
+	case sandbox.SuspendInput, sandbox.SuspendReview:
 		return k == ResumeAnswered
 	case sandbox.SuspendSleep:
 		return k == ResumeWoke
@@ -212,7 +213,7 @@ func describeResume(reason sandbox.SuspendReason, r Resume) string {
 // describeSuspension is the line a log reader sees; the payload has the data.
 func describeSuspension(s *sandbox.Suspension) string {
 	switch s.Reason {
-	case sandbox.SuspendApproval:
+	case sandbox.SuspendApproval, sandbox.SuspendReview:
 		var p sandbox.ApprovalPayload
 		if json.Unmarshal(s.Payload, &p) == nil && p.Question != "" {
 			return "waiting for approval: " + p.Question

@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, Punkt 2 gebaut · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkte 1 und 2 gebaut · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -47,7 +47,7 @@ if r["approved"]:
 | `data` | der Inhalt, mit den Änderungen des Menschen; bei Nein der ursprüngliche |
 | `edited` | Namen der geänderten Felder, leer ohne Änderung |
 | `expired` | die Frist lief ab; dann ist `approved` falsch |
-| `withdrawn` | die Freigabe wurde von außen zurückgezogen; dann ist `approved` falsch |
+| `withdrawn` | die Freigabe wurde von außen zurückgezogen; dann ist `approved` falsch. Kommt mit Punkt 3 |
 | `reason` | was der Mensch dazu geschrieben hat, oder warum zurückgezogen wurde |
 
 ### Entscheidungen
@@ -87,8 +87,12 @@ type Decision struct {
 
 - `POST /v1/approvals/{id}` nimmt zusätzlich `edits`. Die Liste der Freigaben nennt `editable` und `edits`.
 - Neue Spalten in `approvals`: `editable text[]`, `edits json`.
-- Im Core: Eine Zusage darf einen Wert tragen, und der Handler kann ihn lesen. Heute sieht nur das Gate die Zusage. Ohne
-  Wert ändert sich nichts.
+- Im Core: ein eigener Wartegrund `SuspendReview`, der nur mit einem Wert beantwortet werden kann. `review` wartet
+  wie `signal` in seinem eigenen Aufruf und nicht am Gate. Das Gate kennt nur Ja und Nein: Eine Antwort mit Wert öffnet
+  es nicht, und ein bloßes Ja gibt keinen `review` frei. Ein Nein ist bei `review` ein Ergebnis und kein Fehler, den die Bibliothek
+  am Wortlaut erkennen muss.
+- Zurückgewiesen (`400`, die Frage bleibt offen) werden auch: eine andere Art von Wert (Text wird Liste), Änderungen bei
+  einem Nein und Änderungen bei `approve()`. Ein Feld mit gleichem Inhalt zählt nicht als geändert.
 
 ### Folgen
 
@@ -98,6 +102,7 @@ type Decision struct {
 | Replay | liest die Änderungen aus der Freigabe und gibt sie wieder |
 | Migration wartender Instanzen | `edit` gehört zu den Argumenten. Ändert die neue Version die Liste, passt der Aufruf nicht mehr, und die Migration sagt das |
 | Simulation | Antworten im Szenario bekommen `edits`. Unerlaubte Felder lässt auch die Simulation nicht zu |
+| Gegenproben | Zwei je `review`: immer freigegeben, und die Änderung des Menschen geht verloren. Die zweite fällt nur auf, wenn ein Szenario etwas ändert |
 
 ## 4. Zustellung mit unklarem Ausgang
 

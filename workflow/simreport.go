@@ -274,6 +274,34 @@ func (r *simRecorder) HumanTexts(_ context.Context, session string) ([]string, e
 	return out, nil
 }
 
+// ReviewEdits is taintHistory: the fields the scenario's answers changed, read
+// from the steps that hold the question and the answer.
+func (r *simRecorder) ReviewEdits(_ context.Context, session string) ([]pgstore.ReviewEdit, error) {
+	out := []pgstore.ReviewEdit{}
+	var shown map[string]json.RawMessage
+	for _, s := range r.steps.All(session) {
+		switch s.StepType {
+		case agentloop.StepTypeSuspend:
+			var a struct{ Suspension sandbox.Suspension }
+			var p workflowApprovalPayload
+			shown = nil
+			if json.Unmarshal(s.ToolArgs, &a) == nil && json.Unmarshal(a.Suspension.Payload, &p) == nil && p.Review {
+				_ = json.Unmarshal(p.Args, &shown)
+			}
+		case agentloop.StepTypeResume:
+			var a struct{ Value reviewAnswer }
+			if shown == nil || json.Unmarshal(s.ToolArgs, &a) != nil || !a.Value.Approved {
+				continue
+			}
+			for name, v := range a.Value.Edits {
+				out = append(out, pgstore.ReviewEdit{Shown: shown[name], Edited: v})
+			}
+			shown = nil
+		}
+	}
+	return out, nil
+}
+
 // ForeignInputs is taintHistory: the start input of a webhook-origin run.
 func (r *simRecorder) ForeignInputs(context.Context, string) ([]string, error) {
 	r.mu.Lock()
@@ -434,6 +462,9 @@ func (r *simRecorder) unknownNames(sc *scenario.Scenario) (unknown, known []stri
 		// name is never a function of the sandbox; what must exist is the
 		// function behind it.
 		if role, ok := strings.CutPrefix(name, "approve:"); ok && role != "" && r.known[wfApprove] {
+			continue
+		}
+		if role, ok := strings.CutPrefix(name, "review:"); ok && role != "" && r.known[wfReview] {
 			continue
 		}
 		check(name)

@@ -539,7 +539,7 @@ type dryObserver struct{ d *dryRun }
 // waitCalls are the functions whose handlers only wait. A pack's own function
 // that waits from inside its handler may have done something first, so it is
 // not on the list and its wait cannot be proven.
-var waitCalls = map[string]bool{"wf.wait": true, "wf.signal": true, "sleep": true, "ask": true}
+var waitCalls = map[string]bool{"wf.wait": true, "wf.signal": true, wfReview: true, "sleep": true, "ask": true}
 
 func (o dryObserver) Before(_ context.Context, c sandbox.Call) (any, bool, error) {
 	if c.Index == o.d.open.Call.Index && c.Name == o.d.open.Call.Name && waitCalls[c.Name] {
@@ -775,7 +775,7 @@ func describeWait(s *sandbox.Suspension) string {
 		if json.Unmarshal(s.Payload, &p) == nil {
 			text = fmt.Sprintf("sleep for %dms", p.Ms)
 		}
-	case sandbox.SuspendApproval:
+	case sandbox.SuspendApproval, sandbox.SuspendReview:
 		var p workflowApprovalPayload
 		if json.Unmarshal(s.Payload, &p) == nil {
 			text = fmt.Sprintf("approval %s: %s", p.Func, p.Question)

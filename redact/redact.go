@@ -75,6 +75,21 @@ func New(values, placeholders []string) *Redactor {
 	return r
 }
 
+// PlaceholderIn returns a placeholder of r that s contains, or "". A host that
+// showed a person redacted text uses it to notice that the placeholder is coming
+// back as if it were the value.
+func (r *Redactor) PlaceholderIn(s string) string {
+	if r == nil {
+		return ""
+	}
+	for _, e := range r.entries {
+		if len(e.placeholder) > 0 && strings.Contains(s, string(e.placeholder)) {
+			return string(e.placeholder)
+		}
+	}
+	return ""
+}
+
 // addJSONForms registers, for every raw entry, the forms the value takes
 // inside a JSON string. The core redacts structured payloads by
 // marshalling and then calling ApplyBytes, and json.Marshal rewrites

@@ -573,6 +573,24 @@ func TestStep_RedactsJSONEscapedSecretInApprovalArgs(t *testing.T) {
 // An event is answered only by a delivery, and a delivery answers nothing
 // else: a child's output must not be able to approve a call or stand in for
 // a person's answer.
+// A review is answered with a value. A bare yes is the gate's and does not
+// pass for one, or a driver that grants everything would release it.
+func TestStep_AReviewTakesAnAnswerAndNoYes(t *testing.T) {
+	p, _ := programRig(t)
+	ev, err := startProgram(t, p, `review()`)
+	if err != nil || ev.Suspend == nil || ev.Suspend.Reason != sandbox.SuspendReview {
+		t.Fatalf("%+v %v", ev, err)
+	}
+	for _, k := range []agentloop.ResumeKind{agentloop.ResumeGranted, agentloop.ResumeDenied, agentloop.ResumeDelivered, agentloop.ResumeWoke} {
+		if _, err := p.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: ev.Suspend.Call, Kind: k}}); !errors.Is(err, agentloop.ErrNotSuspended) {
+			t.Errorf("%s answered a review: %v", k, err)
+		}
+	}
+	if _, err := p.step(t, agentloop.StepRequest{Resume: &agentloop.Resume{Call: ev.Suspend.Call, Kind: agentloop.ResumeAnswered, Value: json.RawMessage(`{"approved":true}`)}}); err != nil {
+		t.Errorf("the answer: %v", err)
+	}
+}
+
 func TestStep_ResumeKindsMatchTheirReasons(t *testing.T) {
 	w := newWorld()
 	r := suspendRig(w, `danger(); answer("x")`)

@@ -71,6 +71,31 @@ func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error
 	return out, rows.Err()
 }
 
+// ReviewEdit is one field a person changed in a review(): what they were shown
+// and what they made of it, both redacted.
+type ReviewEdit struct{ Shown, Edited json.RawMessage }
+
+// ReviewEdits returns the fields people changed in a session's approved
+// reviews.
+func (s *Store) ReviewEdits(ctx context.Context, session string) ([]ReviewEdit, error) {
+	rows, err := s.q.Query(ctx,
+		`SELECT coalesce((payload->'args'->e.key)::text, 'null'), e.value::text
+		 FROM approvals, json_each(edits) e WHERE agent_id = $1 AND status = 'approved' AND edits IS NOT NULL`, session)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: review edits of %s: %w", session, err)
+	}
+	defer rows.Close()
+	out := []ReviewEdit{}
+	for rows.Next() {
+		var shown, edited string
+		if err := rows.Scan(&shown, &edited); err != nil {
+			return nil, fmt.Errorf("pgstore: scan review edit: %w", err)
+		}
+		out = append(out, ReviewEdit{Shown: json.RawMessage(shown), Edited: json.RawMessage(edited)})
+	}
+	return out, rows.Err()
+}
+
 // ForeignInputs returns what a third party started the session with, as the
 // JSON documents they sent (none for an instance a person started). The taint
 // check treats their text as foreign: it is held apart from the first

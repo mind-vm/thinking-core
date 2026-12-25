@@ -50,6 +50,12 @@ func (b eventBuilder) Build(_ context.Context, _ agentloop.Session, _ agentloop.
 	sb.Func(sandbox.FuncSpec{Name: "readThing", Class: sandbox.Read, Handler: func(sandbox.Call) (any, error) {
 		return map[string]any{"n": b.w.hit("readThing")}, nil
 	}})
+	sb.Func(sandbox.FuncSpec{Name: "review", Class: sandbox.Read, Handler: func(c sandbox.Call) (any, error) {
+		if _, ok := c.Resolved(); ok {
+			return true, nil
+		}
+		return nil, sandbox.Suspend(sandbox.SuspendReview, sandbox.ApprovalPayload{Func: "review", Question: "ok?"})
+	}})
 	sb.Func(sandbox.FuncSpec{Name: "waitEvent", Class: sandbox.Read, Handler: func(c sandbox.Call) (any, error) {
 		if r, ok := c.Resolved(); ok && r.Kind == "delivered" {
 			var v any
