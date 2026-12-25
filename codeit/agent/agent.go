@@ -272,7 +272,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 // runContext is what codeit adds to the core's prompt.
 func (a *Agent) runContext(model config.Model) string {
 	notes := ""
-	if keepsNotes(model) {
+	if keepsNotes(model) && a.language == nil {
 		notes = fmt.Sprintf(takesNotes, a.languageName())
 	}
 	working := workingOnCode
@@ -314,7 +314,7 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 		},
 		CheckIn: func(_ context.Context, in agentloop.CheckInInput) string {
 			a.askTokens(who, m)
-			if hint := a.idle.next(in.Result); hint != "" {
+			if hint := a.idle.next(in.Result, a.language != nil); hint != "" {
 				a.streak.next() // it only looked, too
 				return hint
 			}
@@ -375,7 +375,7 @@ func (a *Agent) capabilities(m *meter, model config.Resolved, who *person) []age
 			return sandbox.InputPack(who)
 		}))
 	}
-	if keepsNotes(model.Model) {
+	if keepsNotes(model.Model) && a.language == nil {
 		caps = append(caps, pack("notes", "keep notes", func(agentloop.BuildContext) sandbox.Pack { return notesPack() }))
 	}
 	caps = append(caps,

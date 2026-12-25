@@ -109,7 +109,7 @@ func TestThePromptSpeaksOneLanguage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, bad := range []string{"JavaScript", "javascript", "readFile", "log(", "declare function", "exec("} {
+		for _, bad := range []string{"note(", "JavaScript", "javascript", "readFile", "log(", "declare function", "exec("} {
 			if strings.Contains(p, bad) {
 				t.Errorf("%s: the prompt for Python says %q", channel, bad)
 			}

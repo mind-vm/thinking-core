@@ -18,6 +18,11 @@ const takesNotes = "You are an experienced %s developer who keeps notes. Start e
 // keepsNotes: on the text channel the loop leaves the bodies of earlier
 // scripts out of the prompt, and a note with them. A promise that it can be
 // read again would be false there.
+//
+// Not in Python: a call is a whole script to the model, and at 8 of 18 points
+// it wrote a note and nothing else. Asked for comments in its place it wrote
+// hardly any, even with an example, so the prompt does not ask
+// (docs/bench/08-notes.md).
 func keepsNotes(m config.Model) bool { return m.Channel == "tool" }
 
 // notesPack is a function that does nothing. The note is in the script, and

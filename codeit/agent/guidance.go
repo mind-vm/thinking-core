@@ -30,7 +30,7 @@ const workingOnCode = "## Working on code\n\n" +
 const workingOnPython = "## Working on code\n\n" +
 	"- Read everything you need in one go. Find the places with grep, then `for path, text in read_files([\"a.go:120-200\", \"b.go:40-90\", \"c.go\"]).items(): print(path, text, sep=\"\\n\")`.\n" +
 	"- Write source code as r\"\"\"...\"\"\". Everything in it stays as you type it, so \\n is a backslash and an n, and a tab has to be a real tab, not \\t. If it contains \"\"\", use r'''...'''.\n" +
-	"- A Python file you write cannot be imported in your script. Test it with run([\"python3\", \"file.py\"]).\n" +
+	"- run([\"go\", \"test\", \"./...\"]) starts a program; there is no subprocess. A Python file you write cannot be imported in your script either, so test it with run([\"python3\", \"file.py\"]).\n" +
 	"- Once you know the cause, make the change. Several edits and the test run fit into one script.\n" +
 	"- Answer when the tests that cover the change pass.\n\n"
 

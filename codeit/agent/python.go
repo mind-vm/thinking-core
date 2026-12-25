@@ -67,9 +67,6 @@ var pythonFuncs = []thinkingcore.Func{
 		Signature: "def run(argv: list[str], cwd: str | None = None, timeout_ms: int | None = None, input: str | None = None, env: dict[str, str] | None = None) -> dict",
 		Doc: "Run a command. argv is a LIST, there is no shell, so no quoting, pipes or globs. Returns {'stdout': str, 'stderr': str, 'code': int, 'timedOut': bool}: " +
 			"a non-zero exit is returned, not raised, so check 'code'. cwd is relative to the project root, timeout_ms is 30000 by default. Needs permission per command."},
-	{Name: "note",
-		Signature: "def note(text: str) -> None",
-		Doc:       "Writes down what you now know, what is still missing, and what you do next. It does nothing else; you see it again in every later turn."},
 	{Name: "ask",
 		Signature: "def ask(question: dict) -> object",
 		Doc: "Ask the user and wait for the answer. {'type': 'confirm', 'message': str} returns a bool, {'type': 'choice', 'message': str, 'options': list[str]} the chosen option, " +
@@ -102,6 +99,7 @@ var pythonFuncs = []thinkingcore.Func{
 
 // notInPython are functions left out on purpose, each with its reason.
 var notInPython = map[string]string{
+	"note":         "leads to scripts that are nothing but a note, see keepsNotes",
 	"require":      "loads JavaScript modules",
 	"_md_links":    "behind a JavaScript module; re does it",
 	"_md_headings": "behind a JavaScript module; re does it",
