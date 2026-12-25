@@ -82,6 +82,7 @@ type Agent struct {
 	skills  []skills.Skill
 	watch   ext.ChangeWatch
 	streak  lookStreak
+	idle    idleNotes
 	changes changes
 	cache   sandbox.CallCache
 	// language and pool are nil for JavaScript.
@@ -223,6 +224,7 @@ func (a *Agent) Run(ctx context.Context, message string) (<-chan Msg, error) {
 	// What an aborted run left unchecked is not this message's business.
 	a.watch.Reset()
 	a.streak.reset()
+	a.idle.reset()
 
 	// Buffered so a burst of small chunks does not hand each one over singly.
 	out := make(chan Msg, 64)
@@ -310,8 +312,12 @@ func (a *Agent) loopConfig(ctx context.Context, model config.Resolved, m *meter,
 		AnswerCheck: func(context.Context, agentloop.AnswerCheckInput) (string, error) {
 			return a.watch.Hint(), nil
 		},
-		CheckIn: func(context.Context, agentloop.CheckInInput) string {
+		CheckIn: func(_ context.Context, in agentloop.CheckInInput) string {
 			a.askTokens(who, m)
+			if hint := a.idle.next(in.Result); hint != "" {
+				a.streak.next() // it only looked, too
+				return hint
+			}
 			if a.Mode() == ModePlan {
 				return "" // nothing may be changed, and reading is the work
 			}
@@ -350,10 +356,20 @@ func (a *Agent) wrote(ctx context.Context, rel string) {
 func (a *Agent) capabilities(m *meter, model config.Resolved, who *person) []agentloop.Capability {
 	pack := func(name, desc string, build func(agentloop.BuildContext) sandbox.Pack) agentloop.Capability {
 		return agentloop.Capability{Name: name, Description: desc, Build: func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
-			return []sandbox.Pack{build(bc)}, nil
+			return []sandbox.Pack{a.idle.watch(build(bc))}, nil
 		}}
 	}
 	caps := agentloop.DefaultCapabilities(m, model.ID)
+	for i := range caps {
+		build := caps[i].Build
+		caps[i].Build = func(bc agentloop.BuildContext) ([]sandbox.Pack, error) {
+			packs, err := build(bc)
+			for j := range packs {
+				packs[j] = a.idle.watch(packs[j])
+			}
+			return packs, err
+		}
+	}
 	if a.cfg.Attended {
 		caps = append(caps, pack("ask", "ask the user a question and wait for the answer", func(agentloop.BuildContext) sandbox.Pack {
 			return sandbox.InputPack(who)

@@ -203,7 +203,7 @@ func (l *loop) act(ctx context.Context, env *runEnv, view runView) (StepResult, 
 	}
 
 	if l.cfg.CheckIn != nil && !answered && !doneCalled && iter+1 < l.cfg.MaxIterations {
-		result.CheckIn = l.cfg.Redactor.Apply(l.cfg.CheckIn(ctx, CheckInInput{Request: req, Turn: iter + 1}))
+		result.CheckIn = l.cfg.Redactor.Apply(l.cfg.CheckIn(ctx, CheckInInput{Request: req, Turn: iter + 1, Result: resultContent}))
 	}
 
 	// The state goes to the store before the result does. A Step that fails
