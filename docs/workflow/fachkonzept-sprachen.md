@@ -1,4 +1,4 @@
-# Fachkonzept: Workflows in mehr als einer Sprache
+# Fachkonzept: Workflows in Python
 
 Stand: 25.12.2026 · Status: Vorschlag, nichts davon ist gebaut · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [ADR-0027](../adr/0027-a-workflow-is-a-program-run-of-the-agent-loop.md),
@@ -7,14 +7,25 @@ Stand: 25.12.2026 · Status: Vorschlag, nichts davon ist gebaut · Grundlage:
 
 ## 1. Ziel
 
-Die Engine soll keine Sprache kennen, sondern einen Vertrag, den jede Sprache erfüllt. JavaScript bleibt, wie es ist.
-Python (über [gpy](https://github.com/mind-vm/gpy)) kommt als zweite Sprache dazu.
+Workflows werden in Python geschrieben, ausgeführt von [gpy](https://github.com/mind-vm/gpy). JavaScript bleibt nur für
+den Übergang und bekommt ein Ende. **Zwei Sprachen auf Dauer sind nicht das Ziel.**
 
-Der Anlass sind Notebooks: Fachleute bauen dort mit einem Assistenten Abläufe in Python und probieren sie aus. Ein
-solcher Ablauf soll sich als Workflow veröffentlichen lassen, ohne in eine andere Sprache übersetzt zu werden.
+**Warum Python:**
 
-**Fertig ist es, wenn** das Leitbeispiel Rechnungsfreigabe in Python dieselben acht Szenarien besteht wie in
-JavaScript, ohne dass ein Szenario geändert wird.
+- **Leser.** Workflows gehören Fachleuten. Notebooks, in denen sie Abläufe mit einem Assistenten bauen, sind Python. Ein
+  Ablauf soll sich veröffentlichen lassen, ohne übersetzt zu werden.
+- **Grenzen von goja.** Bis zum eigenen Fork hatte ein Skript keine Speichergrenze, und tief verschachtelte Werte konnten
+  den ganzen Prozess beenden. Der Fork behebt das, muss aber gepflegt werden. Endlose Rekursion stoppt er bisher spät:
+  gemessen 20 Sekunden bei einer Grenze von 32 MB.
+- **Eigene Kontrolle.** gpy zählt Speicher und Schritte je Lauf, kann in getrennten Prozessen laufen und gehört uns.
+
+**Kein Grund** ist das Modell: In unseren Messungen schrieb es beide Sprachen gleich gut (ADR-0041).
+
+**Was dagegen spricht:** gpy ist jung und nicht unabhängig auf Sicherheit geprüft. Prüfung, Ablaufbild und Bearbeiten im
+Bild gibt es fertig nur für JavaScript.
+
+**Der Beweis:** Das Leitbeispiel Rechnungsfreigabe besteht in Python dieselben acht Szenarien wie in JavaScript, ohne
+dass ein Szenario geändert wird.
 
 ## 2. Wo die Engine heute an JavaScript hängt
 
@@ -38,17 +49,17 @@ Der letzte Punkt stört am wenigsten: Der Python-Adapter läuft schon heute **in
 
 | Nr. | Entscheidung | Warum (und was verworfen ist) |
 | --- | --- | --- |
-| **S1** | **Den Vertrag aus dem Bestand herausziehen, nichts neu bauen.** JavaScript ist die erste Implementierung und verhält sich Byte für Byte wie vorher | Die Engine ist durch viele Regeln und Tests abgesichert. Ein Neubau verlöre sie. |
+| **S1** | **Python ist das Ziel, JavaScript läuft aus.** Bis dahin verhält sich JavaScript Byte für Byte wie vorher | Dauerhaft zwei Sprachen hieße, jede Funktion, Prüfung und jedes Bild zweimal zu pflegen. |
 | **S2** | **Die Sprache steht an der Definition** (`language`, Standard `javascript`) und ist mit der Version fest | Wartende Instanzen laufen Wochen. Welche Sprache gilt, darf nie geraten werden. |
 | **S3** | **Eine Sprache je Workflow** | Gemischte Skripte hätten zwei Fehlerbilder, zwei Prüfungen und kein gemeinsames Ablaufbild. Agenten und Effekte sind ohnehin sprachneutral. |
 | **S4** | **Die Funktionen `wf.*` sind die gemeinsame Grenze.** Jede Sprache bringt nur ihren Wortschatz darüber mit | Policy, Taint, Commit und Szenarien erkennen Aufrufe an diesen Namen. Sie bleiben dadurch unverändert. |
 | **S5** | **Das Ablaufbild bleibt ein Format, die Ableitung gehört der Sprache** | Live-Stand, Abdeckung, Vergleich und Oberfläche arbeiten auf `Graph` und FlowJSON, nicht auf Quelltext. |
-| **S6** | **Bearbeiten im Bild, Blueprint und Mutationen sind freiwillig.** Fehlt eines, sagt die API das mit Grund | Sonst müsste Python am Anfang Teile nachbauen, die noch niemand braucht (allein `edits`, `apply` und `dataflow` sind rund 2.900 Zeilen). |
-| **S7** | **Die Anwendung meldet Sprachen an** (`Options.Languages`). Weder Core noch `workflow` hängen von gpy ab | Wie bei Capabilities. Der Adapter für Python liegt im Repository von gpy. |
-| **S8** | **goja im Gate bleibt vorerst** | Der tiefste Eingriff mit dem kleinsten Nutzen: Python braucht ihn nicht. Wieder aufnehmen, wenn eine Sprache an der Hülle scheitert oder deren Kosten messbar stören. |
-| **S9** | **Zwei Sprachen, keine Plugin-Schnittstelle für beliebige** | Ein Vertrag aus zwei echten Implementierungen ist geprüft, einer für gedachte ist geraten. |
+| **S6** | **Bearbeiten im Bild, Blueprint und Mutationen fehlen für Python zuerst.** Die API sagt das mit Grund | Allein `edits`, `apply` und `dataflow` sind rund 2.900 Zeilen. Was davon Kunden wirklich brauchen, wird vor dem Ende von JavaScript entschieden. |
+| **S7** | **Die Anwendung meldet Python an** (`Options.Languages`). Weder Core noch `workflow` hängen von gpy ab, solange JavaScript da ist | Der Adapter liegt im Repository von gpy. Am Ende kann Python zum Standard werden. |
+| **S8** | **goja bleibt vorerst im Gate** | Python läuft innerhalb der Sandbox, Argumente und Ergebnisse gehen weiter durch goja-Werte. Ganz weg kommt goja erst, wenn auch die Skripte der Agenten umgestellt sind. Das ist eine eigene Entscheidung. |
+| **S9** | **Die Trennstelle ist ein Übergang, keine Plugin-Schnittstelle** | Sie wird so klein wie möglich gebaut und mit JavaScript wieder entfernt. |
 
-## 4. Der Vertrag
+## 4. Die Trennstelle
 
 ```go
 // Language is what the engine needs to know about the scripts of a workflow.
@@ -70,10 +81,9 @@ type Language interface {
 }
 ```
 
-Das ist eine Skizze. Die endgültige Form entsteht beim Herausziehen in Schritt 1. Freiwillig dazu: `Blueprint`,
-`Edit` (Änderungen im Bild) und `Mutants`.
+Das ist eine Skizze, die endgültige Form entsteht in Schritt 1.
 
-**Was jede Sprache beim Ausführen garantieren muss:**
+**Was Python beim Ausführen garantieren muss:**
 
 1. **Gleicher Lauf, gleiche Aufrufe.** Uhr und Zufall kommen von der Engine, die Reihenfolge von Sets und Dicts ist
    fest. Sonst passt der Replay nicht.
@@ -83,8 +93,7 @@ Das ist eine Skizze. Die endgültige Form entsteht beim Herausziehen in Schritt 
 4. **Jeder Aufruf hat eine Stelle** (Zeile, Spalte in Bytes, im Code des Autors), auch `when()`.
 5. **Grenzen** für Speicher, Rechenzeit und Verschachtelung.
 
-Diese Punkte werden ein gemeinsamer Vertragstest, den jede Sprache besteht, wie `StepStoreContract` bei den
-Speichern.
+Diese Punkte werden Tests, die JavaScript und Python bestehen. JavaScript ist dabei der Maßstab.
 
 ## 5. So sieht ein Workflow in Python aus
 
@@ -147,46 +156,53 @@ schon** offen steht, bis dieses Konzept gebaut ist.
 | gpy | Die Stelle eines Aufrufs. Eine Host-Funktion erfährt heute nicht, aus welcher Zeile sie gerufen wurde. |
 | gpy | `flow` um das Format von `diagram.Graph` ergänzen: Abschnitte, Knotenarten, Ids und Handles aus ADR-0029 |
 | Core | Eine Sprache muss `Call.Sites` setzen können. Heute liest der Core sie aus den goja-Frames. |
-| `workflow` | Vertrag, Feld `language` samt Migration, Fehlertexte ohne Bezug auf JavaScript |
+| `workflow` | Trennstelle, Feld `language` samt Migration, Fehlertexte ohne Bezug auf JavaScript |
 | Autor-Assistent | Wortschatz und Beispiele je Sprache. Heute lernt er JavaScript. |
 
 ## 7. Schritte
 
-Jeder Schritt ist für sich nützlich und einzeln zu übernehmen.
-
-1. **Vertrag herausziehen.** Nur JavaScript, kein neues Verhalten. Beweis: alle Golden-Dateien und Szenarien
-   unverändert.
-2. **Python ausführen, nur in der Simulation.** Wortschatz, `Run`, Vertragstest. Beweis: die acht Szenarien der
-   Rechnungsfreigabe.
+1. **Trennstelle.** Nur JavaScript, kein neues Verhalten. Beweis: alle Golden-Dateien und Szenarien unverändert.
+2. **Python ausführen, nur in der Simulation.** Beweis: die acht Szenarien der Rechnungsfreigabe.
+   **Haltepunkt:** siehe unten.
 3. **Python prüfen und veröffentlichen.** Erst jetzt nimmt `PutDefinition` Python an, denn eine Prüfung, die nicht alles
-   liest, wäre eine Lücke. Beweis: dieselben End-zu-End-Tests mit Postgres und Neustart des Workers.
-4. **Ablaufbild und Live-Stand.** Beweis: Aufrufe landen auf den erwarteten Knoten, wie bei JavaScript in ADR-0029.
-5. **Assistent.** Er schreibt Workflows in der Sprache der Definition.
+   liest, wäre eine Lücke. Beweis: End-zu-End-Tests mit Postgres und Neustart des Workers.
+4. **Ablaufbild und Live-Stand.** Beweis: Aufrufe landen auf den erwarteten Knoten, wie in ADR-0029.
+5. **Assistent** schreibt neue Workflows in Python.
+6. **JavaScript beenden.**
+   - Neue Definitionen und Versionen nur noch in Python, ab der Version, die Schritt 5 enthält.
+   - Laufende Instanzen laufen in JavaScript zu Ende. Ein Wechsel mitten im Lauf ist nicht vorgesehen, weil der Replay
+     nicht passen würde.
+   - Bestehende Workflows übersetzt der Assistent. Ihre Szenarien beweisen, dass sich nichts geändert hat.
+   - Ist die letzte Instanz beendet, werden `scriptcheck`, die Ableitung aus dem JavaScript-Baum, `workflowLibJS` und die
+     Trennstelle gelöscht.
 
-**Danach, einzeln zu entscheiden:** „Als Workflow veröffentlichen“ aus einem Notebook, Bearbeiten im Bild für Python,
-goja aus dem Gate lösen.
+**Der Haltepunkt nach Schritt 2** fragt nicht mehr, welche Sprache es wird, sondern ob etwas Python aufhält:
 
-**Abbruchpunkt nach Schritt 2:** Braucht Python dort Sonderfälle in Commit, Policy oder Replay, stimmt die Grenze aus S4
-nicht. Dann wird der Vertrag geändert und nicht Python angepasst.
+- Braucht Python Sonderfälle in Commit, Policy oder Replay?
+- Ist ein Skript mit vielen Aufrufen beim Wiederholen deutlich langsamer als in JavaScript?
+- Gibt es ein Szenario, das sich in Python nicht ausdrücken lässt?
+
+Dreimal nein heißt weiter bis Schritt 6. Ein Ja wird zuerst in gpy gelöst. Erst wenn das nicht geht, endet der Versuch,
+und der Python-Teil wird entfernt.
 
 ## 8. Risiken
 
-- **Zwei Sprachen laufen auseinander.** Jede neue Funktion des Wortschatzes muss in beide. Gegenmittel ist der
-  Vertragstest: Er nennt jede Funktion, eine fehlende fällt sofort auf.
-- **Neue Version des Interpreters bei wartenden Instanzen.** Ändert gpy oder goja das Verhalten, kann der Replay
-  abweichen. Das Problem gibt es heute schon, mit gpy verdoppelt es sich. Vor Schritt 3 klären, ob die Version des
-  Interpreters an der Instanz stehen soll.
-- **Sicherheit.** gpy ist jung und nicht unabhängig geprüft. Auf Servern mit mehreren Mandanten gehören Python-Skripte
-  in die Worker-Prozesse von gpy, nicht in den Prozess der Engine.
-- **Go-Version.** gpy verlangt Go 1.27, `workflow` 1.26. Betroffen ist nur, wer Python anmeldet.
-- **Aufwand ohne Nutzer.** Bis ein Kunde Python-Workflows betreibt, ist der Nutzen angenommen. Schritt 1 und 2 zeigen
-  mit wenig Einsatz, ob der Rest lohnt.
+- **Der Übergang bleibt für immer.** Das ist das wahrscheinlichste. Gegenmittel: Schritt 6 gehört zum Vorhaben, und ab
+  Schritt 5 bekommt JavaScript keine neuen Funktionen mehr.
+- **Sicherheit.** Python-Skripte laufen auf Servern mit mehreren Mandanten in den Worker-Prozessen von gpy, nicht im
+  Prozess der Engine. Eine unabhängige Prüfung von gpy gehört vor Schritt 6.
+- **Wir tauschen Grenzen, wir verlieren sie nicht.** gpy ist nur Pythons Kern: kein PyPI, eine Auswahl der
+  Standardbibliothek. Neue Lücken finden wir, nicht eine große Gemeinschaft.
+- **Neue Version des Interpreters bei wartenden Instanzen.** Ändert gpy sein Verhalten, kann der Replay abweichen. Vor
+  Schritt 3 klären, ob die Version an der Instanz stehen soll.
+- **Go-Version.** gpy verlangt Go 1.27, `workflow` 1.26. Spätestens wenn Python Standard wird, zieht `workflow` nach.
 
 ## 9. Zu entscheiden
 
-1. **Umfang:** Empfehlung: Schritte 1 und 2 bauen, dann neu entscheiden.
-2. **Name im Wortschatz:** Empfehlung `all_of`. Alternative ist `all` mit einem Hinweis der Prüfung, dann verdeckt es
-   aber Pythons eigene Funktion.
+1. **Start:** Empfehlung: Schritte 1 und 2 bauen, dann der Haltepunkt.
+2. **Name im Wortschatz:** Empfehlung `all_of`. `all` würde Pythons eigene Funktion verdecken.
 3. **Ort des Adapters:** Empfehlung: eigenes Modul im Repository von gpy, neben `adapters/thinkingcore`.
+4. **Skripte der Agenten:** Empfehlung: später und getrennt. Python geht dort schon wahlweise (ADR-0041). Erst wenn auch
+   sie umgestellt sind, kann goja ganz aus dem Core.
 
 Wird das Konzept angenommen, hält ein ADR die Entscheidungen S1 bis S9 fest.
