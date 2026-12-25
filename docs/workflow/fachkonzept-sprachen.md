@@ -118,6 +118,8 @@ def workflow(input):
 - **Eine Funktion `workflow(input)`** statt eines Skripts mit `return` auf oberster Ebene, denn das gibt es in Python
   nicht. Konstanten und Hilfsfunktionen stehen daneben.
 - **`all_of` statt `all`**, weil `all` in Python schon etwas anderes ist. `race` bleibt.
+- **Funktionen der Anwendung** dürfen in Python anders heißen (`create_invoice` für `createInvoice`). Gate, Policy und
+  Szenarien sehen immer den Namen aus der Sandbox, deshalb passen die Szenarien unverändert.
 - **Dauern als Text** (`"2d"`), ohne `ms()`.
 - Die Prüfung verbietet wie in JavaScript, den Wortschatz umzubenennen oder weiterzureichen. Nur so zeigt das Bild, was
   läuft.
@@ -125,7 +127,7 @@ def workflow(input):
 ### Was daran schon ausprobiert ist
 
 Ein Wegwerf-Prototyp mit gpy v0.1.0 führt dieses Skript vollständig aus. Der Wortschatz ist ein Python-Modul mit rund
-120 Zeilen über den Funktionen `wf.*`. Diese waren **nachgestellt**, nicht die der Engine.
+110 Zeilen über den Funktionen `wf.*`. Diese waren **nachgestellt**, nicht die der Engine.
 
 - Sechs Fälle nach den Szenarien (unter dem Limit, genau 10.000, freigegeben, abgelehnt, Anschreiben scheitert, nicht
   bezahlt) enden richtig, mit drei bis fünf Läufen von vorn und jedem Aufruf genau einmal.
