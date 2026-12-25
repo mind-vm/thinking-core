@@ -633,6 +633,9 @@ func spawnArgs(c sandbox.Call, env wfEnv) (name string, input json.RawMessage, b
 				return "", nil, nil, fmt.Errorf("agent(%s): unknown option %q; the only one is budgetMicros", name, k)
 			}
 			f, ok := v.(float64)
+			if n, whole := v.(int64); whole { // what goja makes of 5000
+				f, ok = float64(n), true
+			}
 			if !ok || f < 0 || f != math.Trunc(f) || f > math.MaxInt64/2 {
 				return "", nil, nil, fmt.Errorf("agent(%s): budgetMicros must be a whole number of micro-dollars, 0 or more, got %v", name, v)
 			}
