@@ -1,7 +1,9 @@
 package flowstate
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -80,8 +82,12 @@ func Coverage(g *diagram.Graph, runs []scenario.Result, names []string) State {
 // runView is what one run observed of the diagram.
 type runView struct {
 	visited map[string]bool // nodes with a gated call, by the call's place
-	errored map[string]bool // those whose call failed
-	last    string          // the node of the run's last call
+	errored map[string]bool // those where a call failed
+	passed  map[string]bool // those where a call gave its result; in a loop, both
+	// raised are the ways out of a node by an error the run took, where the
+	// report says which one it was.
+	raised map[string]*diagram.Edge
+	last   string // the node of the run's last call
 	// placed is false when a call of the run could not be put on the diagram
 	// (a report without positions): then nothing can be said about what lies
 	// between the calls.
@@ -162,7 +168,7 @@ func analyse(g *diagram.Graph, ix *index, r scenario.Result) analysis {
 				if !v.errored[u] {
 					continue
 				}
-			case v.errored[u] && hasErr:
+			case v.errored[u] && !v.passed[u] && hasErr:
 				continue
 			}
 			if observed && arms != nil && !arms[e.SourceHandle] {
@@ -196,6 +202,12 @@ func analyse(g *diagram.Graph, ix *index, r scenario.Result) analysis {
 	for id := range v.visited {
 		a.definite[id] = true
 	}
+	for _, e := range v.raised {
+		if pe[e.ID] != nil {
+			a.edges[e.ID] = true
+			a.definite[e.Target] = true
+		}
+	}
 	for id, arms := range v.arms {
 		a.definite[id] = true
 		for _, e := range ix.out[id] {
@@ -208,9 +220,18 @@ func analyse(g *diagram.Graph, ix *index, r scenario.Result) analysis {
 	if len(terminal) == 0 {
 		return a
 	}
-	// connected: can the end be reached from the start without the node or
-	// edge that is left out?
-	connected := func(skipNode, skipEdge string) bool {
+	// What the run was seen at, it came to from the start, so what every way
+	// there passes is proven as well as what every way to the end does. In a
+	// loop that is all there is: a run can always reach the end past the body.
+	seenAt := make([]string, 0, len(a.definite))
+	for _, id := range ix.order {
+		if a.definite[id] && pn[id] {
+			seenAt = append(seenAt, id)
+		}
+	}
+	// connected: can the end, and everything the run was seen at, be reached
+	// from the start without the node or edge that is left out?
+	reach := func(skipNode, skipEdge string) map[string]bool {
 		seen := map[string]bool{}
 		var stack []string
 		for _, id := range ix.entries {
@@ -228,6 +249,18 @@ func analyse(g *diagram.Graph, ix *index, r scenario.Result) analysis {
 				}
 				seen[e.Target] = true
 				stack = append(stack, e.Target)
+			}
+		}
+		return seen
+	}
+	// A place this reading finds no way to proves nothing about the ways.
+	open := reach("", "")
+	seenAt = slices.DeleteFunc(seenAt, func(id string) bool { return !open[id] })
+	connected := func(skipNode, skipEdge string) bool {
+		seen := reach(skipNode, skipEdge)
+		for _, id := range seenAt {
+			if id != skipNode && !seen[id] {
+				return false
 			}
 		}
 		for _, t := range terminal {
@@ -255,10 +288,75 @@ func analyse(g *diagram.Graph, ix *index, r scenario.Result) analysis {
 	return a
 }
 
+// The errors a script can tell apart, by the names every language gives them.
+const (
+	errAgent   = "AgentError"
+	errTimeout = "WorkflowTimeout"
+)
+
+// outcome says how a call ended for the script, and with which of the named
+// errors. known is false if the call says nothing of it: starting an agent is
+// not its end, and a result that was cut cannot be read.
+func outcome(c scenario.CallEntry) (failed bool, name string, known bool) {
+	switch {
+	case failedVerdict(c.Verdict) || c.Error != "":
+		return true, "", true
+	case c.Name == "wf.spawn":
+		return false, "", false
+	case c.Name != "wf.wait":
+		return false, "", true
+	}
+	// A child that failed is the result of the wait and not its error; the
+	// library throws it afterwards.
+	var r struct {
+		TimedOut bool `json:"timedOut"`
+		Winner   *int `json:"winner"`
+		Results  []struct {
+			OK bool `json:"ok"`
+		} `json:"results"`
+	}
+	if c.ResultTruncated || json.Unmarshal(c.Result, &r) != nil {
+		return false, "", false
+	}
+	if r.TimedOut {
+		return true, errTimeout, true
+	}
+	for i, x := range r.Results {
+		if !x.OK && (r.Winner == nil || *r.Winner == i) {
+			return true, errAgent, true
+		}
+	}
+	return false, "", true
+}
+
+// raisedEdge is the way an error called name takes out of a node, nil if that
+// cannot be told: several handlers, and none that names the error.
+func raisedEdge(out []*diagram.Edge, name string) *diagram.Edge {
+	var named, rest []*diagram.Edge
+	for _, e := range out {
+		switch {
+		case !isErrEdge(e):
+		case name != "" && strings.Contains(e.Label, name):
+			named = append(named, e)
+		case strings.Contains(e.Label, errAgent) || strings.Contains(e.Label, errTimeout):
+			// It is for the other one.
+		default:
+			rest = append(rest, e)
+		}
+	}
+	switch {
+	case len(named) > 0:
+		return named[0] // the first handler that fits gets it
+	case len(rest) == 1:
+		return rest[0]
+	}
+	return nil
+}
+
 // viewOf reads a run's report: which nodes its calls were in and which ways
 // its when() calls decided.
 func viewOf(g *diagram.Graph, ix *index, r scenario.Result) runView {
-	v := runView{visited: map[string]bool{}, errored: map[string]bool{}, arms: map[string]map[string]bool{}, placed: true}
+	v := runView{visited: map[string]bool{}, errored: map[string]bool{}, passed: map[string]bool{}, raised: map[string]*diagram.Edge{}, arms: map[string]map[string]bool{}, placed: true}
 	// The report may list a call more than once (a script that was run again
 	// after a wait); one account per (Seq, Index) is what happened.
 	last := map[key]scenario.CallEntry{}
@@ -303,8 +401,17 @@ func viewOf(g *diagram.Graph, ix *index, r scenario.Result) runView {
 		}
 		v.visited[id] = true
 		v.last = id
-		if failedVerdict(c.Verdict) || c.Error != "" {
+		switch failed, name, known := outcome(c); {
+		case !known && c.Name == "wf.wait":
+			v.errored[id], v.passed[id] = true, true // either way
+		case !known:
+		case !failed:
+			v.passed[id] = true
+		default:
 			v.errored[id] = true
+			if e := raisedEdge(ix.out[id], name); e != nil {
+				v.raised[e.ID] = e
+			}
 		}
 	}
 	for _, b := range r.Branches {
