@@ -352,6 +352,9 @@ func (e *Engine) editDiagramTx(ctx context.Context, tx pgx.Tx, tenantID string, 
 		work.Agents = base.Agents
 	}
 
+	if err := editable(work); err != nil {
+		return DiagramEditResult{}, err
+	}
 	agentDefs, err := simAgentDefs(ctx, tx, tenantID, work)
 	if err != nil {
 		return DiagramEditResult{}, err

@@ -513,6 +513,12 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 			// identifier, so a script cannot write the log itself.
 			_ = rt.Set("__wfBranchBegin", func() { st.resetBranches() })
 			_ = rt.Set("__wfBranch", func(label string, value bool) {
+				if sites := s.GivenCallSites(); sites != nil {
+					if len(sites) > 0 {
+						st.addBranch(branchHit{line: sites[0].Line, col: sites[0].Col, label: label, value: value})
+					}
+					return
+				}
 				st.noteBranch(rt.CaptureCallStack(branchFrames, nil), label, value)
 			})
 			// version() is ungated for the same reason as the two above, and is

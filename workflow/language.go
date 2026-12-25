@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mind-vm/thinking-core/agentloop"
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
@@ -30,8 +31,12 @@ type Language interface {
 	Signals(code string) ([]string, error)
 	// Program is what the loop runs for the author's code. The run's state
 	// holds the workflow's input under "input", and the output is what the
-	// program gives to answer(), as JSON.
+	// program gives to answer(), as JSON. The first line of the program is not
+	// the author's and the second is their first: AuthorSites counts on it.
 	Program(code string) string
+	// Diagram draws the script (diagram.Draw). The runtime has to report calls,
+	// with sandbox.SetCallSites, at the positions given there.
+	Diagram(code string, o diagram.Options) (*diagram.Graph, error)
 	// Scripts runs a program on the sandbox; nil is the loop's own JavaScript.
 	// Of its methods only Run matters. The loop composes a prompt for every
 	// run, so Protocol and API are called too, but no model reads them.
@@ -56,8 +61,11 @@ func (javaScript) Check(code string, agents map[string]bool) error {
 }
 
 func (javaScript) Signals(code string) ([]string, error) { return scriptcheck.Signals(code) }
-func (javaScript) Program(code string) string            { return wrapWorkflow(code) }
-func (javaScript) Scripts() agentloop.Language           { return nil }
+func (javaScript) Diagram(code string, o diagram.Options) (*diagram.Graph, error) {
+	return diagram.Generate(code, o)
+}
+func (javaScript) Program(code string) string  { return wrapWorkflow(code) }
+func (javaScript) Scripts() agentloop.Language { return nil }
 
 // languageOf finds the language a definition is written in. It never guesses:
 // a script run as the wrong language fails late and with a message about the

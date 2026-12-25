@@ -102,12 +102,14 @@ type pendingExit struct {
 	arg   ast.Expression
 	cont  *ast.CallExpression
 	throw bool
+	stmt  *Stmt // of Draw, instead of st, arg and cont
 }
 
 // runAcc collects consecutive statements that call something the diagram has
 // no name for, so a stretch of plain code is one box, not one per line.
 type runAcc struct {
 	first, last ast.Statement
+	span        Span // of Draw, instead of first and last
 	calls       []string
 }
 
@@ -295,16 +297,22 @@ func (b *builder) addEdge(e end, to *Node, back bool) {
 // newNode adds a node after the open ends and leaves its "out" open. Kinds
 // with other ways out (branch, approval, end) set b.cur themselves.
 func (b *builder) newNode(kind, name, label string, from, to file.Idx, data map[string]any) *Node {
+	n := b.addNode(kind, name, label, b.srcOf(from, to), data)
+	b.g.starts[n.ID] = b.offset(from)
+	return n
+}
+
+// addNode is newNode for a place that is not one of the parser's.
+func (b *builder) addNode(kind, name, label string, src Src, data map[string]any) *Node {
 	if data == nil {
 		data = map[string]any{}
 	}
 	data["label"] = label
 	data["stage"] = b.stage
-	data["src"] = b.srcOf(from, to)
+	data["src"] = src
 	n := &Node{ID: b.nodeID(kind, name), Type: kind, Data: data, Layout: &Layout{Order: b.order}}
 	b.g.Nodes = append(b.g.Nodes, n)
 	b.byID[n.ID] = n
-	b.g.starts[n.ID] = b.offset(from)
 	if kind != kindCode || data["function"] != nil {
 		b.sig++
 	}

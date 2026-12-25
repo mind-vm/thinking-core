@@ -9,6 +9,7 @@ import (
 
 	"github.com/mind-vm/thinking-core/agentloop"
 	"github.com/mind-vm/thinking-core/sandbox"
+	"github.com/mind-vm/thinking-core/workflow/diagram"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
 )
 
@@ -24,8 +25,11 @@ func (u upper) Check(code string, agents map[string]bool) error {
 	return javaScript{}.Check(u.js(code), agents)
 }
 func (u upper) Signals(code string) ([]string, error) { return javaScript{}.Signals(u.js(code)) }
-func (u upper) Program(code string) string            { return "PROGRAM\n" + code }
-func (u upper) Scripts() agentloop.Language           { return upperScripts{u} }
+func (u upper) Diagram(code string, o diagram.Options) (*diagram.Graph, error) {
+	return javaScript{}.Diagram(u.js(code), o)
+}
+func (u upper) Program(code string) string  { return "PROGRAM\n" + code }
+func (u upper) Scripts() agentloop.Language { return upperScripts{u} }
 
 type upperScripts struct{ u upper }
 
@@ -65,7 +69,7 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	if r := rep.Runs[0]; r.Expect == nil || !r.Expect.Passed {
 		t.Errorf("%+v %+v", r, r.Expect)
 	}
-	if b := rep.Runs[0].Branches; len(b) != 1 || b[0].Label != "named" || !b[0].Value {
+	if b := rep.Runs[0].Branches; len(b) != 1 || b[0].Label != "named" || !b[0].Value || b[0].Line != 1 {
 		t.Errorf("branches %+v", b)
 	}
 	if runs != 2 { // it waits once for the agent, then runs again from the top
@@ -82,7 +86,7 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	}
 }
 
-func TestOtherLanguagesAreNotDrawnOrProposed(t *testing.T) {
+func TestOtherLanguagesAreNotEditedOrProposed(t *testing.T) {
 	runs := 0
 	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
 	def := Definition{ID: "w", Kind: KindWorkflow, Language: "upper", Code: `RETURN 1;`}
@@ -92,8 +96,11 @@ func TestOtherLanguagesAreNotDrawnOrProposed(t *testing.T) {
 	if err := CheckDefinition(def); err == nil || !strings.Contains(err.Error(), "it knows: javascript") {
 		t.Errorf("check without the language: %v", err)
 	}
-	if _, err := DiagramOf(o, def, nil); !errors.Is(err, ErrInvalidDefinition) {
-		t.Errorf("diagram: %v", err)
+	if g, err := DiagramOf(o, def, nil); err != nil || len(g.Nodes) != 1 {
+		t.Errorf("diagram: %v %v", g, err)
+	}
+	if _, err := DiagramOf(Options{}, def, nil); !errors.Is(err, ErrInvalidDefinition) {
+		t.Errorf("diagram without the language: %v", err)
 	}
 	if _, err := BlueprintOf(o, def, nil); !errors.Is(err, ErrInvalidDefinition) {
 		t.Errorf("blueprint: %v", err)

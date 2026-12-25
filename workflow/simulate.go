@@ -540,11 +540,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	}
 	if def.Kind == KindWorkflow {
 		res.Stages = rec.stages()
-		if inJavaScript(def) {
-			res.Branches = wfStage.branchEntries(def.Code)
-		} else {
-			res.Branches = wfStage.branchLabels()
-		}
+		res.Branches = wfStage.branchEntries(def.Code)
 		if res.Status == scenario.StatusCompleted && json.Valid([]byte(answer)) {
 			// The program's return value, as the engine stores it in
 			// agents.output; the same text is also the answer.
