@@ -27,6 +27,25 @@ Three probes of 24, 45 and 36 such points, each under two minutes.
   it, and too few to prove it. (Two solutions count that my check first refused
   over wording.)
 
+## A reason or an example adds nothing
+
+2026-12-25, GLM-5.3 Flash. With the hint in codeit's prompt, runs still open
+files one after another whose paths they knew. 22 recorded points of that kind,
+all before the run's first edit, each asked once with three prompts (446k
+tokens, 13 seconds). Counted was the text a script shows that the run went on to
+look at before its first edit ("useful"), and text it never looked at.
+
+| prompt | useful chars | never looked at | places per script | scripts that failed |
+|---|---:|---:|---:|---:|
+| as it is | 7117 | 650 | 1.50 | 3 |
+| hint with its reason (each script resends the conversation) | 7106 | 366 | 1.36 | 1 |
+| example with four places at `readFiles` | 7129 | 980 | 1.41 | 1 |
+
+Better at 7 and 8 points, worse at 6 and 7: no difference. The rule set
+beforehand asked for 30% more useful text, so the prompt stays as it is and the
+second round was not run. The points lie early in a run, at small contexts;
+later ones were not tested.
+
 ## Dropped
 
 - **`writeFiles({path: content})`:** offered in nine runs, used in none. The model
