@@ -153,6 +153,16 @@ most 256 KiB, and `MaxCallsPerScript` defaults to 500 (a definition can lower
 it; `continueAsNew` is the way past it). The input is any JSON and is
 `input` in the script.
 
+**Language.** `"language"` is what `code` is written in; without it, JavaScript. A
+host adds others with `Options.Languages`, the same for every process that
+publishes, simulates or runs workflows. Python comes from
+[`gpy/adapters/workflow`](https://github.com/mind-vm/gpy/tree/main/adapters/workflow)
+and is where workflows are going ([ADR-0042](../docs/adr/0042-workflows-move-to-python.md)).
+A Python workflow can be published, run, simulated and moved between versions.
+Its diagram, live state, coverage and proposals are missing so far, and the
+engine says so when asked. An instance never changes its language, and a worker
+that does not know the language leaves the instance to the others.
+
 **Builtins.** All are synchronous: there is no `await`, and no `call()`.
 
 | Call | Does |

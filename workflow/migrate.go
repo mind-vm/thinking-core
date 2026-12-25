@@ -235,8 +235,8 @@ func judgeable(ag Agent, spec MigrationSpec, to Definition) *MigrationResult {
 // storedScript is the text a run keeps of its script: the wrapped code, redacted
 // as every stored step is. The proof runs it and the apply stores it, so the
 // two cannot differ.
-func (e *Engine) storedScript(to Definition) string {
-	return e.opts.Redactor.Apply(wrapWorkflow(to.Code))
+func (e *Engine) storedScript(lang Language, to Definition) string {
+	return e.opts.Redactor.Apply(lang.Program(to.Code))
 }
 
 // planMigration is the dry run of one waiting instance against the code of to.
@@ -248,12 +248,23 @@ func (e *Engine) planMigration(ctx context.Context, q pgstore.Querier, ag Agent,
 	store := e.store.On(q)
 	res := MigrationResult{InstanceID: ag.ID, Version: ag.Version}
 	open := ag.Suspension
+	from, err := loadDefinition(ctx, q, ag.TenantID, ag.DefinitionID, ag.DefinitionVersion)
+	if err != nil {
+		return res, err
+	}
+	if from.Language != to.Language {
+		return skipped(ag.ID, fmt.Sprintf("version %d is written in another language; it ends on version %d", to.Version, from.Version)), nil
+	}
+	lang, err := languageOf(&e.opts, to)
+	if err != nil {
+		return res, invalidf("definition %s: %v", to.ID, err)
+	}
 
 	run, err := store.RunSteps(ctx, ag.ID, ag.RunID)
 	if err != nil {
 		return res, err
 	}
-	steps, why := dryRunSteps(run, open, e.storedScript(to))
+	steps, why := dryRunSteps(run, open, e.storedScript(lang, to))
 	if why != "" {
 		return skipped(ag.ID, why), nil
 	}
@@ -294,6 +305,7 @@ func (e *Engine) planMigration(ctx context.Context, q pgstore.Querier, ag Agent,
 	opts := e.opts
 	opts.TracerProvider = nil
 	l := buildLoop(&opts, ag, to, loopEnv{
+		scripts:  lang.Scripts(),
 		client:   refusingLLM{},
 		sessions: sessions,
 		steps:    overlay,
@@ -336,10 +348,6 @@ func (e *Engine) planMigration(ctx context.Context, q pgstore.Querier, ag Agent,
 	}
 	dr.judge(&res, e, out, runErr, ctx.Err())
 	if res.Outcome == MigrationMigratable {
-		from, err := loadDefinition(ctx, q, ag.TenantID, ag.DefinitionID, ag.DefinitionVersion)
-		if err != nil {
-			return res, err
-		}
 		if div, reason := webhookSignalDropped(from, to, open); div != nil {
 			res.Outcome, res.Reason, res.At, res.replay = MigrationDivergent, reason, div, nil
 		}

@@ -44,7 +44,7 @@ type Options struct {
 	Effects map[string]workflow.Effect
 
 	// Languages are what a workflow may be written in besides JavaScript
-	// (workflow.Options.Languages); so far only simulate runs them.
+	// (workflow.Options.Languages).
 	Languages map[string]workflow.Language
 
 	// Authoring opts the served engine into the assistant of ADR-0034: its
@@ -164,11 +164,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "tenant":
 		err = runTenant(ctx, args[1:], stdout, stderr)
 	case "definition":
-		err = runDefinition(ctx, args[1:], stdout, stderr)
+		err = runDefinition(ctx, args[1:], stdout, stderr, opts)
 	case "kill":
 		err = runKill(ctx, args[1:], stdout, stderr)
 	case "check":
-		err = runCheck(args[1:], stdout, stderr)
+		err = runCheck(args[1:], stdout, stderr, opts)
 	case "diagram":
 		if len(args) > 1 && args[1] == "edit" {
 			return runDiagramEdit(ctx, args[2:], stdout, stderr, opts)
@@ -190,7 +190,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts Opti
 	case "signal":
 		err = runSignal(ctx, args[1:], opts.Stdin, stdout, stderr)
 	case "migrate-instances":
-		err = runMigrateInstances(ctx, args[1:], stdout, stderr)
+		err = runMigrateInstances(ctx, args[1:], stdout, stderr, opts)
 	case "shadow":
 		err = runShadow(ctx, args[1:], stdout, stderr, opts)
 	case "replay":
@@ -291,7 +291,7 @@ func newAdminEngine(ctx context.Context, opts Options, proposing bool, packs str
 		}
 	}
 	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: authoring})
+		Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages, Authoring: authoring})
 	if err != nil {
 		pool.Close()
 		return nil, nil, err
@@ -361,7 +361,7 @@ type definitionFile struct {
 	WatchCount int `json:"watch_count"`
 }
 
-func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) error {
 	if len(args) > 0 && args[0] == "unwatch" {
 		return runUnwatch(ctx, args[1:], stdout, stderr)
 	}
@@ -381,7 +381,7 @@ func runDefinition(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
-	eng, closeFn, err := adminEngine(ctx)
+	eng, closeFn, err := adminEngineWith(ctx, Options{Languages: opts.Languages})
 	if err != nil {
 		return err
 	}
@@ -445,7 +445,7 @@ func parseDefinitionFile(raw []byte, path, dir string) (workflow.Definition, err
 // runCheck checks a workflow definition without a database, so a script can
 // be linted before it is published. Naming an agent that does not exist is not
 // found here: only a publish knows the tenant's definitions.
-func runCheck(args []string, stdout, stderr io.Writer) error {
+func runCheck(args []string, stdout, stderr io.Writer, opts Options) error {
 	fs := newFlags("check", stderr)
 	file := fs.String("file", "", "definition JSON file")
 	if err := fs.Parse(args); err != nil {
@@ -461,7 +461,7 @@ func runCheck(args []string, stdout, stderr io.Writer) error {
 	if def.Kind != workflow.KindWorkflow {
 		return fmt.Errorf("%s is an agent definition; check is for workflows (kind \"workflow\")", *file)
 	}
-	if err := workflow.CheckDefinition(def); err != nil {
+	if err := workflow.CheckDefinitionWith(workflow.Options{Languages: opts.Languages}, def); err != nil {
 		return fmt.Errorf("%s: %w", *file, err)
 	}
 	fmt.Fprintf(stdout, "%s: ok (the agents it names are checked when it is published)\n", *file)
@@ -545,7 +545,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, opts
 		}
 	}
 
-	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: authoring,
+	eo := workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages, Authoring: authoring,
 		PhaseTimeout: *phaseTimeout, PhaseWindow: *phaseWindow, JobTimeout: *jobTimeout, RescueStuckJobsAfter: *rescueAfter}
 	if work {
 		client, err := llm.NewOpenAI(llm.ConfigFromEnv())

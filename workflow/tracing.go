@@ -123,7 +123,7 @@ func (e *Engine) startPhase(ctx context.Context, ag Agent) (context.Context, tra
 
 var outcomeNames = map[phaseOutcome]string{
 	outContinue: "continue", outFinished: "finished", outFenced: "fenced",
-	outRetry: "retry", outSnooze: "snooze", outStop: "stop",
+	outRetry: "retry", outSnooze: "snooze", outStop: "stop", outElsewhere: "elsewhere",
 }
 
 func (e *Engine) endPhase(span trace.Span, out phaseOutcome, err error) {

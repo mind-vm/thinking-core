@@ -118,7 +118,7 @@ func runDiagramEdit(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 	}
 
-	wopts := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	wopts := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages}
 	dopts := workflow.DiagramOptions(wopts, d, agentDefinitions(d, dirDefs))
 	g, err := workflow.DiagramOf(wopts, d, agentDefinitions(d, dirDefs))
 	if err != nil {

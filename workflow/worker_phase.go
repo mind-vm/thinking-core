@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,7 +72,13 @@ const (
 	outRetry
 	outSnooze
 	outStop
+	// outElsewhere: this worker cannot run the agent, another one may.
+	outElsewhere
 )
+
+// elsewhereDelay is how long an agent this worker cannot run waits before any
+// worker looks at it again.
+const elsewhereDelay = 15 * time.Second
 
 // maxFences bounds how often one job reloads an agent that keeps changing
 // under it before it gives the agent back to the queue.
@@ -104,6 +111,8 @@ func (e *Engine) work(ctx context.Context, job *river.Job[PhaseArgs]) error {
 			return nil
 		case outSnooze:
 			return river.JobSnooze(0)
+		case outElsewhere:
+			return river.JobSnooze(elsewhereDelay)
 		default:
 			if job != nil && job.Attempt >= job.MaxAttempts {
 				// River discards the job after this return and nothing
@@ -321,11 +330,22 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		return outRetry, err
 	}
 
+	lang, err := languageOf(&e.opts, def)
+	if err != nil {
+		// Not the instance's fault and not this worker's to fail: another
+		// worker, or the next build of this one, knows the language.
+		if _, seen := e.warned.LoadOrStore("language\x00"+def.ID+"\x00"+strconv.Itoa(def.Version), true); !seen {
+			e.log.Error("workflow: this worker cannot run a definition; its instances wait for one that can",
+				"definition", def.ID, "version", def.Version, "error", err)
+		}
+		return outElsewhere, nil
+	}
+
 	// A fresh Phase every time: one that was flushed cannot be flushed
 	// again, and one that was dropped carries sequence numbers of steps
 	// that never existed.
 	phase := e.store.BeginPhase()
-	l, stage := e.loopFor(ag, def, phase)
+	l, stage := e.loopFor(ag, def, lang, phase)
 	// Only an instance's calls go on its feed: an agent's script is the
 	// model's, and its positions mean nothing to a diagram.
 	var feed *callFeed
@@ -355,7 +375,7 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 				// without a Script would start an agent run in a session of
 				// program runs, which would read their steps (the children's
 				// outputs among them) as its own history.
-				req.Script = wrapWorkflow(def.Code)
+				req.Script = lang.Program(def.Code)
 				// The commit below pins run_version to the definition version
 				// as this run starts, but the script runs before that commit.
 				// The loop built above holds the number of the run that just
@@ -363,7 +383,7 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 				// otherwise version() would read the old run's number in the
 				// first phase and the new one in every later phase.
 				ag.RunVersion = ag.DefinitionVersion
-				l, stage = e.loopFor(ag, def, phase)
+				l, stage = e.loopFor(ag, def, lang, phase)
 			}
 			if state != nil {
 				req.InitialState = json.RawMessage(*state)

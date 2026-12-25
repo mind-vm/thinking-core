@@ -18,7 +18,7 @@ import (
 type upper struct{ runs *int }
 
 func (upper) js(code string) string {
-	return strings.NewReplacer("STAGE", "stage", "AGENT", "agent", "WHEN", "when", "RETURN", "return").Replace(code)
+	return strings.NewReplacer("STAGE", "stage", "AGENT", "agent", "WHEN", "when", "SIGNAL", "signal", "RETURN", "return").Replace(code)
 }
 func (u upper) Check(code string, agents map[string]bool) error {
 	return javaScript{}.Check(u.js(code), agents)
@@ -82,21 +82,114 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	}
 }
 
-// There is no column for the language yet, so a stored script would be run as
-// JavaScript by the next worker.
-func TestOtherLanguagesAreNotStoredOrDrawn(t *testing.T) {
-	def := Definition{ID: "w", Kind: KindWorkflow, Language: "python", Code: `return 1;`}
-	if err := CheckDefinition(def); err == nil || !strings.Contains(err.Error(), "only be simulated") {
+func TestOtherLanguagesAreNotDrawnOrProposed(t *testing.T) {
+	runs := 0
+	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
+	def := Definition{ID: "w", Kind: KindWorkflow, Language: "upper", Code: `RETURN 1;`}
+	if err := CheckDefinitionWith(o, def); err != nil {
 		t.Errorf("check: %v", err)
 	}
-	if _, err := DiagramOf(Options{}, def, nil); !errors.Is(err, ErrInvalidDefinition) {
+	if err := CheckDefinition(def); err == nil || !strings.Contains(err.Error(), "it knows: javascript") {
+		t.Errorf("check without the language: %v", err)
+	}
+	if _, err := DiagramOf(o, def, nil); !errors.Is(err, ErrInvalidDefinition) {
 		t.Errorf("diagram: %v", err)
 	}
-	if _, err := BlueprintOf(Options{}, def, nil); !errors.Is(err, ErrInvalidDefinition) {
+	if _, err := BlueprintOf(o, def, nil); !errors.Is(err, ErrInvalidDefinition) {
 		t.Errorf("blueprint: %v", err)
 	}
+	if _, err := CheckProposal(context.Background(), o, CheckInput{Definition: def}); !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), "cannot be proposed") {
+		t.Errorf("proposal: %v", err)
+	}
 	def.Language = LanguageJavaScript
+	def.Code = `return 1;`
 	if err := CheckDefinition(def); err != nil {
 		t.Errorf("javascript by name: %v", err)
+	}
+}
+
+func TestPublishInAnotherLanguage(t *testing.T) {
+	ctx := context.Background()
+	runs := 0
+	r := newRig(t, func(opt *Options) {
+		opt.Languages = map[string]Language{"upper": upper{&runs}}
+	})
+	put := func(language, code string) Definition {
+		t.Helper()
+		d, err := r.eng.PutDefinition(ctx, r.tenant.ID, Definition{ID: "w", Kind: KindWorkflow, Language: language, Code: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	code := `STAGE("one"); const p = SIGNAL("go"); RETURN { n: p.n, v: 1 };`
+	put("upper", code)
+	put("upper", strings.Replace(code, "v: 1", "v: 2", 1))
+	put(LanguageJavaScript, `stage("one"); const p = signal("go"); return { n: p.n, v: 3 };`)
+	for v, want := range map[int]string{1: "upper", 2: "upper", 3: ""} {
+		d, err := r.eng.GetDefinition(ctx, r.tenant.ID, "w", v)
+		if err != nil || d.Language != want || len(d.Signals) != 1 {
+			t.Errorf("version %d: %q %v %v", v, d.Language, d.Signals, err)
+		}
+	}
+	for language, want := range map[string]string{"upper": "nobody", "klingon": "it knows: javascript, upper"} {
+		if _, err := r.eng.PutDefinition(ctx, r.tenant.ID, Definition{ID: "x", Kind: KindWorkflow, Language: language, Code: `AGENT("nobody");`}); !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", language, err)
+		}
+	}
+
+	// A worker that does not know the language leaves the instance alone.
+	var ids []string
+	for range 2 {
+		ids = append(ids, r.startInstanceOf("w", 1).ID)
+	}
+	other := newEngine(t, r.pool, r.llm, nil)
+	if err := other.StartWorker(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snoozed := func() bool {
+		var n int
+		if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM river_job WHERE kind = 'agent_phase' AND state = 'scheduled'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 2
+	}
+	eventually(t, "the jobs to wait for another worker", wait, snoozed)
+	if err := other.StopAndCancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.agent(ids[0]); a.Status == StatusFailed || runs != 0 {
+		t.Fatalf("%s, %d runs", a.Status, runs)
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE river_job SET scheduled_at = now() WHERE state = 'scheduled'`); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	for _, id := range ids {
+		r.waitStatus(id, StatusWaiting, wait)
+	}
+
+	// An instance moves to another version of its language, never to another
+	// language.
+	for to, want := range map[int]string{3: MigrationSkipped, 2: MigrationMigratable} {
+		res, err := r.eng.MigrateInstances(ctx, r.tenant.ID, MigrationSpec{Definition: "w", From: 1, To: to, Instances: ids[:1], DryRun: true, By: Actor{Name: "ops", Admin: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res[0]; string(got.Outcome) != want {
+			t.Errorf("to version %d: %+v", to, got)
+		}
+	}
+	if _, err := r.eng.MigrateInstances(ctx, r.tenant.ID, MigrationSpec{Definition: "w", From: 1, To: 2, Instances: ids[:1], By: Actor{Name: "ops", Admin: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		if _, err := r.eng.Signal(ctx, r.tenant.ID, SignalSpec{InstanceID: id, Name: "go", Payload: json.RawMessage(`{"n": 7}`)}); err != nil {
+			t.Fatal(err)
+		}
+		a := r.waitStatus(id, StatusCompleted, wait)
+		if want := []string{`{"n":7,"v":2}`, `{"n":7,"v":1}`}[i]; a.Output == nil || *a.Output != want {
+			t.Errorf("instance %d: %v", i, a.Output)
+		}
 	}
 }

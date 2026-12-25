@@ -88,15 +88,14 @@ type loopEnv struct {
 	// the metered one. A host can bind any function to that name, so the name
 	// alone never frees it. nil is not tracked (production).
 	ownAI *atomic.Bool
-	// scripts runs a workflow that is not JavaScript; nil is JavaScript. The
-	// engine leaves it nil, as it stores no other workflow.
+	// scripts runs a workflow that is not JavaScript; nil is JavaScript.
 	scripts agentloop.Language
 }
 
 // loopFor builds the loop for one phase of one agent. It is built per phase,
 // not per engine: every phase has its own buffered stores, and the model
 // client, the policy and the capabilities depend on the agent and its tenant.
-func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentloop.Loop, *effectStage) {
+func (e *Engine) loopFor(ag Agent, def Definition, lang Language, phase *pgstore.Phase) (agentloop.Loop, *effectStage) {
 	// Effects stage into this phase's buffer and are written by its commit.
 	// Their cache records wait for the same commit: a record that outlived a
 	// rolled-back phase would answer the re-run from the cache, and the
@@ -117,6 +116,7 @@ func (e *Engine) loopFor(ag Agent, def Definition, phase *pgstore.Phase) (agentl
 	// with it too.
 	phase.DeferPuts(func(name string) bool { _, ok := e.opts.Effects[name]; return ok || wfStaged[name] })
 	env := loopEnv{
+		scripts:  lang.Scripts(),
 		client:   e.llmFor(ag, def),
 		sessions: phase,
 		steps:    phase,

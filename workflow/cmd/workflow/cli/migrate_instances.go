@@ -34,7 +34,7 @@ func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 // runMigrateInstances goes straight through the engine like the other
 // administrative commands: whoever holds the database URL holds more than the
 // tenant token the API route asks for.
-func runMigrateInstances(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runMigrateInstances(ctx context.Context, args []string, stdout, stderr io.Writer, opts Options) error {
 	fs := newFlags("migrate-instances", stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, migrateInstancesUsage); fs.PrintDefaults() }
 	tenant := fs.String("tenant", "", "tenant id")
@@ -51,7 +51,7 @@ func runMigrateInstances(ctx context.Context, args []string, stdout, stderr io.W
 	if *tenant == "" || *wf == "" || *from <= 0 || *to <= 0 || fs.NArg() != 0 || *dry == *apply {
 		return errors.New(migrateInstancesUsage[:len(migrateInstancesUsage)-len("\nflags:\n")])
 	}
-	eng, closeFn, err := adminEngine(ctx)
+	eng, closeFn, err := adminEngineWith(ctx, Options{Languages: opts.Languages})
 	if err != nil {
 		return err
 	}

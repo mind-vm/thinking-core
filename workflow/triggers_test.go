@@ -22,7 +22,7 @@ func TestCheckTriggers_AcceptsAndNormalizes(t *testing.T) {
 		{Name: "hourly", Schedule: "@hourly", TZ: "Europe/Berlin", Overlap: "allow", Missed: "skip", Input: json.RawMessage(`{ "b":1, "a":2 }`)},
 		{Name: "every5", Schedule: "@every 5m"},
 	}}}
-	if err := checkTriggers(&d); err != nil {
+	if err := checkTriggers(&d, javaScript{}); err != nil {
 		t.Fatal(err)
 	}
 	c := d.Triggers.Cron
@@ -66,18 +66,18 @@ func TestCheckTriggers_Refusals(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			d := Definition{ID: "w", Kind: c.kind, Triggers: c.t}
-			err := checkTriggers(&d)
+			err := checkTriggers(&d, javaScript{})
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want one mentioning %q", err, c.want)
 			}
 		})
 	}
 	notDeclared := Definition{ID: "w", Kind: KindWorkflow, Code: `return signal("paid");`, Triggers: Triggers{Webhook: &WebhookTrigger{Signals: []string{"paid", "refunded"}}}}
-	if err := checkTriggers(&notDeclared); err == nil || !strings.Contains(err.Error(), `"refunded"`) || !strings.Contains(err.Error(), "declared: paid") {
+	if err := checkTriggers(&notDeclared, javaScript{}); err == nil || !strings.Contains(err.Error(), `"refunded"`) || !strings.Contains(err.Error(), "declared: paid") {
 		t.Errorf("a signal the code never waits for: %v", err)
 	}
 	ok := Definition{ID: "w", Kind: KindWorkflow, Code: `return signal("paid");`, Triggers: Triggers{Webhook: &WebhookTrigger{Start: true, Signals: []string{"paid"}}}}
-	if err := checkTriggers(&ok); err != nil {
+	if err := checkTriggers(&ok, javaScript{}); err != nil {
 		t.Errorf("a webhook trigger is refused: %v", err)
 	}
 }

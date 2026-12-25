@@ -371,6 +371,7 @@ type definitionJSON struct {
 	Limits            workflow.Limits    `json:"limits"`
 	Pricing           json.RawMessage    `json:"pricing,omitempty"`
 	Code              string             `json:"code,omitempty"`
+	Language          string             `json:"language,omitempty"`
 	CodeHash          string             `json:"code_hash,omitempty"`
 	Agents            map[string]int     `json:"agents,omitempty"`
 	CreatedAt         time.Time          `json:"created_at"`
@@ -405,7 +406,7 @@ func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, definitionJSON{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Model: d.Model,
 		SystemPrompt: d.SystemPrompt, Packs: packs, AllowIrreversible: irreversible, Limits: d.Limits, Pricing: d.Pricing,
-		Code: d.Code, CodeHash: d.CodeHash, Agents: d.Agents, CreatedAt: d.CreatedAt,
+		Code: d.Code, Language: d.Language, CodeHash: d.CodeHash, Agents: d.Agents, CreatedAt: d.CreatedAt,
 		WatchCount: d.WatchCount, WatchCompleted: d.WatchCompleted, WatchEndedAt: d.WatchEndedAt, RetiredAt: d.RetiredAt, Triggers: triggersOut(d.Triggers)})
 }
 
@@ -432,6 +433,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		Kind              string            `json:"kind"`
 		Description       string            `json:"description"`
 		Code              string            `json:"code"`
+		Language          string            `json:"language"`
 		Agents            []string          `json:"agents"`
 		Model             string            `json:"model"`
 		SystemPrompt      string            `json:"system_prompt"`
@@ -461,7 +463,7 @@ func (s *Server) putDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.eng.PutDefinition(r.Context(), tenantOf(r), workflow.Definition{
-		ID: id, Kind: req.Kind, Description: req.Description, Code: req.Code, Agents: agents,
+		ID: id, Kind: req.Kind, Description: req.Description, Code: req.Code, Language: req.Language, Agents: agents,
 		Model: req.Model, SystemPrompt: req.SystemPrompt, Packs: req.Packs,
 		AllowIrreversible: req.AllowIrreversible, Limits: req.Limits, Pricing: req.Pricing, WatchCount: req.WatchCount, OutputSchema: req.OutputSchema, Triggers: req.Triggers})
 	if err != nil {

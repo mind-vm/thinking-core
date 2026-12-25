@@ -105,7 +105,7 @@ func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer, opts O
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	// No Workers and no LLM: this engine only inserts. Proposal checks and
 	// queued simulations are worked by `workflow serve`.
-	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Authoring: authoring})
+	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: log, Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages, Authoring: authoring})
 	if err != nil {
 		return err
 	}

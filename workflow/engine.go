@@ -25,7 +25,6 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/redact"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
-	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // Options configure an Engine. Zero values take the defaults noted.
@@ -44,7 +43,9 @@ type Options struct {
 	Capabilities map[string]agentloop.Capability
 
 	// Languages are what a workflow may be written in besides JavaScript, by
-	// the name a definition gives in Language. Only Simulate reads them so far.
+	// the name a definition gives in Language. Give the same ones to every
+	// worker: one that does not know a workflow's language leaves its
+	// instances to the others.
 	Languages map[string]Language
 
 	// Redactor strips secrets from what the loop stores and emits.
@@ -489,6 +490,8 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 	if d.ID == "" {
 		return Definition{}, fmt.Errorf("%w: a definition needs an ID", ErrInvalidDefinition)
 	}
+	var lang Language = javaScript{}
+	var err error
 	switch d.Kind {
 	case KindAgent:
 		if d.Model == "" {
@@ -517,7 +520,13 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 		if len(d.OutputSchema) > 0 {
 			return Definition{}, fmt.Errorf("%w: definition %s: output_schema belongs to an agent; a workflow's output is what its code returns", ErrInvalidDefinition, d.ID)
 		}
-		if err := checkWorkflowDefinition(d); err != nil {
+		if inJavaScript(d) {
+			d.Language = "" // one way to say it
+		}
+		if lang, err = languageOf(&e.opts, d); err == nil {
+			err = checkWorkflowIn(lang, d)
+		}
+		if err != nil {
 			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 		}
 	default:
@@ -526,7 +535,7 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 	if err := checkAuthoringPacks(d); err != nil {
 		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 	}
-	if err := checkTriggers(&d); err != nil {
+	if err := checkTriggers(&d, lang); err != nil {
 		return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 	}
 	triggers, err := json.Marshal(d.Triggers)
@@ -572,7 +581,7 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 	// among them.
 	d.Signals = []string{}
 	if d.Kind == KindWorkflow {
-		if d.Signals, err = scriptcheck.Signals(d.Code); err != nil {
+		if d.Signals, err = lang.Signals(d.Code); err != nil {
 			return Definition{}, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, d.ID, err)
 		}
 	}
@@ -583,12 +592,12 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 	}
 	err = tx.QueryRow(ctx,
 		`INSERT INTO definitions (tenant_id, id, version, model, system_prompt, packs, allow_irreversible, limits, pricing,
-		                          kind, description, code, code_hash, agents, watch_count, output_schema, signals, triggers)
-		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json, $16, $17::json
+		                          kind, description, code, code_hash, agents, watch_count, output_schema, signals, triggers, language)
+		 SELECT $1, $2, coalesce(max(version), 0) + 1, $3, $4, $5, $6, $7::json, $8::json, $9, $10, $11, $12, $13::json, $14, $15::json, $16, $17::json, coalesce(nullif($18, ''), 'javascript')
 		 FROM definitions WHERE tenant_id = $1 AND id = $2
 		 RETURNING version, created_at`,
 		tenantID, d.ID, d.Model, d.SystemPrompt, nonNil(d.Packs), nonNil(d.AllowIrreversible), string(limits), pricing,
-		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema), d.Signals, string(triggers)).
+		d.Kind, d.Description, d.Code, d.CodeHash, string(pinning), d.WatchCount, schemaArg(d.OutputSchema), d.Signals, string(triggers), d.Language).
 		Scan(&d.Version, &d.CreatedAt)
 	if err != nil {
 		return Definition{}, fmt.Errorf("workflow: put definition: %w", err)

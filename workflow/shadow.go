@@ -17,7 +17,6 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
-	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // ShadowRole is the role that may start, read, list and delete shadow runs
@@ -335,11 +334,15 @@ func resolveSourceIDs(ctx context.Context, q pgstore.Querier, tenantID string, d
 
 // definitionSignals is the signal names the definition waits for; a draft has
 // recorded none, so they are read from its code, as publishing does.
-func definitionSignals(def Definition) ([]string, error) {
+func (e *Engine) definitionSignals(def Definition) ([]string, error) {
 	if def.Kind != KindWorkflow || def.Signals != nil {
 		return def.Signals, nil
 	}
-	names, err := scriptcheck.Signals(def.Code)
+	var names []string
+	lang, err := languageOf(&e.opts, def)
+	if err == nil {
+		names, err = lang.Signals(def.Code)
+	}
 	if err != nil {
 		return nil, invalidf("definition %s: %v", def.ID, err)
 	}
@@ -353,7 +356,7 @@ func (e *Engine) resolveShadowSources(ctx context.Context, tx pgx.Tx, tenantID s
 	if err != nil {
 		return nil, err
 	}
-	signalNames, err := definitionSignals(def)
+	signalNames, err := e.definitionSignals(def)
 	if err != nil {
 		return nil, err
 	}
