@@ -117,6 +117,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/replays/{id}/runs/{run}/case", s.replayGuard(s.getReplayCase))
 	mux.HandleFunc("DELETE /v1/replays/{id}", s.replayGuard(s.deleteReplay))
 	s.authoringRoutes(mux)
+	mux.HandleFunc("GET /v1/connections", s.admin(s.listConnections))
+	mux.HandleFunc("POST /v1/connections/ready", s.admin(s.connectionReady))
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.admin(s.listWebhooks))
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.admin(s.deleteWebhook))

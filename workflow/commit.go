@@ -36,6 +36,8 @@ type commitSpec struct {
 	RunID   string
 	InboxID int64
 	Warning string
+	// ReadyMark is the tenant's count of ready connections before the phase ran.
+	ReadyMark int64
 
 	// Answered says a program run ended with an answer, and Output is that
 	// answer. Both are for a workflow instance: what it returned is read by
@@ -206,7 +208,20 @@ func (e *Engine) commitPhaseTx(ctx context.Context, s commitSpec) error {
 		}
 		var wv waitVerdict
 		var sig *Signal
-		if p.Mode == waitModeSignal {
+		if p.Mode == waitModeConnection {
+			wait, first, err := e.mustWait(ctx, tx, s.Agent.TenantID, p.Connection, s.ReadyMark)
+			if err != nil {
+				return err
+			}
+			call := v.Suspension.Call
+			if !wait {
+				wv = waitVerdict{Done: true, Value: json.RawMessage("null")}
+			} else if first {
+				if err := e.connectionNeededEvent(ctx, tx, s.Agent.TenantID, s.Agent.ID, p.Connection, call.Name, e.opts.Redactor.Apply(p.Error), call.Seq, call.Index); err != nil {
+					return err
+				}
+			}
+		} else if p.Mode == waitModeSignal {
 			// Not a wait for agents: evaluateWait must never see it. Whether a
 			// signal is already there is decided here, under the lock a sender
 			// takes too, so that a send that arrived while the phase ran is

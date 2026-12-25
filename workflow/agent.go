@@ -30,7 +30,9 @@ const (
 	// ReasonAgents is a workflow instance waiting for the agents it started.
 	ReasonAgents = "agents"
 	// ReasonSignal is a workflow instance waiting for signal(name).
-	ReasonSignal        = "signal"
+	ReasonSignal = "signal"
+	// ReasonConnection is an agent whose call failed with NeedsConnection.
+	ReasonConnection    = "connection"
 	ReasonMaxIterations = "max_iterations"
 	ReasonBudget        = "budget"
 	// ReasonPricing is a pause because the definition's pricing cannot be read.

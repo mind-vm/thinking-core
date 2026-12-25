@@ -782,7 +782,9 @@ func describeWait(s *sandbox.Suspension) string {
 		}
 	case sandbox.SuspendEvent:
 		var p waitPayload
-		if json.Unmarshal(s.Payload, &p) == nil && p.Mode == waitModeSignal {
+		if json.Unmarshal(s.Payload, &p) == nil && p.Mode == waitModeConnection {
+			text = fmt.Sprintf("the connection %s to be signed in again", p.Connection)
+		} else if p.Mode == waitModeSignal {
 			text = fmt.Sprintf("signal %q", p.Signal)
 			if p.TimeoutMs > 0 {
 				text += fmt.Sprintf(" with a timeout of %dms", p.TimeoutMs)

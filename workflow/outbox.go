@@ -210,7 +210,7 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	var (
 		tenantID, agentID, name, args, key string
 		attempt, index                     int
-		seq                                int64
+		seq, mark                          int64
 		unrepeatable                       bool
 	)
 	// Counted before the delivery, so an attempt that killed its worker still
@@ -221,8 +221,9 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 		// left in the middle and must not be repeated is not taken.
 		`UPDATE outbox SET attempts = attempts + 1, attempt_started_at = now()
 		 WHERE id = $1 AND status = 'pending' AND NOT (unrepeatable AND attempt_started_at IS NOT NULL)
-		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts, script_seq, call_index, unrepeatable`,
-		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt, &seq, &index, &unrepeatable)
+		 RETURNING tenant_id::text, agent_id::text, name, args::text, idem_key, attempts, script_seq, call_index, unrepeatable,
+		   (SELECT coalesce(max(ready_seq), 0) FROM connections c WHERE c.tenant_id = outbox.tenant_id)`,
+		job.Args.EffectID).Scan(&tenantID, &agentID, &name, &args, &key, &attempt, &seq, &index, &unrepeatable, &mark)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Delivered by an earlier attempt, cancelled by a kill, gone with its
 		// agent, or left in the middle of an attempt.
@@ -242,6 +243,14 @@ func (w *outboxWorker) Work(ctx context.Context, job *river.Job[OutboxArgs]) err
 	}
 	if derr == nil {
 		return e.settleEffect(ctx, job.Args.EffectID, tenantID, agentID, key, name, seq, index, "delivered", "", "effect_delivered")
+	}
+	var ce connectionError
+	if errors.As(derr, &ce) {
+		again, err := e.blockEffect(ctx, job, attempt, mark, ce)
+		if err == nil && again {
+			return river.JobSnooze(0)
+		}
+		return err
 	}
 	msg := e.opts.Redactor.Apply(derr.Error())
 	var (
