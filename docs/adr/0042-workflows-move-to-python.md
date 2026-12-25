@@ -32,7 +32,8 @@ does, and JavaScript behaves as before until then.**
   the API says so.
 - **The host registers Python** (`Options.Languages`). This repository does not
   depend on gpy while JavaScript is here.
-- **goja stays in the gate for now.** Scripts of agents are a decision of their own.
+- **goja stays in the gate for now.** Scripts of agents are a decision of their own,
+  [ADR-0043](0043-agents-write-python-goja-goes.md).
 - **The seam is a passage, not a plugin interface.** It stays small and goes with
   JavaScript.
 
@@ -62,3 +63,4 @@ have to be translated.
 ## Revisions
 
 - 2026-12-25 — Written. Built so far: the seam, and Python in simulations only.
+- 2026-12-25 — Scripts of agents decided in ADR-0043: Python as well.

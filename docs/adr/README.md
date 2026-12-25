@@ -159,6 +159,7 @@ it bears on.
 | [0040](0040-a-script-may-travel-as-the-argument-of-one-native-tool.md) | A script may travel as the argument of one native tool | Exploring | Low |
 | [0041](0041-a-run-may-write-its-scripts-in-another-language.md) | A run may write its scripts in another language | Exploring | Low |
 | [0042](0042-workflows-move-to-python.md) | Workflows move to Python, JavaScript ends | Exploring | Medium |
+| [0043](0043-agents-write-python-goja-goes.md) | Agents write Python too, and goja goes | Exploring | Medium |
 
 ## Lineage
 
