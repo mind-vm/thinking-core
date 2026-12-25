@@ -63,6 +63,26 @@ it announces into one script.* Tried on recorded points (18 calls, 488k tokens):
 
 The loop is one run, so this shows that the message ends it, not how often it occurs.
 
+In whole runs the message did less: in 2 of 3 Python runs three or four such scripts still
+followed each other at the end.
+
+## Python goes without
+
+2026-12-25, GLM-5.3 Flash, recorded points of Python runs, 0.70M tokens. A script that is
+one call to `note()` looks complete; a comment alone does not.
+
+| prompt | scripts that did nothing | intent written down |
+|---|---:|---:|
+| `note()`, as in JavaScript | 8 of 18 | 9 of 10 |
+| asks for a comment instead | 2 of 18 | 3 of 15 |
+| asks with an example, no notes in the history | 0 of 21 | 2 of 9 |
+| does not ask | 0 of 3 | 0 of 3 |
+
+The third column counts scripts that did something; in the third row only those after the
+first call. The model comments where it sees comments and not because it is told to, so
+Python has neither `note()` nor a request for comments. Whether runs get worse without
+notes is not known: the four of four above are JavaScript.
+
 ## Tried and left out
 
 - **A plan in the check-in.** One that named the task's parts got 10 edits at 15 points

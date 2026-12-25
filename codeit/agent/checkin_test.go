@@ -33,7 +33,7 @@ func TestTheCheckInComesAfterFifteenScriptsThatOnlyLook(t *testing.T) {
 func TestAScriptThatOnlyNotesIsToldWhatComesNext(t *testing.T) {
 	for language, scripts := range map[string][]string{
 		JavaScript: {`note("done, answer now")`, `note("a"); log("out")`, `note("b"); readFile("a.txt")`, `const x = 1`, `note("c"); nope()`, `note("again")`, `answer("x")`},
-		Python:     {`note("done, answer now")`, `note("a"); print("out")`, `note("b"); t = read_file("a.txt")`, `x = 1`, "note('c')\n1 / 0", `note("again")`, `answer("x")`},
+		Python:     {"# done, answer now", "# a\nprint('out')", "t = read_file('a.txt')", "answer_later = 1", "# c\n1 / 0", `answer("x")`},
 	} {
 		r := newRigIn(t, language, ModeAuto, true, scripts...)
 		r.SetModel(config.Resolved{ID: "m", Client: r.model, Model: config.Model{Channel: "tool"}})
@@ -42,12 +42,13 @@ func TestAScriptThatOnlyNotesIsToldWhatComesNext(t *testing.T) {
 		}
 		var told []int
 		for i, m := range r.model.reqs[len(scripts)-1].Messages {
-			if strings.HasPrefix(m.Content, "Your note is kept") {
+			if strings.HasPrefix(m.Content, "Your note is kept") || strings.HasPrefix(m.Content, "That script called nothing") {
 				told = append(told, i)
 			}
 		}
-		// The first script and the last: every other one brought something
-		// back, did something, or took no note.
+		// JavaScript: the first script and the last. Python: the first and the
+		// one that only sets a variable. The others brought something back or
+		// did something.
 		if len(told) != 2 {
 			t.Errorf("%s: told %d times, want 2", language, len(told))
 		}

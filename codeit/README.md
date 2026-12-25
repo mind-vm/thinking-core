@@ -69,6 +69,8 @@ commands and questions do not count. Approvals, modes, diffs and undo are the sa
 
 - Variables stay from one script to the next, functions and classes do not.
 - A session keeps the language it began with. The id of one in Python ends in `-py`.
+- There is no `note()`; it led to scripts that did nothing else
+  ([08](../docs/bench/08-notes.md)).
 - Without JavaScript there are no `require()` and no modules `http` and `markdown`;
   `http_request()` takes the place of the first.
 - A model that writes its own tool markup into the text is not understood here.

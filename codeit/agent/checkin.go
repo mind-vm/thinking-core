@@ -69,10 +69,18 @@ func (n *idleNotes) watch(p sandbox.Pack) sandbox.Pack {
 
 func (n *idleNotes) reset() { n.noted.Store(false); n.called.Store(false) }
 
-// next is told what the finished script brought back.
-func (n *idleNotes) next(result string) string {
+// next is told what the finished script brought back. In Python there is
+// no note(), but a script of nothing but a comment comes to the same.
+func (n *idleNotes) next(result string, python bool) string {
 	noted, called := n.noted.Swap(false), n.called.Swap(false)
-	if !noted || called || strings.TrimSpace(result) != "" {
+	if called || strings.TrimSpace(result) != "" {
+		return ""
+	}
+	if python {
+		return "That script called nothing and printed nothing. If the task is done, call answer(result) in the next script. " +
+			"If not, put the work into the next script."
+	}
+	if !noted {
 		return ""
 	}
 	return "Your note is kept, but that script did nothing else. If the task is done, call answer(result) in the next script. " +
