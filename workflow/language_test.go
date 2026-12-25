@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mind-vm/thinking-core/agentloop"
@@ -17,7 +18,7 @@ import (
 // upper is a language whose words are JavaScript's in capitals. It shows that
 // a script goes through the language and not around it: the engine's own
 // JavaScript could not run it, nor could any check of it.
-type upper struct{ runs *int }
+type upper struct{ runs *atomic.Int32 }
 
 func (upper) js(code string) string {
 	return strings.NewReplacer("STAGE", "stage", "AGENT", "agent", "WHEN", "when", "SIGNAL", "signal", "RETURN", "return").Replace(code)
@@ -49,7 +50,7 @@ func (upperScripts) API(*sandbox.Sandbox) string   { return "" }
 func (upperScripts) Extract(string) (string, bool) { panic("no model is asked") }
 func (upperScripts) Shape(json.RawMessage) string  { return "" }
 func (s upperScripts) Run(ctx context.Context, sb *sandbox.Sandbox, script string, state json.RawMessage, _ int) (string, json.RawMessage, error) {
-	*s.u.runs++
+	s.u.runs.Add(1) // from several workers
 	code, ok := strings.CutPrefix(script, "PROGRAM\n")
 	if !ok {
 		return "", nil, errors.New("not the program of the language")
@@ -68,7 +69,7 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := 0
+	var runs atomic.Int32
 	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
 	def := Definition{ID: "w", Kind: KindWorkflow, Language: "upper", Agents: map[string]int{"greet": 1},
 		Code: `STAGE("one"); WHEN("named", input.who); RETURN AGENT("greet", { who: input.who });`}
@@ -82,8 +83,8 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 	if b := rep.Runs[0].Branches; len(b) != 1 || b[0].Label != "named" || !b[0].Value || b[0].Line != 1 {
 		t.Errorf("branches %+v", b)
 	}
-	if runs != 2 { // it waits once for the agent, then runs again from the top
-		t.Errorf("%d runs", runs)
+	if runs.Load() != 2 { // it waits once for the agent, then runs again from the top
+		t.Errorf("%d runs", runs.Load())
 	}
 
 	def.Code = `RETURN AGENT("nobody");`
@@ -97,7 +98,7 @@ expect: { status: completed, stages: [one], output: "Hello Ada" }
 }
 
 func TestOtherLanguagesAreNotEdited(t *testing.T) {
-	runs := 0
+	var runs atomic.Int32
 	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
 	def := Definition{ID: "w", Kind: KindWorkflow, Language: "upper", Code: `RETURN 1;`}
 	if err := CheckDefinitionWith(o, def); err != nil {
@@ -124,7 +125,7 @@ func TestOtherLanguagesAreNotEdited(t *testing.T) {
 
 // The check of a proposal asks the language for the copies it runs.
 func TestProposalInAnotherLanguage(t *testing.T) {
-	runs := 0
+	var runs atomic.Int32
 	o := Options{Languages: map[string]Language{"upper": upper{&runs}}}
 	def := Definition{ID: "wf", Kind: KindWorkflow, Language: "upper", Agents: map[string]int{"klassifizieren": 1},
 		Code: `const k = AGENT("klassifizieren", {}); if (WHEN("big", k.n > 10)) RETURN { s: "gross" }; RETURN { s: "klein" };`}
@@ -145,7 +146,7 @@ func TestProposalInAnotherLanguage(t *testing.T) {
 // A draft is in the language the host chose. The assistant learns it from its
 // prompt, the catalog and the case, and a person sees that it changed.
 func TestAuthoringLanguage(t *testing.T) {
-	runs := 0
+	var runs atomic.Int32
 	langs := map[string]Language{"upper": upper{&runs}}
 	if _, err := New(Options{Pool: newRig(t, nil).pool, Authoring: &Authoring{Language: "klingon"}, Languages: langs}); err == nil || !strings.Contains(err.Error(), "Authoring.Language") {
 		t.Errorf("an unknown language: %v", err)
@@ -174,7 +175,7 @@ func TestAuthoringLanguage(t *testing.T) {
 
 func TestPublishInAnotherLanguage(t *testing.T) {
 	ctx := context.Background()
-	runs := 0
+	var runs atomic.Int32
 	r := newRig(t, func(opt *Options) {
 		opt.Languages = map[string]Language{"upper": upper{&runs}}
 	})
@@ -222,8 +223,8 @@ func TestPublishInAnotherLanguage(t *testing.T) {
 	if err := other.StopAndCancel(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if a := r.agent(ids[0]); a.Status == StatusFailed || runs != 0 {
-		t.Fatalf("%s, %d runs", a.Status, runs)
+	if a := r.agent(ids[0]); a.Status == StatusFailed || runs.Load() != 0 {
+		t.Fatalf("%s, %d runs", a.Status, runs.Load())
 	}
 	if _, err := r.pool.Exec(ctx, `UPDATE river_job SET scheduled_at = now() WHERE state = 'scheduled'`); err != nil {
 		t.Fatal(err)
