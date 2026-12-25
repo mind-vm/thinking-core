@@ -30,8 +30,8 @@ github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3 h1:LMLX+LgTNWpfvCBdFe
 github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3/go.mod h1:jl5iWTm0/hd5PjEYEOuwAJ57L/CibdZfrqZ5XA5GrCk=
 github.com/ledongthuc/pdf v0.0.0-20220302134840-0c2507a12d80 h1:6Yzfa6GP0rIo/kULo2bwGEkFvCePZ3qHDDTC3/J9Swo=
 github.com/ledongthuc/pdf v0.0.0-20220302134840-0c2507a12d80/go.mod h1:imJHygn/1yfhB7XSJJKlFZKl/J+dCPAknuiaGOshXAs=
-github.com/mind-vm/goja v0.0.0-20261224232108-99caf2362b3c h1:C4G2ZQwP05O3FgrZgv5szmtkNam7EbgEmIomJuCMxY4=
-github.com/mind-vm/goja v0.0.0-20261224232108-99caf2362b3c/go.mod h1:i3kI9ry/fSgP4Wnu+j3lU/0SSlNHxVkMF96upERVd8Q=
+github.com/mind-vm/goja v0.0.0-20261225082531-4cd37de490d8 h1:qnXN5fq+nlH0qwl0XBQvIaKZkqLyuXBSCTIeqg4m3rE=
+github.com/mind-vm/goja v0.0.0-20261225082531-4cd37de490d8/go.mod h1:i3kI9ry/fSgP4Wnu+j3lU/0SSlNHxVkMF96upERVd8Q=
 github.com/orisano/pixelmatch v0.0.0-20220722002657-fb0b55479cde h1:x0TT0RDC7UhAVbbWWBzr41ElhJx5tXPWkIHA2HWPRuw=
 github.com/orisano/pixelmatch v0.0.0-20220722002657-fb0b55479cde/go.mod h1:nZgzbfBr3hhjoZnS66nKrHmduYNpc34ny7RK4z5/HM0=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
