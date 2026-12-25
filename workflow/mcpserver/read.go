@@ -82,8 +82,13 @@ func (s *server) definitionGet(ctx context.Context, c caller, in defArgs) (any, 
 	if agents == nil {
 		agents = map[string]int{}
 	}
+	language := d.Language
+	if language == "" && d.Kind == workflow.KindWorkflow {
+		language = workflow.LanguageJavaScript
+	}
 	return map[string]any{
-		"id": d.ID, "version": d.Version, "kind": d.Kind, "description": d.Description,
+		"language": language,
+		"id":       d.ID, "version": d.Version, "kind": d.Kind, "description": d.Description,
 		"code": d.Code, "code_hash": d.CodeHash, "agents": agents, "model": d.Model,
 		"system_prompt": d.SystemPrompt, "packs": nonNil(d.Packs), "signals": nonNil(d.Signals),
 		"output_schema": d.OutputSchema, "created_at": d.CreatedAt, "retired": d.RetiredAt != nil,

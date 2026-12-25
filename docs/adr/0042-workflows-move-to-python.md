@@ -32,6 +32,9 @@ does, and JavaScript behaves as before until then.**
   the API says so.
 - **The host registers Python** (`Options.Languages`). This repository does not
   depend on gpy while JavaScript is here.
+- **The version of the interpreter is not stored with an instance**, as it is not
+  for goja. A change in gpy that makes a waiting script take another path would
+  show as a call that does not fit the record, not as a silent repetition.
 - **goja stays in the gate for now.** Scripts of agents are a decision of their own,
   [ADR-0043](0043-agents-write-python-goja-goes.md).
 - **The seam is a passage, not a plugin interface.** It stays small and goes with
@@ -46,7 +49,7 @@ of a workflow are more likely to know.
 - Everything that reads source is written a second time: check, diagram, live
   state, the assistant's instructions.
 - Until the last step there are two of each.
-- A run up to the next wait costs about 4 ms instead of 1 ms, as the script runs
+- A run up to the next wait costs about 2.5 ms instead of 1 ms, as the script runs
   in a worker process.
 
 ## What would change our mind
@@ -63,4 +66,5 @@ have to be translated.
 ## Revisions
 
 - 2026-12-25 — Written. Built so far: the seam, and Python in simulations only.
+- 2026-12-25 — Python can be published and run (`definitions.language`). Diagram, live state and proposals still refuse it.
 - 2026-12-25 — Scripts of agents decided in ADR-0043: Python as well.

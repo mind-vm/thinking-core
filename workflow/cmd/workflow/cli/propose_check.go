@@ -129,7 +129,7 @@ func runProposeCheck(ctx context.Context, args []string, stdout, stderr io.Write
 		scenarios = append(scenarios, sc)
 	}
 
-	o := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	o := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages}
 	res, err := workflow.CheckProposal(ctx, o, workflow.CheckInput{
 		Definition: def, Agents: agentDefinitions(def, dirDefs), Policy: policy,
 		Scenarios: scenarios, Criteria: criteria, MaxMutants: *maxMutants, Deadline: *deadline,

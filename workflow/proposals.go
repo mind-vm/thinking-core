@@ -411,7 +411,7 @@ func (e *Engine) pinDraft(ctx context.Context, tx pgx.Tx, tenantID string, def *
 	if err := e.checkProposalPacks(def.Packs); err != nil {
 		return nil, nil, err
 	}
-	if err := checkWorkflowDefinition(*def); err != nil {
+	if err := checkProposable(*def); err != nil {
 		return nil, nil, fmt.Errorf("%w: definition %s: %w", ErrInvalidDefinition, def.ID, err)
 	}
 	pins, err := pinAgents(ctx, tx, tenantID, def.Agents)

@@ -132,7 +132,7 @@ func CheckProposal(ctx context.Context, o Options, in CheckInput) (*ProposalChec
 	if in.Definition.Kind != KindWorkflow {
 		return nil, invalidf("a proposal check is for a workflow; %s is an agent", in.Definition.ID)
 	}
-	if err := checkWorkflowDefinition(in.Definition); err != nil {
+	if err := checkProposable(in.Definition); err != nil {
 		return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
 	}
 	deadline := in.Deadline
@@ -336,7 +336,7 @@ func runMutant(ctx context.Context, o Options, in CheckInput, m mutant.Mutant) M
 	// Signals are read from the code, as publishing does; the original's list
 	// would hide a mutant that stops waiting for one.
 	d.Signals = nil
-	if err := checkWorkflowDefinition(d); err != nil {
+	if err := checkProposable(d); err != nil {
 		res.Outcome, res.Detail = MutantInvalid, "the copy is not a valid workflow"
 		return res
 	}

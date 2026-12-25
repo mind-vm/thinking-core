@@ -36,6 +36,12 @@ func TestWorkflowOverHTTP(t *testing.T) {
 		def.Kind != "workflow" || !strings.Contains(def.Code, "stage(") || def.CodeHash != put["code_hash"] || def.Agents["clerk"] != 1 || def.Model != "" {
 		t.Fatalf("GET definition = %d %+v", code, def)
 	}
+	// The language arrives at the engine, which here knows only its own.
+	var refused map[string]any
+	if code := e.call(tok, "PUT", "/v1/definitions/total", map[string]any{"kind": "workflow", "language": "python", "code": "x"}, &refused); code != http.StatusBadRequest ||
+		!strings.Contains(refused["error"].(string), "it knows: javascript") {
+		t.Errorf("PUT in an unknown language = %d %v", code, refused)
+	}
 	if code := e.call(tok, "GET", "/v1/definitions/total/versions/1", nil, nil); code != http.StatusOK {
 		t.Fatalf("GET version 1 = %d", code)
 	}

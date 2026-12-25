@@ -55,18 +55,18 @@ func checkAuthoringPacks(d Definition) error {
 	return nil
 }
 
-// checkWorkflowDefinition is everything about a workflow that can be decided
-// without the database. It is what publishing, a proposal and a stored
-// simulation ask, and those know only JavaScript: a language without a column
-// to store it in would be run as another one by the next worker.
-func checkWorkflowDefinition(d Definition) error {
+// checkProposable is checkWorkflowIn for a draft somebody proposes. A proposal
+// is judged by the branches of its diagram and by wrong copies of its code, and
+// both are made from JavaScript only.
+func checkProposable(d Definition) error {
 	if !inJavaScript(d) {
-		return fmt.Errorf("a workflow in %q can only be simulated so far, not stored or published", d.Language)
+		return fmt.Errorf("a workflow in %q cannot be proposed so far: the check needs its diagram and counter-tests; simulate it and publish the definition", d.Language)
 	}
 	return checkWorkflowIn(javaScript{}, d)
 }
 
-// checkWorkflowIn is checkWorkflowDefinition for a script in lang.
+// checkWorkflowIn is everything about a workflow that can be decided without
+// the database.
 func checkWorkflowIn(lang Language, d Definition) error {
 	switch {
 	case strings.TrimSpace(d.Code) == "":
@@ -260,14 +260,23 @@ func (e *Engine) GetDefinition(ctx context.Context, tenantID, id string, version
 // no database: the code against the static rules and the sandbox's own check.
 // It cannot know whether the agents it names exist, which only a publish can
 // tell. An agent definition has its output schema to check, if it has one.
-func CheckDefinition(d Definition) error {
+//
+// It knows JavaScript only; see CheckDefinitionWith.
+func CheckDefinition(d Definition) error { return CheckDefinitionWith(Options{}, d) }
+
+// CheckDefinitionWith is CheckDefinition with the languages of o.
+func CheckDefinitionWith(o Options, d Definition) error {
 	if d.Kind != KindWorkflow {
 		if d.hasOutputSchema() {
 			return CheckOutputSchema(d.OutputSchema)
 		}
 		return nil
 	}
-	return checkWorkflowDefinition(d)
+	lang, err := languageOf(&o, d)
+	if err != nil {
+		return err
+	}
+	return checkWorkflowIn(lang, d)
 }
 
 // DefinitionSummary is one definition id as a list shows it: no code, no

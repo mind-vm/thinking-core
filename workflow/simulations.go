@@ -98,6 +98,7 @@ type definitionDoc struct {
 	Kind              string          `json:"kind,omitempty"`
 	Description       string          `json:"description,omitempty"`
 	Code              string          `json:"code,omitempty"`
+	Language          string          `json:"language,omitempty"`
 	Agents            map[string]int  `json:"agents,omitempty"`
 	Model             string          `json:"model"`
 	SystemPrompt      string          `json:"system_prompt"`
@@ -172,7 +173,7 @@ func simAgentDefs(ctx context.Context, tx pgx.Tx, tenantID string, def Definitio
 }
 
 func (d definitionDoc) definition() Definition {
-	return Definition{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: d.Packs,
+	return Definition{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Language: d.Language, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: d.Packs,
 		AllowIrreversible: d.AllowIrreversible, Limits: d.Limits, Pricing: d.Pricing, OutputSchema: d.OutputSchema}
 }
 
@@ -180,7 +181,7 @@ func docOf(d Definition, draft bool) definitionDoc {
 	if d.Kind == KindAgent {
 		d.Kind = "" // an agent's snapshot is the one it always was
 	}
-	return definitionDoc{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: nonNil(d.Packs),
+	return definitionDoc{ID: d.ID, Version: d.Version, Kind: d.Kind, Description: d.Description, Code: d.Code, Language: d.Language, Agents: d.Agents, Model: d.Model, SystemPrompt: d.SystemPrompt, Packs: nonNil(d.Packs),
 		AllowIrreversible: nonNil(d.AllowIrreversible), Limits: d.Limits, Pricing: d.Pricing, OutputSchema: d.OutputSchema, Draft: draft}
 }
 
@@ -197,6 +198,7 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 		Kind              string          `json:"kind"`
 		Description       string          `json:"description"`
 		Code              string          `json:"code"`
+		Language          string          `json:"language"`
 		Agents            []string        `json:"agents"`
 		Model             string          `json:"model"`
 		SystemPrompt      string          `json:"system_prompt"`
@@ -218,6 +220,9 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 		}
 		if in.Code != "" || len(in.Agents) > 0 {
 			return Definition{}, invalidf("definition: code and agents belong to a workflow; set kind to %q", KindWorkflow)
+		}
+		if in.Language != "" {
+			return Definition{}, invalidf("definition: language belongs to a workflow; set kind to %q", KindWorkflow)
 		}
 	case KindWorkflow:
 	default:
@@ -244,7 +249,7 @@ func ParseDraft(raw json.RawMessage) (Definition, error) {
 		return Definition{}, invalidf("definition: %v", err)
 	}
 	if in.Kind == KindWorkflow {
-		return Definition{ID: in.ID, Kind: KindWorkflow, Description: in.Description, Code: in.Code, Agents: pins, Model: in.Model,
+		return Definition{ID: in.ID, Kind: KindWorkflow, Description: in.Description, Code: in.Code, Language: in.Language, Agents: pins, Model: in.Model,
 			SystemPrompt: in.SystemPrompt, Packs: in.Packs, AllowIrreversible: in.AllowIrreversible, Limits: in.Limits, Pricing: in.Pricing}, nil
 	}
 	return Definition{ID: in.ID, Model: in.Model, SystemPrompt: in.SystemPrompt, Packs: in.Packs,
@@ -531,7 +536,7 @@ func (e *Engine) prepareSim(ctx context.Context, tx pgx.Tx, tenantID string, in 
 	if def.Kind == KindWorkflow {
 		// What publishing checks: a script that could never run is refused
 		// with its reason, not queued to fail in a worker.
-		if err := checkWorkflowDefinition(def); err != nil {
+		if err := CheckDefinitionWith(e.opts, def); err != nil {
 			return preparedSim{}, invalidf("definition %s: %v", def.ID, err)
 		}
 	}

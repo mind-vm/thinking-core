@@ -105,7 +105,7 @@ func offlineDiagram(opts Options, file, dir, format string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	wo := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	wo := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages}
 	if format == "blueprint" {
 		bp, err := workflow.BlueprintOf(wo, d, agentDefinitions(d, dirDefs))
 		if err != nil {
@@ -129,7 +129,7 @@ func storedDiagram(ctx context.Context, opts Options, tenant, id string, version
 	// The host's own effects, so a stored diagram is drawn as the server
 	// serves it; no workers are started, so no model is needed.
 	eng, err := workflow.New(workflow.Options{Pool: pool, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Capabilities: opts.Capabilities, Effects: opts.Effects})
+		Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages})
 	if err != nil {
 		return nil, err
 	}

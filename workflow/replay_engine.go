@@ -369,7 +369,7 @@ func (e *Engine) readReplayInputs(ctx context.Context, q pgstore.Querier, tenant
 	}
 	in.record = rec
 
-	names, err := definitionSignals(def)
+	names, err := e.definitionSignals(def)
 	if err != nil {
 		return in, "", err
 	}

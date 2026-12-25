@@ -202,7 +202,11 @@ func (e *Engine) rewriteScript(ctx context.Context, tx pgx.Tx, ag Agent, to Defi
 	if err != nil {
 		return err
 	}
-	steps, why := dryRunSteps(run, ag.Suspension, e.storedScript(to))
+	lang, err := languageOf(&e.opts, to)
+	if err != nil {
+		return invalidf("definition %s: %v", to.ID, err)
+	}
+	steps, why := dryRunSteps(run, ag.Suspension, e.storedScript(lang, to))
 	if why != "" {
 		// The proof just read this very log, so this is a race with something
 		// that does not take the row lock.

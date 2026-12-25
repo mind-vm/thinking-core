@@ -18,8 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/robfig/cron/v3"
-
-	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // Limits on what a definition may declare. Each trigger is a row the tick
@@ -274,7 +272,7 @@ func NextFires(c CronTrigger, from time.Time, n int) ([]time.Time, error) {
 
 // checkTriggers is everything about a definition's triggers that can be
 // decided without the database. It normalizes the cron triggers in place.
-func checkTriggers(d *Definition) error {
+func checkTriggers(d *Definition, lang Language) error {
 	t := &d.Triggers
 	if t.empty() {
 		return nil
@@ -336,7 +334,7 @@ func checkTriggers(d *Definition) error {
 		// The names the code waits for are read here, from the same text
 		// PutDefinition stores them from: a webhook allowed to send a signal
 		// that nothing waits for would be buffered and never taken.
-		declared, err := scriptcheck.Signals(d.Code)
+		declared, err := lang.Signals(d.Code)
 		if err != nil {
 			return err
 		}
