@@ -64,6 +64,11 @@ func sanitizeErrorForModel(raw string) string {
 	return strings.TrimSpace(msg)
 }
 
+// timeoutWord is a timeout that happened, not one that is part of a name: an
+// error that lists what a script may use (WorkflowTimeout, timeoutMs) is the
+// script's own, and calling it transient sends the model the wrong way.
+var timeoutWord = regexp.MustCompile(`\btimeout(error)?\b`)
+
 // retryHintForError pattern-matches common script failure modes and
 // returns a concrete instruction string appended to the error fed back
 // to the model. Empty string when there's no specific hint — the model
@@ -91,22 +96,23 @@ func retryHintForError(errMsg string) string {
 			"recursion, or use a loop."
 	}
 
+	// ReferenceError / hallucinated APIs. Before the timeouts: the name
+	// that does not exist may be `timeout`.
+	if strings.Contains(lower, "referenceerror") {
+		return "You referenced a function or variable that doesn't exist. The declarations under Sandbox API " +
+			"in the system prompt are the complete list: call each exactly as it is declared there, with the " +
+			"prefix it is declared under or none."
+	}
+
 	// Transient infrastructure errors — timeouts and cancellations. These are
 	// NOT the model's fault, and a write may or may not have landed, so
 	// blindly repeating it risks a duplicate. Tell it to verify first.
 	if strings.Contains(lower, "context deadline exceeded") ||
 		strings.Contains(lower, "context canceled") ||
-		strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") {
+		timeoutWord.MatchString(lower) || strings.Contains(lower, "timed out") {
 		return "This was a transient timeout, not a problem with your code. The operation may or may not " +
 			"have completed. Before retrying a write, read the current state back first to check whether it " +
 			"already succeeded — retry only if it did not. Do not repeat it blindly."
-	}
-
-	// ReferenceError / hallucinated APIs.
-	if strings.Contains(lower, "referenceerror") {
-		return "You referenced a function or variable that doesn't exist. The declarations under Sandbox API " +
-			"in the system prompt are the complete list: call each exactly as it is declared there, with the " +
-			"prefix it is declared under or none."
 	}
 
 	// TypeError on result properties — usually a shape mismatch.

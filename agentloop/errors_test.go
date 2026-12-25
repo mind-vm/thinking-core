@@ -249,3 +249,22 @@ func TestAGivenUpMatchIsShortAndSaysWhatToDo(t *testing.T) {
 		t.Errorf("hint = %q", hint)
 	}
 }
+
+// Only a timeout that happened is transient. A name that contains the word is
+// not one, and the hint would tell the model that its mistake is none.
+func TestRetryHint_ANameIsNoTimeout(t *testing.T) {
+	const transient = "transient timeout"
+	for msg, want := range map[string]bool{
+		"line 1: workflow has no create_complaint; it has: AgentError, WorkflowTimeout, agent": false,
+		"fetch: timeoutMs must be a number":                                                    false,
+		"ReferenceError: timeout is not defined":                                               false,
+		"WorkflowTimeout: all() timed out after 5000ms":                                        true,
+		"TimeoutError: the read did not finish":                                                true,
+		"net/http: request canceled (Client.Timeout exceeded while awaiting headers)":          true,
+		"dial tcp: i/o timeout":                                                                true,
+	} {
+		if got := strings.Contains(retryHintForError(msg), transient); got != want {
+			t.Errorf("%q: called transient = %v, want %v", msg, got, want)
+		}
+	}
+}
