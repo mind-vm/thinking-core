@@ -102,6 +102,11 @@ func TestDraw(t *testing.T) {
 }
 
 func TestDrawFoldsAnApproval(t *testing.T) {
+	slow := does(1, CallAgent, "a")
+	slow.Top.Deadline = "10m"
+	if n := draw(t, Script{End: Pos{9, 1}, Body: []Stmt{slow}}).Nodes[0]; n.Data["timeout"] != "10m" {
+		t.Errorf("agent with a timeout: %v", n.Data)
+	}
 	ask := does(1, CallApprove, "finance")
 	ask.Sets = "ok"
 	no := asks(2, "no")
