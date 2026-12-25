@@ -43,6 +43,10 @@ type Options struct {
 	// capability.
 	Effects map[string]workflow.Effect
 
+	// Languages are what a workflow may be written in besides JavaScript
+	// (workflow.Options.Languages); so far only simulate runs them.
+	Languages map[string]workflow.Language
+
 	// Authoring opts the served engine into the assistant of ADR-0034: its
 	// packs `author` and `author.scenarios` become known names, and a proposal
 	// may name only the packs listed here. Nil in the stock binary, so that a
@@ -341,15 +345,17 @@ type definitionFile struct {
 	Code     string `json:"code"`
 	CodeFile string `json:"code_file"`
 	// Agents are `name` or `name@version`.
-	Agents            []string          `json:"agents"`
-	Model             string            `json:"model"`
-	SystemPrompt      string            `json:"system_prompt"`
-	Packs             []string          `json:"packs"`
-	AllowIrreversible []string          `json:"allow_irreversible"`
-	Limits            workflow.Limits   `json:"limits"`
-	Pricing           json.RawMessage   `json:"pricing"`
-	OutputSchema      json.RawMessage   `json:"output_schema"`
-	Triggers          workflow.Triggers `json:"triggers"`
+	Agents            []string        `json:"agents"`
+	Model             string          `json:"model"`
+	SystemPrompt      string          `json:"system_prompt"`
+	Packs             []string        `json:"packs"`
+	AllowIrreversible []string        `json:"allow_irreversible"`
+	Limits            workflow.Limits `json:"limits"`
+	Pricing           json.RawMessage `json:"pricing"`
+	OutputSchema      json.RawMessage `json:"output_schema"`
+	// Language is what the code is written in; empty is JavaScript.
+	Language string            `json:"language"`
+	Triggers workflow.Triggers `json:"triggers"`
 	// WatchCount is how many instances of the new version are watched; zero
 	// takes the default.
 	WatchCount int `json:"watch_count"`
@@ -431,7 +437,7 @@ func parseDefinitionFile(raw []byte, path, dir string) (workflow.Definition, err
 	if err != nil {
 		return workflow.Definition{}, fmt.Errorf("%s: %w", path, err)
 	}
-	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Agents: agents,
+	return workflow.Definition{ID: df.ID, Kind: df.Kind, Description: df.Description, Code: code, Language: df.Language, Agents: agents,
 		Model: df.Model, SystemPrompt: df.SystemPrompt, Packs: df.Packs, AllowIrreversible: df.AllowIrreversible,
 		Limits: df.Limits, Pricing: df.Pricing, WatchCount: df.WatchCount, OutputSchema: df.OutputSchema, Triggers: df.Triggers}, nil
 }

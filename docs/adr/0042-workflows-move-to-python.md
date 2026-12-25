@@ -1,0 +1,64 @@
+# ADR-0042: Workflows move to Python, JavaScript ends
+
+- **Status:** Exploring
+- **Confidence:** Medium — the lead example and eleven of the engine's own scenarios give the same reports in both languages; nothing has run in production
+- **Decided:** 2026-12-25
+- **Last reviewed:** 2026-12-25
+- **Consumers:** the workflow engine; the Python adapter of `mind-vm/gpy`
+
+## Context
+
+A workflow is a program a company keeps for years, and people who are not
+developers read it. JavaScript was not chosen for them, it came with goja
+([ADR-0007](0007-goja-synchronous-runtime.md)), and so did goja's limits. The loop can already run
+scripts in another language ([ADR-0041](0041-a-run-may-write-its-scripts-in-another-language.md)).
+The engine could not: checks, wrapping and diagrams read JavaScript.
+
+The concept is [fachkonzept-sprachen.md](../workflow/fachkonzept-sprachen.md)
+(German), with the reasons for each point below.
+
+## Decision
+
+**Python is the goal. Two languages exist only until it can do what JavaScript
+does, and JavaScript behaves as before until then.**
+
+- **The definition names its language**, fixed with its version, and a workflow
+  has exactly one. A language nobody registered is an error, never a guess:
+  instances wait for weeks.
+- **`wf.*` is the boundary.** A language brings its vocabulary on top. Policy,
+  taint, commit and scenarios know calls by these names and do not change.
+- **The diagram stays one format, deriving it belongs to the language.** Editing
+  in the diagram, blueprints and mutations are missing for Python at first, and
+  the API says so.
+- **The host registers Python** (`Options.Languages`). This repository does not
+  depend on gpy while JavaScript is here.
+- **goja stays in the gate for now.** Scripts of agents are a decision of their own.
+- **The seam is a passage, not a plugin interface.** It stays small and goes with
+  JavaScript.
+
+## Consequences
+
+**Buys.** One language in the end, with memory limits and types, that the readers
+of a workflow are more likely to know.
+
+**Costs.**
+- Everything that reads source is written a second time: check, diagram, live
+  state, the assistant's instructions.
+- Until the last step there are two of each.
+- A run up to the next wait costs about 4 ms instead of 1 ms, as the script runs
+  in a worker process.
+
+## What would change our mind
+
+- Policy, commit or replay need a special case for Python.
+- A scenario of the lead example cannot be expressed.
+- Users who maintain workflows prefer the JavaScript version.
+
+## Cost of change
+
+Low until Python workflows can be published. After that, stored definitions
+have to be translated.
+
+## Revisions
+
+- 2026-12-25 — Written. Built so far: the seam, and Python in simulations only.

@@ -18,7 +18,6 @@ import (
 	"github.com/mind-vm/thinking-core/llm"
 	"github.com/mind-vm/thinking-core/sandbox"
 	"github.com/mind-vm/thinking-core/workflow/scenario"
-	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 const (
@@ -116,16 +115,18 @@ func Simulate(ctx context.Context, o Options, in SimulationInput) (*scenario.Rep
 	if in.Definition.Kind == KindWorkflow {
 		// What publishing checks, so a draft is refused here for the reason it
 		// would be refused there, not run into confusing gaps.
-		if err := checkWorkflowDefinition(in.Definition); err != nil {
+		lang, err := languageOf(&o, in.Definition)
+		if err == nil {
+			err = checkWorkflowIn(lang, in.Definition)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
 		}
-	}
-	if in.Definition.Kind == KindWorkflow {
 		// A draft has not been published, so it has no recorded names: read
 		// them from the code as publishing does, so a signal() the draft makes
 		// is checked against the same list.
 		if in.Definition.Signals == nil {
-			names, err := scriptcheck.Signals(in.Definition.Code)
+			names, err := lang.Signals(in.Definition.Code)
 			if err != nil {
 				return nil, fmt.Errorf("%w: definition %s: %v", ErrInvalidDefinition, in.Definition.ID, err)
 			}
@@ -424,8 +425,16 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			wrapPolicy = func(p sandbox.Policy) sandbox.Policy { return judge.wrapPolicy(rec.wrapPolicy(p)) }
 			entropy = replayEntropy(in.replayRun.Seed, entropy)
 		}
+		// Only a workflow names a language, and Simulate has refused one that
+		// is not known; an agent's scripts are the loop's own.
+		lang, err := languageOf(o, def)
+		if err != nil {
+			fail("%v", err)
+			return
+		}
 		ownAI := &atomic.Bool{}
 		l := buildLoop(o, ag, def, loopEnv{
+			scripts:     lang.Scripts(),
 			ownAI:       ownAI,
 			client:      client,
 			sessions:    sessions,
@@ -472,7 +481,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 			}
 			rec.foreign = []string{string(red)}
 			if def.Kind == KindWorkflow {
-				req.Script = wrapWorkflow(def.Code)
+				req.Script = lang.Program(def.Code)
 				rec.authorCode = def.Code
 			}
 		} else if def.Kind == KindWorkflow {
@@ -485,7 +494,7 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 				fail("%v", err)
 				return
 			}
-			req.Message, req.Script = msg, wrapWorkflow(def.Code)
+			req.Message, req.Script = msg, lang.Program(def.Code)
 			rec.authorCode = def.Code
 			if state != nil {
 				req.InitialState = json.RawMessage(state.(string))
@@ -531,7 +540,11 @@ func simulateRunWith(ctx context.Context, o *Options, in SimulationInput, runNo 
 	}
 	if def.Kind == KindWorkflow {
 		res.Stages = rec.stages()
-		res.Branches = wfStage.branchEntries(def.Code)
+		if inJavaScript(def) {
+			res.Branches = wfStage.branchEntries(def.Code)
+		} else {
+			res.Branches = wfStage.branchLabels()
+		}
 		if res.Status == scenario.StatusCompleted && json.Valid([]byte(answer)) {
 			// The program's return value, as the engine stores it in
 			// agents.output; the same text is also the answer.

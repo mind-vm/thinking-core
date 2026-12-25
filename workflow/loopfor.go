@@ -88,6 +88,9 @@ type loopEnv struct {
 	// the metered one. A host can bind any function to that name, so the name
 	// alone never frees it. nil is not tracked (production).
 	ownAI *atomic.Bool
+	// scripts runs a workflow that is not JavaScript; nil is JavaScript. The
+	// engine leaves it nil, as it stores no other workflow.
+	scripts agentloop.Language
 }
 
 // loopFor builds the loop for one phase of one agent. It is built per phase,
@@ -266,7 +269,12 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 	if env.wrapPolicy != nil {
 		policy = env.wrapPolicy(policy)
 	}
+	check := scriptcheck.Check
+	if env.scripts != nil {
+		check = nil // it reads JavaScript; the language has checked its own
+	}
 	return agentloop.New(agentloop.Config{
+		Language:       env.scripts,
 		LLM:            client,
 		Sessions:       env.sessions,
 		Steps:          env.steps,
@@ -276,7 +284,7 @@ func buildLoop(o *Options, ag Agent, def Definition, env loopEnv) agentloop.Loop
 		Model:          def.Model,
 		MaxIterations:  def.Limits.MaxIterations,
 		RunTimeout:     phaseTimeoutFor(o, def),
-		ScriptCheck:    scriptcheck.Check,
+		ScriptCheck:    check,
 		AnswerCheck:    answerCheck(def),
 		Redactor:       o.Redactor,
 		TracerProvider: o.TracerProvider,
