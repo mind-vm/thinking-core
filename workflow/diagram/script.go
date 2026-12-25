@@ -73,6 +73,12 @@ type Test struct {
 	Span Span
 	// Label is the label of when(), or else the condition as written.
 	Label string
+	// Condition is what is compared, in words, if the front end can say it: a
+	// label is written by the author and may claim something else.
+	Condition string
+	// Asks is the approval the condition consists of, with Not if the test is
+	// for its refusal: when("declined", not approve(...)). It is among Calls.
+	Asks *Call
 	// When is where when() is called, as the runtime reports it; nil without.
 	When *Pos
 	// Calls are the calls of the condition, without when(). Once says that a
@@ -130,6 +136,9 @@ type Call struct {
 	Span Span
 	// Deadline is the ttl or timeout as written.
 	Deadline string
+	// Args are the arguments in words, each with the name of its parameter,
+	// of a pack function or an effect.
+	Args []string
 	// Next is the input of continueAsNew as written.
 	Next string
 	// Branches are those of all and race.
