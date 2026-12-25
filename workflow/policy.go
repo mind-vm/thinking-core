@@ -269,12 +269,15 @@ func taintVerdict(ctx context.Context, ag Agent, def Definition, c sandbox.Call,
 	if err == nil && child {
 		var pe []pgstore.ReviewEdit
 		pe, err = h.ReviewEdits(ctx, ag.ParentID)
+		// A confirmation is for the instance whose person gave it, not for
+		// the models it hands tasks to.
+		pe = slices.DeleteFunc(pe, func(e pgstore.ReviewEdit) bool { return e.Confirmed })
 		edits = append(edits, pe...)
 	}
 	if err != nil {
 		return fail
 	}
-	targets = slices.DeleteFunc(targets, func(t string) bool { return addedByPerson(t, edits) })
+	targets = slices.DeleteFunc(targets, func(t string) bool { return addedByPerson(t, edits) || confirmedByPerson(t, edits, red) })
 	for _, f := range foreign {
 		if !json.Valid([]byte(f)) {
 			// A source that cannot be read cannot clear any target.
@@ -301,7 +304,21 @@ func addedByPerson(target string, edits []pgstore.ReviewEdit) bool {
 	in := func(raw json.RawMessage) bool {
 		return slices.ContainsFunc(collectStrings(raw), func(s string) bool { return strings.Contains(strings.ToLower(s), c) })
 	}
-	return slices.ContainsFunc(edits, func(e pgstore.ReviewEdit) bool { return in(e.Edited) && !in(e.Shown) })
+	return slices.ContainsFunc(edits, func(e pgstore.ReviewEdit) bool { return !e.Confirmed && in(e.Edited) && !in(e.Shown) })
+}
+
+// confirmedByPerson reports whether a person said yes to a review that asked
+// them to confirm exactly this target. The whole value has to match, letter for
+// letter: a yes to one address says nothing about a longer text it is part of,
+// and when in doubt the send asks. A value they saw with something hidden in it
+// is not confirmed, because they do not know what it was.
+func confirmedByPerson(target string, edits []pgstore.ReviewEdit, red *redact.Redactor) bool {
+	if red.PlaceholderIn(target) != "" {
+		return false
+	}
+	return slices.ContainsFunc(edits, func(e pgstore.ReviewEdit) bool {
+		return e.Confirmed && slices.Contains(collectStrings(e.Edited), target)
+	})
 }
 
 // withRedacted is targets plus what the redactor makes of each, when it

@@ -37,7 +37,10 @@ type Approval struct {
 	Script string
 	// Editable are the fields of the data the person may change with a yes,
 	// and nil unless the question is a review(). Edits is what they changed.
-	Editable       []string
+	Editable []string
+	// Confirm are the fields a yes vouches for: a send to exactly these values
+	// does not ask again in this instance. Show them prominently.
+	Confirm        []string
 	Edits          json.RawMessage
 	Status         string
 	DecidedBy      string

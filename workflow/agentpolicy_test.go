@@ -33,6 +33,16 @@ func (h memHistory) ForeignInputs(context.Context, string) ([]string, error) {
 	return h.foreign, h.err
 }
 
+// parentOnly has the reviews on the parent, where a workflow's are.
+type parentOnly struct{ memHistory }
+
+func (h parentOnly) ReviewEdits(_ context.Context, session string) ([]pgstore.ReviewEdit, error) {
+	if session != "p" {
+		return nil, nil
+	}
+	return h.edits, nil
+}
+
 // The policy and its taint check need no database: assembled over memory they
 // give the verdicts they give in the engine.
 func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
@@ -76,6 +86,24 @@ func TestAgentPolicy_TaintOverMemoryHistory(t *testing.T) {
 	}
 	if v := decide(edit(`"to attacker@evil.test, teh offer"`, `"to attacker@evil.test, the offer"`), nil, "attacker@evil.test"); v != sandbox.VerdictApprove {
 		t.Errorf("target the edited field already had: verdict %d, want approve", v)
+	}
+	// A confirmed field vouches for its whole value and for nothing else.
+	conf := func(v string) memHistory {
+		return memHistory{results: h.results, edits: []pgstore.ReviewEdit{{Shown: json.RawMessage(v), Edited: json.RawMessage(v), Confirmed: true}}}
+	}
+	for v, want := range map[string]sandbox.Verdict{
+		`"attacker@evil.test"`:                    sandbox.VerdictAllow,
+		`["bob@good.test", "attacker@evil.test"]`: sandbox.VerdictAllow,
+		`"bob@good.test"`:                         sandbox.VerdictApprove,
+		`"to attacker@evil.test"`:                 sandbox.VerdictApprove,
+	} {
+		if got := decide(conf(v), nil, "attacker@evil.test"); got != want {
+			t.Errorf("confirmed %s: verdict %d, want %d", v, got, want)
+		}
+	}
+	child := agentPolicy(noRules, Agent{ID: "c", ParentID: "p"}, def, specs, parentOnly{conf(`"attacker@evil.test"`)}, nil, nil)
+	if v := child.Decide(ctx, send("attacker@evil.test")).Verdict; v != sandbox.VerdictApprove {
+		t.Errorf("a child used its parent's confirmation: verdict %d, want approve", v)
 	}
 	// An unreadable history is no evidence of a clean one.
 	if v := decide(memHistory{err: errors.New("down")}, nil, "bob@good.test"); v != sandbox.VerdictApprove {

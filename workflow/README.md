@@ -188,7 +188,7 @@ the instance to the others.
 | --- | --- |
 | `agent(name, input, {budgetMicros?})` | runs a child agent and returns its answer; throws if it fails. With an `output_schema` on the agent the answer is an object |
 | `approve(role, data, {ttl?})` | asks a person with that role; `true`, or `false` for a no or an expiry. Each call is its own question |
-| `review(role, data, {edit?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed. A no is `approved: false`, not an error. `data` must be an object |
+| `review(role, data, {edit?, confirm?, ttl?})` | asks like `approve`, and the person may change the fields named in `edit` before saying yes. Returns `{approved, data, edited, expired, reason}`: `data` with their changes, `edited` the names of the changed fields, `expired` true when the deadline passed. A no is `approved: false`, not an error. `confirm: ["to"]` lets the yes cover the recipient as well: a send of this instance to exactly that value does not ask again because a third party wrote it. `data` must be an object |
 | `all([() => agent(...), ...], {timeout?})` | runs the branches together, returns their answers in listed order; throws for the first failed one |
 | `race([() => agent(...), ...], {timeout?})` | returns `{index, value}` of the first to end and kills the rest |
 | `sleep(ms)`, `ask(...)` | as for agents |
@@ -434,7 +434,11 @@ and a text that still holds a redaction placeholder are `400` and leave the
 question open. The original stays in the payload and the changes in `edits`;
 the event `approval_decided` names the changed fields and not their content. An
 address a person writes into a review counts as theirs for the check on foreign
-text; one the field already had does not.
+text; one the field already had does not. A field the script names in `confirm`
+is the exception: the question names its value first, the list has it under
+`confirm` for a surface to highlight, and a yes vouches for exactly that value,
+in this instance and not in the agents it starts. A value that was shown with
+something redacted in it is never confirmed.
 Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 `409`, `ErrForbidden` `403`, a malformed request `400`.
 

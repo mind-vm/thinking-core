@@ -279,6 +279,7 @@ func (r *simRecorder) HumanTexts(_ context.Context, session string) ([]string, e
 func (r *simRecorder) ReviewEdits(_ context.Context, session string) ([]pgstore.ReviewEdit, error) {
 	out := []pgstore.ReviewEdit{}
 	var shown map[string]json.RawMessage
+	var confirm []string
 	for _, s := range r.steps.All(session) {
 		switch s.StepType {
 		case agentloop.StepTypeSuspend:
@@ -287,6 +288,7 @@ func (r *simRecorder) ReviewEdits(_ context.Context, session string) ([]pgstore.
 			shown = nil
 			if json.Unmarshal(s.ToolArgs, &a) == nil && json.Unmarshal(a.Suspension.Payload, &p) == nil && p.Review {
 				_ = json.Unmarshal(p.Args, &shown)
+				confirm = p.Confirm
 			}
 		case agentloop.StepTypeResume:
 			var a struct{ Value reviewAnswer }
@@ -295,6 +297,13 @@ func (r *simRecorder) ReviewEdits(_ context.Context, session string) ([]pgstore.
 			}
 			for name, v := range a.Value.Edits {
 				out = append(out, pgstore.ReviewEdit{Shown: shown[name], Edited: v})
+			}
+			for _, name := range confirm {
+				v, changed := a.Value.Edits[name]
+				if !changed {
+					v = shown[name]
+				}
+				out = append(out, pgstore.ReviewEdit{Shown: shown[name], Edited: v, Confirmed: true})
 			}
 			shown = nil
 		}

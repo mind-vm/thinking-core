@@ -71,7 +71,8 @@ korrigierter Tippfehler eine untergeschobene Adresse freischalten.
 **Entscheidung O1** (von flowbook als zugestimmt gemeldet, 25.12.2026)**:** Im Leitbeispiel kommt der Empfänger aus der Kundenmail. Nach der Freigabe des Entwurfs fragt die Engine
 beim Senden deshalb ein zweites Mal. Lösung: `review(..., confirm=["to"])`. Der Freigebende sieht diese Felder
 hervorgehoben, und sein Ja gilt für genau diese Werte in dieser Instanz. Das lockert eine Schutzregel und
-kommt deshalb als eigener PR nach Punkt 1. Ein Test beweist, dass eine andere oder später geänderte Adresse weiter
+kommt deshalb als eigener PR nach Punkt 1. Verglichen wird der ganze Wert, Zeichen für Zeichen; ein Wert, der mit
+Platzhalter gezeigt wurde, gilt nie als bestätigt, und für gestartete Agenten gilt die Zusage nicht. Ein Test beweist, dass eine andere oder später geänderte Adresse weiter
 nachfragt.
 
 ### Schnittstelle

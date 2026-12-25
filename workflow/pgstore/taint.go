@@ -72,15 +72,24 @@ func (s *Store) HumanTexts(ctx context.Context, session string) ([]string, error
 }
 
 // ReviewEdit is one field a person changed in a review(): what they were shown
-// and what they made of it, both redacted.
-type ReviewEdit struct{ Shown, Edited json.RawMessage }
+// and what they made of it, both redacted. With Confirmed it is instead a field
+// the review asked them to confirm, changed or not: Edited is what they said
+// yes to.
+type ReviewEdit struct {
+	Shown, Edited json.RawMessage
+	Confirmed     bool
+}
 
-// ReviewEdits returns the fields people changed in a session's approved
+// ReviewEdits returns the fields people changed or confirmed in a session's approved
 // reviews.
 func (s *Store) ReviewEdits(ctx context.Context, session string) ([]ReviewEdit, error) {
 	rows, err := s.q.Query(ctx,
-		`SELECT coalesce((payload->'args'->e.key)::text, 'null'), e.value::text
-		 FROM approvals, json_each(edits) e WHERE agent_id = $1 AND status = 'approved' AND edits IS NOT NULL`, session)
+		`SELECT coalesce((payload->'args'->e.key)::text, 'null'), e.value::text, false
+		 FROM approvals, json_each(edits) e WHERE agent_id = $1 AND status = 'approved' AND edits IS NOT NULL
+		 UNION ALL
+		 SELECT coalesce((payload->'args'->f.name)::text, 'null'), coalesce(edits->f.name, payload->'args'->f.name, 'null'::json)::text, true
+		 FROM approvals, json_array_elements_text(coalesce(payload->'confirm', '[]'::json)) f(name)
+		 WHERE agent_id = $1 AND status = 'approved' AND editable IS NOT NULL`, session)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: review edits of %s: %w", session, err)
 	}
@@ -88,10 +97,11 @@ func (s *Store) ReviewEdits(ctx context.Context, session string) ([]ReviewEdit, 
 	out := []ReviewEdit{}
 	for rows.Next() {
 		var shown, edited string
-		if err := rows.Scan(&shown, &edited); err != nil {
+		var confirmed bool
+		if err := rows.Scan(&shown, &edited, &confirmed); err != nil {
 			return nil, fmt.Errorf("pgstore: scan review edit: %w", err)
 		}
-		out = append(out, ReviewEdit{Shown: json.RawMessage(shown), Edited: json.RawMessage(edited)})
+		out = append(out, ReviewEdit{Shown: json.RawMessage(shown), Edited: json.RawMessage(edited), Confirmed: confirmed})
 	}
 	return out, rows.Err()
 }
