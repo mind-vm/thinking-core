@@ -374,8 +374,11 @@ func childID(parentID string, seq int64, index int) string {
 // children the instance waits for, and how. It is stored on the agent, and is
 // all the engine needs to decide at commit time whether the wait is over.
 type waitPayload struct {
-	Mode     string   `json:"mode"`
-	Children []string `json:"children,omitempty"`
+	// Connection and Error are set for a call that failed with NeedsConnection.
+	Connection string   `json:"connection,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	Mode       string   `json:"mode"`
+	Children   []string `json:"children,omitempty"`
 	// Signal is the name a waitModeSignal wait takes; no child is listed.
 	Signal string `json:"signal,omitempty"`
 	Stage  string `json:"stage,omitempty"`

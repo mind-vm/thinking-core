@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, Punkte 1 bis 3 gebaut · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkte 1 bis 4 gebaut · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -217,10 +217,15 @@ func (e *Engine) ConnectionReady(ctx context.Context, tenantID, connection strin
   fortsetzt. Warten endet von selbst für alle Betroffenen.
 - **Der Name der Verbindung ist Sache der App.** Die Engine speichert ihn nur und verwaltet keine Zugangsdaten.
 - Ein Ereignis `connection_needed` meldet den ersten Fall. Die App sperrt die Verbindung und benachrichtigt.
+- **Kein verlorenes „wieder bereit":** Meldet sich jemand an, während der gescheiterte Aufruf noch gespeichert wird, wartet
+  die Instanz nicht, sondern versucht es sofort noch einmal. Sonst wartete sie auf eine Meldung, die schon kam.
+- **Zu früh gemeldet** schadet nicht: Der Aufruf scheitert wieder, die Instanz wartet wieder, und das Ereignis kommt erneut.
+- Eine zurückgehaltene Zustellung lässt sich noch stornieren, denn es ist nichts geschehen.
 - **Bedingung:** Der Handler meldet das nur, solange nichts geschehen ist. Sonst liefe der Aufruf doppelt.
 
 **Folgen:** In der Migration ist eine so wartende Instanz nicht beweisbar, sie muss erst weiterlaufen. Fristen von
-`all`/`race` laufen weiter. Die Simulation ruft keine echten Handler auf und kennt den Fall nicht.
+`all`/`race` laufen weiter. Die Simulation ruft keine echten Handler auf und kennt den Fall nicht;
+ein Schattenlauf endet mit einem Fehler, der die Verbindung nennt.
 
 ## 7. Aufbewahrung und Löschung
 

@@ -156,6 +156,17 @@ Whoever may approve the function may decide. `GET /v1/effects?status=unclear`
 lists what is open, and `effect_unclear` and `effect_resolved` are events a
 webhook can subscribe to. See [ADR-0024](../docs/adr/0024-outbox-for-effects.md).
 
+**A sign-in that has expired.** A function or a `Deliver` that fails because a
+person has to sign in again returns `workflow.NeedsConnection("mail/ada", err)`,
+and only while nothing has happened yet. The agent then waits (reason
+`connection`), or the delivery is held back (`blocked`, and the attempt does not
+count). The event `connection_needed` reports the first failure, and
+`GET /v1/connections` lists what is needed. After the sign-in the application
+calls `ConnectionReady`, or `POST /v1/connections/ready` with
+`{connection}`, and everything that waited makes the same call again. The name
+is the application's own; the engine stores no credentials. A script does not
+notice any of it and cannot catch it.
+
 ## Workflows
 
 A workflow is a JavaScript program a person wrote, run durably by the same loop
@@ -493,6 +504,8 @@ Errors are `{"error": "..."}`; the engine's `ErrNotFound` is `404`, `ErrState`
 | `POST /v1/effects/{id}/cancel` | `{reason?}`; takes back a delivery before its first attempt; `409` once one has begun |
 | `POST /v1/definitions/{id}/versions/{v}/kill` | admin: `?hard=true` optional; stops every running instance of the version and retires it, answers `{killed: n}`; a start on it is then `409` |
 | `POST /v1/definitions/{id}/versions/{v}/unwatch` | admin: closes the version's watch |
+| `GET /v1/connections` | admin: `{connections: [{connection, since, agents, effects}]}`, the sign-ins something waits for |
+| `POST /v1/connections/ready` | admin: `{connection}`; answers `{woken: n}`. A call that still fails goes back to waiting |
 | `POST /v1/webhooks` | admin: `{url, events?}`; `201` with the `secret`, shown only now |
 | `GET /v1/webhooks` | admin: `{webhooks: [{id, url, events, created_at}]}`, never the secret |
 | `DELETE /v1/webhooks/{id}` | admin: stops it and drops what it had not delivered; `204` |
@@ -691,6 +704,7 @@ address is known.
 **Webhooks.** A subscription (`events` from `approval`, `approval_reminder`,
 `approval_handed_over`, `approval_postponed`, `approval_decided`,
 `input`, `status`, `effect_failed`, `effect_unclear`, `effect_resolved`,
+`effect_blocked`, `connection_needed`,
 `watched`; all when omitted) gets a `POST` per event:
 `{id, type, tenant_id, agent_id, seq, created_at, payload}`, with
 `Webhook-Id` (one per subscriber and event, the same on every retry: dedupe on

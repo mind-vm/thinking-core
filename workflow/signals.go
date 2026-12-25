@@ -108,8 +108,13 @@ func eventReason(s *sandbox.Suspension) string {
 	var p struct {
 		Mode string `json:"mode"`
 	}
-	if json.Unmarshal(s.Payload, &p) == nil && p.Mode == waitModeSignal {
-		return ReasonSignal
+	if json.Unmarshal(s.Payload, &p) == nil {
+		switch p.Mode {
+		case waitModeSignal:
+			return ReasonSignal
+		case waitModeConnection:
+			return ReasonConnection
+		}
 	}
 	return ReasonAgents
 }

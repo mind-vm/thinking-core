@@ -19,6 +19,9 @@ const (
 	// EffectUnclear is an Unrepeatable effect whose attempt ended without a
 	// known outcome. Nothing happens to it until ResolveEffect.
 	EffectUnclear = "unclear"
+	// EffectBlocked waits for a connection to be signed in again
+	// (NeedsConnection).
+	EffectBlocked = "blocked"
 )
 
 // EffectOutcome is what a person says about an unclear delivery.
@@ -54,6 +57,7 @@ type EffectRecord struct {
 	Unrepeatable   bool
 	Attempts       int
 	LastError      string
+	Connection     string // what a blocked one waits for
 	CreatedAt      time.Time
 	StartedAt      *time.Time // the last attempt, if it is not known to have done nothing
 	DeliveredAt    *time.Time
@@ -210,7 +214,7 @@ func (e *Engine) CancelEffect(ctx context.Context, tenantID, effectID, reason st
 		if err := checkDecider(ctx, tx, tenantID, actor, name, class, nil); err != nil {
 			return err
 		}
-		if status != EffectPending {
+		if status != EffectPending && status != EffectBlocked {
 			return fmt.Errorf("%w: the delivery is already %s", ErrState, status)
 		}
 		if attempts > 0 {
@@ -218,7 +222,7 @@ func (e *Engine) CancelEffect(ctx context.Context, tenantID, effectID, reason st
 		}
 		reason := e.opts.Redactor.Apply(reason)
 		if _, err := tx.Exec(ctx,
-			`UPDATE outbox SET status = 'cancelled', decision = 'cancel', decided_by = $2, decision_reason = $3, decided_at = now() WHERE id = $1`,
+			`UPDATE outbox SET status = 'cancelled', connection = NULL, decision = 'cancel', decided_by = $2, decision_reason = $3, decided_at = now() WHERE id = $1`,
 			effectID, nullIfEmpty(actor.Name), nullIfEmpty(reason)); err != nil {
 			return fmt.Errorf("workflow: cancel effect: %w", err)
 		}
@@ -252,7 +256,7 @@ func (e *Engine) EffectsPage(ctx context.Context, tenantID, status, after string
 	rows, err := e.pool.Query(ctx,
 		`SELECT id::text, agent_id::text, script_seq, call_index, name, class, args::text, idem_key, status, unrepeatable, attempts,
 		        coalesce(last_error, ''), created_at, attempt_started_at, delivered_at,
-		        coalesce(decision, ''), coalesce(decided_by, ''), coalesce(decision_reason, ''), decided_at
+		        coalesce(decision, ''), coalesce(decided_by, ''), coalesce(decision_reason, ''), decided_at, coalesce(connection, '')
 		 FROM outbox WHERE tenant_id = $1 AND ($2 = '' OR status = $2) `+tail+`ORDER BY created_at DESC, id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: list effects: %w", err)
@@ -263,7 +267,7 @@ func (e *Engine) EffectsPage(ctx context.Context, tenantID, status, after string
 		var r EffectRecord
 		var raw string
 		if err := rows.Scan(&r.ID, &r.AgentID, &r.ScriptSeq, &r.CallIndex, &r.Name, &r.Class, &raw, &r.Key, &r.Status, &r.Unrepeatable, &r.Attempts,
-			&r.LastError, &r.CreatedAt, &r.StartedAt, &r.DeliveredAt, &r.Decision, &r.DecidedBy, &r.DecisionReason, &r.DecidedAt); err != nil {
+			&r.LastError, &r.CreatedAt, &r.StartedAt, &r.DeliveredAt, &r.Decision, &r.DecidedBy, &r.DecisionReason, &r.DecidedAt, &r.Connection); err != nil {
 			return nil, err
 		}
 		// Stored as they were, because Deliver needs them so; nobody else does.

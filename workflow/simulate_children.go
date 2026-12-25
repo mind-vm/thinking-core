@@ -147,7 +147,14 @@ func (r *simRun) drive(ctx context.Context, d driveSpec) driveOut {
 			if v.Suspension.Reason == sandbox.SuspendEvent {
 				var next *agentloop.Resume
 				var stop *driveOut
-				if mode, _ := waitMode(v.Suspension); mode == waitModeSignal {
+				mode, _ := waitMode(v.Suspension)
+				if mode == waitModeConnection {
+					// Only a shadow run meets it: it reads production for real.
+					var p waitPayload
+					_ = json.Unmarshal(v.Suspension.Payload, &p)
+					return fail("%s needs the connection %s to be signed in again: %s", v.Suspension.Call.Name, p.Connection, r.o.Redactor.Apply(p.Error))
+				}
+				if mode == waitModeSignal {
 					next, stop = r.resolveSignal(v.Suspension)
 					if stop != nil && stop.waiting != nil && d.agent != "" {
 						stop.waiting.Agent = d.agent

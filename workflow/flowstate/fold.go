@@ -128,7 +128,7 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 			}
 		case "approval_decided":
 			decided[ev.ApprovalID] = ev
-		case "effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved":
+		case "effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved", "effect_blocked":
 			if ev.Keyed {
 				effects[k] = ev
 			}
@@ -207,6 +207,8 @@ func Fold(g *diagram.Graph, cur AgentView, events []Event) State {
 				c.status, c.message = StatusError, clip(ef.Error)
 			case "effect_unclear":
 				c.status, c.message = StatusError, clip("may or may not have happened, a person has to say: "+ef.Error)
+			case "effect_blocked":
+				c.status, c.message = StatusRunning, clip("wartet auf neue Anmeldung: "+ef.Error)
 			case "effect_resolved":
 				switch ef.Status {
 				case "performed":

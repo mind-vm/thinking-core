@@ -16,7 +16,7 @@ import (
 // the fold never looks at it.
 var flowEventTypes = []string{
 	"call", "approval", "approval_handed_over", "approval_decided",
-	"effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved",
+	"effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved", "effect_blocked",
 	"agent_started", "agent_finished", "wait_timeout", "branch", "migrated",
 }
 

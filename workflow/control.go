@@ -367,7 +367,7 @@ func (e *Engine) killTx(ctx context.Context, tx pgx.Tx, ag Agent, hard bool) err
 		if _, err := tx.Exec(ctx,
 			// One that may have happened is not taken back by saying so: its
 			// attempt, or the sweep after it, records it as unclear.
-			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status = 'pending'
+			`UPDATE outbox SET status = 'cancelled' WHERE agent_id = $1 AND status IN ('pending', 'blocked')
 			   AND NOT (unrepeatable AND attempt_started_at IS NOT NULL)`, ag.ID); err != nil {
 			return fmt.Errorf("workflow: cancel effects: %w", err)
 		}

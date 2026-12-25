@@ -344,6 +344,10 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 	// A fresh Phase every time: one that was flushed cannot be flushed
 	// again, and one that was dropped carries sequence numbers of steps
 	// that never existed.
+	var mark int64
+	if err := e.pool.QueryRow(ctx, `SELECT `+readyMarkSQL, ag.TenantID).Scan(&mark); err != nil {
+		return outRetry, err
+	}
 	phase := e.store.BeginPhase()
 	l, stage := e.loopFor(ag, def, lang, phase)
 	// Only an instance's calls go on its feed: an agent's script is the
@@ -422,7 +426,7 @@ func (e *Engine) advancePhase(ctx context.Context, job *river.Job[PhaseArgs], ag
 		return outStop, nil
 	}
 
-	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID}
+	spec := commitSpec{Agent: ag, From: st.from, Phase: phase, Effects: stage, Verdict: v, RunID: res.RunID, InboxID: inboxID, Job: job, TraceID: traceID, ReadyMark: mark}
 	if feed != nil {
 		spec.Calls, spec.Code = feed, def.Code
 	}

@@ -22,6 +22,7 @@ type effectJSON struct {
 	Unrepeatable   bool            `json:"unrepeatable"`
 	Attempts       int             `json:"attempts"`
 	LastError      string          `json:"last_error,omitempty"`
+	Connection     string          `json:"connection,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	StartedAt      *time.Time      `json:"started_at,omitempty"`
 	DeliveredAt    *time.Time      `json:"delivered_at,omitempty"`
@@ -34,9 +35,9 @@ type effectJSON struct {
 func (s *Server) listEffects(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch q.Get("status") {
-	case "", workflow.EffectPending, workflow.EffectDelivered, workflow.EffectFailed, workflow.EffectCancelled, workflow.EffectUnclear:
+	case "", workflow.EffectPending, workflow.EffectDelivered, workflow.EffectFailed, workflow.EffectCancelled, workflow.EffectUnclear, workflow.EffectBlocked:
 	default:
-		writeError(w, http.StatusBadRequest, "status is pending, delivered, failed, cancelled or unclear")
+		writeError(w, http.StatusBadRequest, "status is pending, delivered, failed, cancelled, unclear or blocked")
 		return
 	}
 	limit, ok := queryInt(r, "limit")
@@ -52,7 +53,7 @@ func (s *Server) listEffects(w http.ResponseWriter, r *http.Request) {
 	out := make([]effectJSON, len(list))
 	for i, e := range list {
 		out[i] = effectJSON{ID: e.ID, AgentID: e.AgentID, Seq: e.ScriptSeq, Index: e.CallIndex, Name: e.Name, Class: e.Class, Args: e.Args,
-			Key: e.Key, Status: e.Status, Unrepeatable: e.Unrepeatable, Attempts: e.Attempts, LastError: e.LastError, CreatedAt: e.CreatedAt,
+			Key: e.Key, Status: e.Status, Unrepeatable: e.Unrepeatable, Attempts: e.Attempts, LastError: e.LastError, Connection: e.Connection, CreatedAt: e.CreatedAt,
 			StartedAt: e.StartedAt, DeliveredAt: e.DeliveredAt, Decision: string(e.Decision), DecidedBy: e.DecidedBy,
 			DecisionReason: e.DecisionReason, DecidedAt: e.DecidedAt}
 	}
