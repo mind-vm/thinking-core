@@ -92,9 +92,11 @@ type workflowApprovalPayload struct {
 	Args     json.RawMessage `json:"args,omitempty"`
 	Role     string          `json:"role,omitempty"`
 	TTLMs    int64           `json:"ttl_ms,omitempty"`
-	// Review and Editable are set by review().
+	// Review, Editable and Confirm are set by review(). Confirm names the
+	// fields whose values a yes vouches for (confirmedByPerson).
 	Review   bool     `json:"review,omitempty"`
 	Editable []string `json:"editable,omitempty"`
+	Confirm  []string `json:"confirm,omitempty"`
 }
 
 // wfApprovals asks the way the core does, except for approve(): its question
@@ -962,16 +964,16 @@ const workflowLibJS = `
     }
   };
 
-  // review(role, data, {edit, ttl}) asks like approve() and lets the person
-  // change the named fields. The answer is an object, for a no as well.
+  // review(role, data, {edit, confirm, ttl}) asks like approve() and lets the
+  // person change the named fields; a yes vouches for the confirmed ones. The answer is an object, for a no as well.
   g.review = function (role, data, opts) {
     if (opts !== undefined && opts !== null) {
-      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'edit' && k !== 'ttl'; })) {
+      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'edit' && k !== 'confirm' && k !== 'ttl'; })) {
         throw new Error('review: the third argument is an options object like {edit: ["subject", "body"], ttl: ms("2d")}');
       }
     }
     var ttl = opts && opts.ttl !== undefined && opts.ttl !== null ? g.ms(opts.ttl) : null;
-    return wf.review(role, data, ttl, opts && opts.edit ? opts.edit : []);
+    return wf.review(role, data, ttl, opts && opts.edit ? opts.edit : [], opts && opts.confirm ? opts.confirm : []);
   };
 
   // Inside an all/race thunk agent() only starts the child and returns a

@@ -171,6 +171,8 @@ func TestReview_BadArgumentsFailTheInstance(t *testing.T) {
 		"data that is no object": {`review("sales", "text")`, "must be an object"},
 		"an unknown field":       {`review("sales", { a: 1 }, { edit: ["b"] })`, "not a field"},
 		"edit that is no list":   {`review("sales", { a: 1 }, { edit: "a" })`, "list of field names"},
+		"confirming a number":    {`review("sales", { a: 1 }, { confirm: ["a"] })`, "must be a text"},
+		"an unknown confirm":     {`review("sales", { a: 1 }, { confirm: ["b"] })`, "not a field"},
 		"a misspelt option":      {`review("sales", { a: 1 }, { edits: ["a"] })`, "options object"},
 	} {
 		r.defineWorkflow("bad", "return "+tc.call+";")
@@ -211,6 +213,94 @@ func TestReview_EditsAreHistoryForTheTaintCheck(t *testing.T) {
 	}
 	if !addedByPerson("new@good.test", got) || addedByPerson("bob@good.test", got) {
 		t.Error("only the address the person wrote is theirs")
+	}
+}
+
+// One yes for the draft and its recipient: the first send goes through, a send
+// to another address the same mail named still asks. In the engine and in a
+// simulation alike.
+const confirmFlow = `
+const mail = signal("mail");
+const r = review("sales", { to: mail.from, body: "x" }, { edit: ["to"], confirm: ["to"] });
+mailEffect(r.data.to);
+stage("sent");
+mailEffect(mail.other);
+return "both";`
+
+func (r *rig) startConfirm(from, other string) (Agent, Approval) {
+	r.t.Helper()
+	if _, err := r.eng.PutDefinition(context.Background(), r.tenant.ID, Definition{ID: "reply", Kind: KindWorkflow, Code: confirmFlow,
+		Packs: []string{"mailEffect"}, AllowIrreversible: []string{"mailEffect"}}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.run()
+	ag := r.startInstance("reply", `null`)
+	r.mustSend(ag.ID, "mail", `{"from":"`+from+`","other":"`+other+`"}`)
+	return ag, r.waitApproval("pending")
+}
+
+func TestReviewConfirm_CoversThisValueAndNoOther(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edits, other, asks string
+		sent               int
+	}{
+		"confirmed as it was":                {`{}`, "eve@evil.test", "eve@evil.test", 1},
+		"changed to the other address":       {`{"to":"eve@evil.test"}`, "eve@evil.test", "", 2},
+		"changed, so the original is not it": {`{"to":"bob@good.test"}`, "ada@example.com", "ada@example.com", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newReplayAPI(t, nil, nil)
+			ag, ap := a.startConfirm("ada@example.com", tc.other)
+			if !slices.Equal(ap.Confirm, []string{"to"}) || !strings.HasPrefix(ap.Question, `A yes also confirms to = "ada@example.com"`) {
+				t.Fatalf("the person is not told what a yes covers: %v %q", ap.Confirm, ap.Question)
+			}
+			if err := a.release(ap.ID, tc.edits); err != nil {
+				t.Fatal(err)
+			}
+			if tc.asks == "" {
+				a.waitStatus(ag.ID, StatusCompleted, wait)
+			} else if next := a.waitApproval("pending"); next.Func != "mailEffect" || !slices.Equal(next.Targets, []string{tc.asks}) {
+				t.Fatalf("asked for %s to %v, want mailEffect to %s", next.Func, next.Targets, tc.asks)
+			}
+			if n := a.count(`SELECT count(*) FROM outbox WHERE agent_id = $1`, ag.ID); n != tc.sent {
+				t.Errorf("%d mails handed over, want %d", n, tc.sent)
+			}
+		})
+	}
+}
+
+// A no confirms nothing, and neither does a yes to a value with a part hidden.
+func TestReviewConfirm_NotWithoutAnInformedYes(t *testing.T) {
+	a := newReplayAPI(t, nil, func(o *Options) { o.Redactor = redact.New([]string{"s3cr3t"}, []string{"[KEY]"}) })
+	_, ap := a.startConfirm("s3cr3t@evil.test", "eve@evil.test")
+	if err := a.release(ap.ID, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if next := a.waitApproval("pending"); next.Func != "mailEffect" || !strings.Contains(next.Targets[0], "[KEY]") {
+		t.Errorf("asked for %s to %v, want the address that was shown with a part hidden", next.Func, next.Targets)
+	}
+	b := newReplayAPI(t, nil, nil)
+	_, ap = b.startConfirm("ada@example.com", "eve@evil.test")
+	if err := b.decide(ap.ID, false, salesperson); err != nil {
+		t.Fatal(err)
+	}
+	if next := b.waitApproval("pending"); next.Func != "mailEffect" || next.Targets[0] != "ada@example.com" {
+		t.Errorf("after a no: asked for %s to %v", next.Func, next.Targets)
+	}
+}
+
+func TestReviewConfirm_Simulated(t *testing.T) {
+	r := newSimRig(t)
+	sc := loadSim(t, "review_taint.yaml")
+	sc.Expect = nil
+	def := draftOf(t, sc)
+	def.Code = strings.Replace(def.Code, "{ edit:", `{ confirm: ["to"], edit:`, 1)
+	if res := r.one(sc, def, ""); res.Status != scenario.StatusCompleted {
+		t.Errorf("confirmed: %s %s %+v", res.Status, res.Failure, res.WaitingFor)
+	}
+	def.Code = strings.Replace(def.Code, "mailEffect(r.data.to)", `mailEffect(from.replace("attacker", "ttacker"))`, 1)
+	if res := r.one(sc, def, ""); res.Status != scenario.StatusWaiting {
+		t.Errorf("another address found in the mail: %s", res.Status)
 	}
 }
 

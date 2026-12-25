@@ -702,6 +702,13 @@ func (e *Engine) queryApprovals(ctx context.Context, tail string, args ...any) (
 			return nil, err
 		}
 		a.Payload = json.RawMessage(payload)
+		if a.Editable != nil {
+			var p workflowApprovalPayload
+			if err := json.Unmarshal(a.Payload, &p); err != nil {
+				return nil, fmt.Errorf("workflow: read review: %w", err)
+			}
+			a.Confirm = p.Confirm
+		}
 		if edits != nil {
 			a.Edits = json.RawMessage(*edits)
 		}

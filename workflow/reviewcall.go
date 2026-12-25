@@ -24,9 +24,9 @@ import (
 // person's answer.
 const wfReview = "wf.review"
 
-// maxEditable bounds the fields one review may open. A person decides about
-// them one by one.
-const maxEditable = 20
+// maxReviewFields bounds the fields one review may open or have confirmed. A
+// person decides about them one by one.
+const maxReviewFields = 20
 
 // reviewAnswer is what the engine hands the waiting call. It is not what the
 // script gets: the unchanged fields come from the call's own arguments, because
@@ -38,7 +38,8 @@ type reviewAnswer struct {
 	Edits    map[string]json.RawMessage `json:"edits,omitempty"`
 }
 
-// reviewArgs are review()'s arguments as wf.review(role, data, ttl, edit).
+// reviewArgs are review()'s arguments as wf.review(role, data, ttl, edit,
+// confirm).
 func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 	role, data, ttl, err := approveArgs("review", c)
 	if err != nil {
@@ -48,29 +49,64 @@ func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 	if !ok {
 		return workflowApprovalPayload{}, fmt.Errorf("review: the data must be an object, whose fields the person sees by name, got %T", c.Arg(1))
 	}
-	editable := []string{}
-	switch list := c.Arg(3).(type) {
+	editable, err := fieldNames("edit", c.Arg(3), fields)
+	if err != nil {
+		return workflowApprovalPayload{}, err
+	}
+	confirm, err := fieldNames("confirm", c.Arg(4), fields)
+	if err != nil {
+		return workflowApprovalPayload{}, err
+	}
+	question := "The workflow asks " + role + " to review: "
+	// Named before the data and in the question itself: a yes that lets a send
+	// through must not depend on a surface knowing to highlight the field.
+	for i := len(confirm) - 1; i >= 0; i-- {
+		name := confirm[i]
+		if !textOrTexts(fields[name]) {
+			return workflowApprovalPayload{}, fmt.Errorf("review: confirm names %q, which must be a text or a list of texts, such as a mail address", name)
+		}
+		v, err := json.Marshal(fields[name])
+		if err != nil {
+			return workflowApprovalPayload{}, fmt.Errorf("review: confirm: %w", err)
+		}
+		question = "A yes also confirms " + name + " = " + truncate(string(v), 200) + ". " + question
+	}
+	return workflowApprovalPayload{
+		Func: "review:" + role, Class: c.Class.String(), Question: question + truncate(string(data), 400),
+		Targets: []string{}, Args: data, Role: role, TTLMs: int64(ttl / time.Millisecond), Review: true, Editable: editable, Confirm: confirm,
+	}, nil
+}
+
+// fieldNames reads an option that lists fields of the data, each once.
+func fieldNames(option string, arg any, fields map[string]any) ([]string, error) {
+	out := []string{}
+	switch list := arg.(type) {
 	case nil:
 	case []any:
 		for _, v := range list {
 			name, ok := v.(string)
 			if _, there := fields[name]; !ok || !there {
-				return workflowApprovalPayload{}, fmt.Errorf("review: edit names %v, which is not a field of the data", v)
+				return nil, fmt.Errorf("review: %s names %v, which is not a field of the data", option, v)
 			}
-			if !slices.Contains(editable, name) {
-				editable = append(editable, name)
+			if !slices.Contains(out, name) {
+				out = append(out, name)
 			}
 		}
 	default:
-		return workflowApprovalPayload{}, fmt.Errorf("review: edit must be a list of field names like [\"subject\", \"body\"], got %v", list)
+		return nil, fmt.Errorf("review: %s must be a list of field names like [\"subject\", \"body\"], got %v", option, list)
 	}
-	if len(editable) > maxEditable {
-		return workflowApprovalPayload{}, fmt.Errorf("review: edit names %d fields, over the %d a review may open", len(editable), maxEditable)
+	if len(out) > maxReviewFields {
+		return nil, fmt.Errorf("review: %s names %d fields, over the %d a review may name", option, len(out), maxReviewFields)
 	}
-	return workflowApprovalPayload{
-		Func: "review:" + role, Class: c.Class.String(), Question: "The workflow asks " + role + " to review: " + truncate(string(data), 400),
-		Targets: []string{}, Args: data, Role: role, TTLMs: int64(ttl / time.Millisecond), Review: true, Editable: editable,
-	}, nil
+	return out, nil
+}
+
+func textOrTexts(v any) bool {
+	text := func(v any) bool { s, ok := v.(string); return ok && strings.TrimSpace(s) != "" }
+	if list, ok := v.([]any); ok {
+		return len(list) > 0 && !slices.ContainsFunc(list, func(v any) bool { return !text(v) })
+	}
+	return text(v)
 }
 
 func reviewSpec() sandbox.FuncSpec {

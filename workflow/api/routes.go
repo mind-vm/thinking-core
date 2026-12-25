@@ -59,6 +59,7 @@ type approvalJSON struct {
 	Payload        json.RawMessage `json:"payload"`
 	Script         string          `json:"script"`
 	Editable       []string        `json:"editable,omitempty"`
+	Confirm        []string        `json:"confirm,omitempty"`
 	Edits          json.RawMessage `json:"edits,omitempty"`
 	Status         string          `json:"status"`
 	DecidedBy      string          `json:"decided_by,omitempty"`
@@ -324,7 +325,7 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 	out := make([]approvalJSON, len(list))
 	for i, a := range list {
 		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Role: a.Role, Question: a.Question, Reason: a.Reason,
-			Targets: a.Targets, Payload: a.Payload, Editable: a.Editable, Edits: a.Edits, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
+			Targets: a.Targets, Payload: a.Payload, Editable: a.Editable, Confirm: a.Confirm, Edits: a.Edits, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
 			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
