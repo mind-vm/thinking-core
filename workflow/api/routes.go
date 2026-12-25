@@ -48,25 +48,27 @@ func agentOf(a workflow.Agent) agentJSON {
 }
 
 type approvalJSON struct {
-	ID             string          `json:"id"`
-	AgentID        string          `json:"agent_id"`
-	Func           string          `json:"func"`
-	Class          string          `json:"class"`
-	Role           string          `json:"role,omitempty"`
-	Question       string          `json:"question"`
-	Reason         string          `json:"reason,omitempty"`
-	Targets        []string        `json:"targets"`
-	Payload        json.RawMessage `json:"payload"`
-	Script         string          `json:"script"`
-	Editable       []string        `json:"editable,omitempty"`
-	Confirm        []string        `json:"confirm,omitempty"`
-	Edits          json.RawMessage `json:"edits,omitempty"`
-	Status         string          `json:"status"`
-	DecidedBy      string          `json:"decided_by,omitempty"`
-	DecisionReason string          `json:"decision_reason,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	ExpiresAt      time.Time       `json:"expires_at"`
-	DecidedAt      *time.Time      `json:"decided_at,omitempty"`
+	ID               string          `json:"id"`
+	AgentID          string          `json:"agent_id"`
+	Func             string          `json:"func"`
+	Class            string          `json:"class"`
+	Role             string          `json:"role,omitempty"`
+	Question         string          `json:"question"`
+	Reason           string          `json:"reason,omitempty"`
+	Targets          []string        `json:"targets"`
+	Payload          json.RawMessage `json:"payload"`
+	Script           string          `json:"script"`
+	Editable         []string        `json:"editable,omitempty"`
+	Confirm          []string        `json:"confirm,omitempty"`
+	Edits            json.RawMessage `json:"edits,omitempty"`
+	Status           string          `json:"status"`
+	DecidedBy        string          `json:"decided_by,omitempty"`
+	DecisionReason   string          `json:"decision_reason,omitempty"`
+	CreatedAt        time.Time       `json:"created_at"`
+	ExpiresAt        time.Time       `json:"expires_at"`
+	Roles            []string        `json:"roles,omitempty"`
+	PostponableUntil *time.Time      `json:"postponable_until,omitempty"`
+	DecidedAt        *time.Time      `json:"decided_at,omitempty"`
 }
 
 type stepJSON struct {
@@ -326,7 +328,8 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 	for i, a := range list {
 		out[i] = approvalJSON{ID: a.ID, AgentID: a.AgentID, Func: a.Func, Class: a.Class, Role: a.Role, Question: a.Question, Reason: a.Reason,
 			Targets: a.Targets, Payload: a.Payload, Editable: a.Editable, Confirm: a.Confirm, Edits: a.Edits, Script: a.Script, Status: a.Status, DecidedBy: a.DecidedBy,
-			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt}
+			DecisionReason: a.DecisionReason, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, DecidedAt: a.DecidedAt,
+			Roles: a.Roles, PostponableUntil: a.PostponableUntil}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
 }

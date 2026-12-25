@@ -15,7 +15,7 @@ import (
 // the query returns nothing else of them: a step's content can be large and
 // the fold never looks at it.
 var flowEventTypes = []string{
-	"call", "approval", "approval_decided",
+	"call", "approval", "approval_handed_over", "approval_decided",
 	"effect_queued", "effect_delivered", "effect_failed", "effect_unclear", "effect_resolved",
 	"agent_started", "agent_finished", "wait_timeout", "branch", "migrated",
 }

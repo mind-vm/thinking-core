@@ -40,7 +40,7 @@ type reviewAnswer struct {
 }
 
 // reviewArgs are review()'s arguments as wf.review(role, data, ttl, edit,
-// confirm).
+// confirm, plan).
 func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 	role, data, ttl, err := approveArgs("review", c)
 	if err != nil {
@@ -72,10 +72,10 @@ func reviewArgs(c sandbox.Call) (workflowApprovalPayload, error) {
 		}
 		question = "A yes also confirms " + name + " = " + truncate(string(v), 200) + ". " + question
 	}
-	return workflowApprovalPayload{
+	return withPlan("review", c, 5, workflowApprovalPayload{
 		Func: "review:" + role, Class: c.Class.String(), Question: question + truncate(string(data), 400),
 		Targets: []string{}, Args: data, Role: role, TTLMs: int64(ttl / time.Millisecond), Review: true, Editable: editable, Confirm: confirm,
-	}, nil
+	})
 }
 
 // fieldNames reads an option that lists fields of the data, each once.

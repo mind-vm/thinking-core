@@ -740,73 +740,80 @@ func resolveSuspension(o *Options, pol tenantPolicy, s *sandbox.Suspension, answ
 			// scenario could pass here and be refused for real.
 			roles = []string{p.Role}
 		}
-		entry := scenario.ApprovalEntry{
-			Call: p.Func, Seq: int(s.Call.Seq), Index: s.Call.Index,
-			Question: p.Question, Reason: p.Reason, Roles: roles,
-		}
-		wait := &scenario.WaitingForInfo{Kind: "approval", Call: p.Func, Question: p.Question, Reason: p.Reason, Roles: roles}
-		ans, ok := answers.NextApproval(p.Func)
-		if !ok {
-			*approvals = append(*approvals, entry)
-			return nil, wait, true
-		}
-		if ans.Role != "" && !slices.Contains(roles, ans.Role) {
-			// The engine refuses a decision from someone who may not make it,
-			// and the approval stays open; say who was needed.
-			*approvals = append(*approvals, entry)
-			wait.Reason += fmt.Sprintf(" (the scenario answered as role %q; this call needs one of: %s)", ans.Role, strings.Join(roles, ", "))
-			return nil, wait, true
-		}
-		if len(ans.Edits) > 0 {
-			var editable []string
-			if p.Review {
-				editable = p.Editable
+		for stage := 0; ; stage++ {
+			// Each stage is a question of its own to the scenario: "expire" hands it
+			// to the next role, and a list of answers goes through them.
+			if stage > 0 {
+				roles = append(slices.Clone(roles), p.Then[stage-1].Role)
 			}
-			edits, err := checkEdits(o.Redactor, redactJSONWith(o.Redactor, p.Args), editable, ans.Edits)
-			if err != nil {
+			entry := scenario.ApprovalEntry{
+				Call: p.Func, Seq: int(s.Call.Seq), Index: s.Call.Index,
+				Question: p.Question, Reason: p.Reason, Roles: roles,
+			}
+			wait := &scenario.WaitingForInfo{Kind: "approval", Call: p.Func, Question: p.Question, Reason: p.Reason, Roles: roles}
+			ans, ok := answers.NextApproval(p.Func)
+			if !ok {
 				*approvals = append(*approvals, entry)
-				wait.Reason += fmt.Sprintf(" (the scenario's edits are refused: %v)", err)
 				return nil, wait, true
 			}
-			ans.Edits = edits
-			entry.Edited = slices.Sorted(maps.Keys(edits))
-		}
-		entry.Answer = ans.Decision
-		*approvals = append(*approvals, entry)
-		r := &agentloop.Resume{Call: s.Call}
-		switch ans.Decision {
-		case scenario.DecisionApprove:
-			r.Kind = agentloop.ResumeGranted
-		case scenario.DecisionDeny:
-			r.Kind, r.Reason = agentloop.ResumeDenied, ans.Reason
-		case scenario.DecisionExpire:
-			// The time passes before the loop reads the clock for the resume,
-			// so the script's clock and the report's duration both see it.
-			ttl := o.ApprovalTTL
-			if p.TTLMs > 0 {
-				ttl = time.Duration(p.TTLMs) * time.Millisecond
+			if ans.Role != "" && !slices.Contains(roles, ans.Role) {
+				// The engine refuses a decision from someone who may not make it,
+				// and the approval stays open; say who was needed.
+				*approvals = append(*approvals, entry)
+				wait.Reason += fmt.Sprintf(" (the scenario answered as role %q; this call needs one of: %s)", ans.Role, strings.Join(roles, ", "))
+				return nil, wait, true
 			}
-			clock.Advance(ttl)
-			r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
-		case scenario.DecisionWithdraw:
-			r.Kind, r.Reason = agentloop.ResumeDenied, withdrawnReason
-			if p.Review {
-				r.Reason = ans.Reason
-			} else if ans.Reason != "" {
-				r.Reason += ": " + ans.Reason
+			if len(ans.Edits) > 0 {
+				var editable []string
+				if p.Review {
+					editable = p.Editable
+				}
+				edits, err := checkEdits(o.Redactor, redactJSONWith(o.Redactor, p.Args), editable, ans.Edits)
+				if err != nil {
+					*approvals = append(*approvals, entry)
+					wait.Reason += fmt.Sprintf(" (the scenario's edits are refused: %v)", err)
+					return nil, wait, true
+				}
+				ans.Edits = edits
+				entry.Edited = slices.Sorted(maps.Keys(edits))
 			}
-		default:
-			return nil, nil, true
-		}
-		if p.Review {
-			value, err := json.Marshal(reviewAnswer{Approved: r.Kind == agentloop.ResumeGranted, Expired: ans.Decision == scenario.DecisionExpire,
-				Withdrawn: ans.Decision == scenario.DecisionWithdraw, Reason: r.Reason, Edits: ans.Edits})
-			if err != nil {
+			entry.Answer = ans.Decision
+			*approvals = append(*approvals, entry)
+			r := &agentloop.Resume{Call: s.Call}
+			switch ans.Decision {
+			case scenario.DecisionApprove:
+				r.Kind = agentloop.ResumeGranted
+			case scenario.DecisionDeny:
+				r.Kind, r.Reason = agentloop.ResumeDenied, ans.Reason
+			case scenario.DecisionExpire:
+				// The time passes before the loop reads the clock for the resume,
+				// so the script's clock and the report's duration both see it.
+				ttl, _ := p.stageWait(stage, o.ApprovalTTL)
+				clock.Advance(ttl)
+				if stage < len(p.Then) {
+					continue
+				}
+				r.Kind, r.Reason = agentloop.ResumeDenied, expiredReason
+			case scenario.DecisionWithdraw:
+				r.Kind, r.Reason = agentloop.ResumeDenied, withdrawnReason
+				if p.Review {
+					r.Reason = ans.Reason
+				} else if ans.Reason != "" {
+					r.Reason += ": " + ans.Reason
+				}
+			default:
 				return nil, nil, true
 			}
-			r.Kind, r.Reason, r.Value = agentloop.ResumeAnswered, "", redactJSONWith(o.Redactor, value)
+			if p.Review {
+				value, err := json.Marshal(reviewAnswer{Approved: r.Kind == agentloop.ResumeGranted, Expired: ans.Decision == scenario.DecisionExpire,
+					Withdrawn: ans.Decision == scenario.DecisionWithdraw, Reason: r.Reason, Edits: ans.Edits})
+				if err != nil {
+					return nil, nil, true
+				}
+				r.Kind, r.Reason, r.Value = agentloop.ResumeAnswered, "", redactJSONWith(o.Redactor, value)
+			}
+			return r, nil, false
 		}
-		return r, nil, false
 
 	case sandbox.SuspendInput:
 		var q sandbox.InputRequestData

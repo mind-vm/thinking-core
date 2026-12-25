@@ -26,7 +26,10 @@ type Approval struct {
 	Class     string
 	// Role is who the question was addressed to (approve() in a workflow);
 	// empty when the tenant's approver rules decide.
-	Role     string
+	Role string
+	// Roles are all who may answer: Role, and whoever was asked before it was
+	// handed over.
+	Roles    []string
 	Question string
 	Reason   string
 	Targets  []string
@@ -47,7 +50,10 @@ type Approval struct {
 	DecisionReason string
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
-	DecidedAt      *time.Time
+	// PostponableUntil is the latest ExpiresAt PostponeApproval accepts, and nil
+	// when the question is settled or cannot be put off (any more).
+	PostponableUntil *time.Time
+	DecidedAt        *time.Time
 }
 
 // Input is an ask() waiting for a person's answer.
@@ -178,23 +184,30 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 	}
 	script = e.opts.Redactor.Apply(script)
 
-	ttl := e.opts.ApprovalTTL
-	if p.TTLMs > 0 {
-		ttl = time.Duration(p.TTLMs) * time.Millisecond
-	}
+	ttl, remind := p.stageWait(0, e.opts.ApprovalTTL)
 	expires := e.now().Add(ttl)
+	timer := expires
+	var remindAt *time.Time
+	if remind > 0 {
+		timer = e.now().Add(remind)
+		remindAt = &timer
+	}
+	var roles []string
+	if p.Role != "" {
+		roles = []string{p.Role}
+	}
 	var editable []string
 	if p.Review {
 		editable = nonNil(p.Editable) // empty is a review without fields to change
 	}
 	var id string
 	err = tx.QueryRow(ctx,
-		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status, role, editable)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending', $13, $14)
+		`INSERT INTO approvals (tenant_id, agent_id, script_seq, call_index, func, class, question, reason, targets, payload, script, expires_at, status, role, editable, roles, remind_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::json, $11, $12, 'pending', $13, $14, $15, $16)
 		 ON CONFLICT (agent_id, script_seq, call_index) DO NOTHING
 		 RETURNING id::text`,
 		ag.TenantID, ag.ID, s.Call.Seq, s.Call.Index, p.Func, p.Class, p.Question, p.Reason, nonNil(p.Targets),
-		string(payload), script, expires, nullIfEmpty(p.Role), editable).Scan(&id)
+		string(payload), script, expires, nullIfEmpty(p.Role), editable, roles, remindAt).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The same call suspended again (a repair that re-derived the
 		// suspension): the question already exists and so does its timer.
@@ -205,7 +218,7 @@ func (e *Engine) openApproval(ctx context.Context, tx pgx.Tx, ag Agent, s *sandb
 	}
 	// The timer is a job, so that an approval nobody answers ends the wait
 	// even if every process restarted in between.
-	if _, err := e.river.InsertTx(ctx, tx, ApprovalExpireArgs{ApprovalID: id}, &river.InsertOpts{ScheduledAt: expires}); err != nil {
+	if _, err := e.river.InsertTx(ctx, tx, ApprovalExpireArgs{ApprovalID: id}, &river.InsertOpts{ScheduledAt: timer}); err != nil {
 		return fmt.Errorf("workflow: schedule approval expiry: %w", err)
 	}
 	ev := map[string]any{

@@ -97,6 +97,7 @@ type workflowApprovalPayload struct {
 	Review   bool     `json:"review,omitempty"`
 	Editable []string `json:"editable,omitempty"`
 	Confirm  []string `json:"confirm,omitempty"`
+	waitPlan
 }
 
 // wfApprovals asks the way the core does, except for approve(): its question
@@ -119,6 +120,9 @@ func (a wfApprovals) RequestApproval(ctx context.Context, c sandbox.Call, questi
 	}
 	if data != nil {
 		p.Args = data
+	}
+	if p, err = withPlan("approve", c, 3, p); err != nil {
+		return false, err
 	}
 	return false, sandbox.Suspend(sandbox.SuspendApproval, p)
 }
@@ -451,7 +455,10 @@ func workflowPack(st *effectStage, env wfEnv) sandbox.Pack {
 				Name:  wfApprove,
 				Class: sandbox.Write,
 				Validate: func(c sandbox.Call) error {
-					_, _, _, err := approveArgs("approve", c)
+					role, _, ttl, err := approveArgs("approve", c)
+					if err == nil {
+						_, err = planArg("approve", c.Arg(3), role, ttl)
+					}
 					return err
 				},
 				Ask: func(c sandbox.Call) string {
@@ -951,29 +958,53 @@ const workflowLibJS = `
   // refusal with a reason). Anything else is a mistake of the script, or the
   // engine's, and stays an error: a typo in a role must not read as "no".
   var declined = 'wf.approve: the user declined this';
+
+  // waitPlan is what the options say about a question nobody answers, with the
+  // durations in milliseconds, or null when they say nothing.
+  function waitPlan(opts) {
+    if (!opts || (opts.remind == null && opts.then == null && opts.postpone == null)) return null;
+    var plan = {};
+    if (opts.remind != null) plan.remind = g.ms(opts.remind);
+    if (opts.postpone != null) plan.postpone = g.ms(opts.postpone);
+    if (opts.then != null) {
+      plan.then = (Array.isArray(opts.then) ? opts.then : [opts.then]).map(function (s) {
+        if (!s || typeof s !== 'object') return s;
+        s = Object.assign({}, s);
+        if (s.ttl != null) s.ttl = g.ms(s.ttl);
+        if (s.remind != null) s.remind = g.ms(s.remind);
+        return s;
+      });
+    }
+    return plan;
+  }
   g.approve = function (role, data, opts) {
     if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
       throw new Error('approve: the third argument is an options object like {ttl: ms("2d")}');
     }
     var ttl = opts && opts.ttl !== undefined ? g.ms(opts.ttl) : null;
     try {
-      return wf.approve(role, data === undefined ? null : data, ttl);
+      // The plan is passed only when there is one: a question asked before
+      // there were plans has to match its record.
+      var plan = waitPlan(opts);
+      return plan ? wf.approve(role, data === undefined ? null : data, ttl, plan) : wf.approve(role, data === undefined ? null : data, ttl);
     } catch (e) {
       if (e && typeof e.message === 'string' && e.message.indexOf(declined) === 0) return false;
       throw e;
     }
   };
 
-  // review(role, data, {edit, confirm, ttl}) asks like approve() and lets the
-  // person change the named fields; a yes vouches for the confirmed ones. The answer is an object, for a no as well.
+  // review(role, data, {edit, confirm, ttl, ...}) asks like approve() and lets
+  // the person change the named fields; a yes vouches for the confirmed ones.
+  // The answer is an object, for a no as well.
   g.review = function (role, data, opts) {
     if (opts !== undefined && opts !== null) {
-      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return k !== 'edit' && k !== 'confirm' && k !== 'ttl'; })) {
+      if (typeof opts !== 'object' || Array.isArray(opts) || Object.keys(opts).some(function (k) { return ['edit', 'confirm', 'ttl', 'remind', 'then', 'postpone'].indexOf(k) < 0; })) {
         throw new Error('review: the third argument is an options object like {edit: ["subject", "body"], ttl: ms("2d")}');
       }
     }
     var ttl = opts && opts.ttl !== undefined && opts.ttl !== null ? g.ms(opts.ttl) : null;
-    return wf.review(role, data, ttl, opts && opts.edit ? opts.edit : [], opts && opts.confirm ? opts.confirm : []);
+    var edit = opts && opts.edit ? opts.edit : [], confirm = opts && opts.confirm ? opts.confirm : [], plan = waitPlan(opts);
+    return plan ? wf.review(role, data, ttl, edit, confirm, plan) : wf.review(role, data, ttl, edit, confirm);
   };
 
   // Inside an all/race thunk agent() only starts the child and returns a
