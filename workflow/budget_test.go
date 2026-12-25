@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,6 +276,119 @@ func TestLimiter_MaxConcurrentOne(t *testing.T) {
 		t.Fatalf("phases overlapped: [%v, %v] and [%v, %v]", a[0], a[1], b[0], b[1])
 	}
 	eventually(t, "leases released", wait, func() bool { return r.count(`SELECT count(*) FROM tenant_leases`) == 0 })
+}
+
+// A slot that becomes free is taken at once by a job that was turned away, and
+// not only when that job's snooze is over.
+func TestLimiter_FreeSlotWakesTheNext(t *testing.T) {
+	const agents = 8
+	replies := make([]string, agents)
+	for i := range replies {
+		replies[i] = answerNow
+	}
+	r := newPricedRig(t, nil, nil, replies...)
+	var turned atomic.Int64
+	r.eng.hooks.snooze = func() time.Duration { turned.Add(1); return 4900 * time.Millisecond }
+	r.definePriced("a", nil, Limits{})
+	ctx := context.Background()
+	if _, err := r.pool.Exec(ctx, `UPDATE tenants SET max_concurrent = 1 WHERE id = $1`, r.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for range agents {
+		ids = append(ids, r.start("a", "hello").ID)
+	}
+	start := time.Now()
+	r.run()
+	for _, id := range ids {
+		r.waitStatus(id, StatusCompleted, wait)
+	}
+	if d := time.Since(start); turned.Load() == 0 || d > 4*time.Second {
+		t.Errorf("%d agents took %v, %d were turned away", agents, d, turned.Load())
+	}
+}
+
+// A slot that becomes free while River has not yet written down that a job was
+// turned away finds nobody to wake. Here nobody even tries: the slot belongs to
+// a worker that is gone.
+func TestLimiter_LooksAgainAfterTurningAway(t *testing.T) {
+	r := newPricedRig(t, nil, nil, answerNow)
+	ctx := context.Background()
+	r.definePriced("a", nil, Limits{})
+	if _, err := r.pool.Exec(ctx, `UPDATE tenants SET max_concurrent = 1 WHERE id = $1`, r.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO tenant_leases (tenant_id, agent_id, job_id, expires_at) VALUES ($1, gen_random_uuid(), 0, now() + interval '1 hour')`,
+		r.tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	turned := make(chan struct{}, 10)
+	r.eng.hooks.snooze = func() time.Duration {
+		if _, err := r.pool.Exec(ctx, `DELETE FROM tenant_leases WHERE job_id = 0`); err != nil {
+			t.Error(err)
+		}
+		turned <- struct{}{}
+		return 4900 * time.Millisecond
+	}
+	ag := r.start("a", "hello")
+	r.run()
+	<-turned
+	start := time.Now()
+	r.waitStatus(ag.ID, StatusCompleted, wait)
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// Only a job that was turned away is woken: not one of another tenant, not one
+// that failed and backs off, not one that sleeps.
+func TestLimiter_WakesOnlyTheTurnedAway(t *testing.T) {
+	r := newPricedRig(t, nil, func(o *Options) { o.Workers = 0 })
+	r.definePriced("a", nil, Limits{})
+	ctx := context.Background()
+	other, _, err := r.eng.CreateTenant(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.PutDefinition(ctx, other.ID, Definition{ID: "a", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	stranger, err := r.eng.Start(ctx, other.ID, StartSpec{Definition: "a", Message: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, failed, sleeping, turned := r.start("a", "1"), r.start("a", "2"), r.start("a", "3"), r.start("a", "4")
+	set := func(id, change string) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `UPDATE river_job SET scheduled_at = now() + interval '3 seconds'`+change+` WHERE args->>'agent_id' = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(stranger.ID, "")
+	set(failed.ID, `, errors = ARRAY['{}'::jsonb]`)
+	set(sleeping.ID, `, state = 'scheduled'`)
+	set(turned.ID, "")
+	due := func() string {
+		return r.textOf(`SELECT coalesce(string_agg(args->>'agent_id', ','), '') FROM river_job WHERE kind = 'agent_phase' AND scheduled_at <= now() AND args->>'agent_id' <> '` + mine.ID + `'`)
+	}
+	for i, want := range []string{turned.ID, turned.ID} {
+		if _, _, err := r.eng.wakeNext(ctx, mine.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := due(); got != want {
+			t.Errorf("after %d: due %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+func (r *rig) textOf(q string) string {
+	r.t.Helper()
+	var s string
+	if err := r.pool.QueryRow(context.Background(), q).Scan(&s); err != nil {
+		r.t.Fatal(err)
+	}
+	return s
 }
 
 // A job that finds its tenant full never ran: it must not be in the kill
