@@ -125,7 +125,7 @@ func (d drawer) step(c *Call, at Span) *Node {
 		if s := d.opt.Agents[c.Name].Description; s != "" {
 			data["description"] = s
 		}
-		n = d.node(kindAgent, c.Name, c.Name, c.Span, data)
+		n = d.node(kindAgent, c.Name, c.Name, c.Span, deadline(data, "timeout"))
 	case CallApprove, CallReview:
 		n = d.node(kindApproval, c.Name, approvalLabel(c.Name), c.Span, deadline(map[string]any{"role": c.Name}, "ttl"))
 		waitData(n.Data, c.Remind, c.Postpone, c.Then)

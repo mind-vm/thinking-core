@@ -57,6 +57,7 @@ author.proposeWorkflow (write, max 4096 bytes): simulated
 // You write the scenarios that judge a workflow you never see. You see the intent, the criteria and the names the workflow uses, and what the engine's check found missing.
 // You cannot confirm criteria, propose or publish. Scenarios come after a person confirmed the criteria, and they are only added, never changed.
 // Every function that takes a case id takes it first and optionally; leave it out and the case your workflow instance opened is used.
+type Decision = "approve" | "deny" | "expire" | "withdraw" | { decision: "approve" | "deny"; role?: string; edits?: object };
 type Scenario = {
   name: string;                  // unique in the case
   workflow: string;              // the case's definition
@@ -65,7 +66,7 @@ type Scenario = {
 
   // What the world answers. Time is virtual: a wait of days takes no time.
   agents?: { [name: string]: { returns: any } | { error: string } | { sequence: ({ returns: any } | { error: string })[] } }; // every agent the way needs; sequence: one entry per call
-  answers?: { approvals: { [call: string]: "approve" | "deny" | "expire" | { decision: "approve"; edits: object } } }; // key "approve:" and the role, or "review:" and the role if the person may change the draft: { "approve:finance": "deny" }. expire: nobody answers in time. edits: only for review, the changed fields by the names in interface.edits
+  answers?: { approvals: { [call: string]: Decision | Decision[] } }; // key "approve:" and the role, or "review:" and the role if the person may change the draft: { "approve:finance": "deny" }. expire: nobody answers in time. withdraw: the question is taken back. A list has one answer per role if the question goes on to another, under the first role: { "approve:finance": ["expire", { decision: "approve", role: "lead" }] }. edits: only for review, the changed fields by the names in interface.edits
   signals?: { name: string; payload?: object; at?: string }[];  // at: how long after the start, "5d"; a signal that is not listed never comes
   functions?: { [name: string]: { returns: any } | { error: string } }; // only for functions that read the outside world; the others are simulated
 
@@ -123,8 +124,10 @@ declare function notify(to: string, text: string): { id: string; status: "queued
 
 // The workflow vocabulary. There is no await; every call is synchronous.
 declare function agent(name: string, input: any): any;       // runs a child agent and returns its answer; name must be in "agents"
-declare function approve(role: string, data?: any, opts?: { ttl?: number }): boolean; // asks a person with that role; false for a no
-declare function review(role: string, data: object, opts?: { edit?: string[]; confirm?: string[]; ttl?: number }): { approved: boolean; data: any; edited: string[]; expired: boolean; reason: string }; // like approve, but the person may change the fields named in edit; go on with .data. confirm: fields, such as a mail address, a yes also confirms as receiver
+declare function approve(role: string, data?: any, opts?: { ttl?: number } & Unanswered): boolean; // asks a person with that role; false for a no
+// What happens to a question nobody answers: remind once before ttl, then ask the next role (or a list of them) with its own ttl, and how long the person may put it off (0: not at all).
+type Unanswered = { remind?: number; then?: { role: string; ttl: number; remind?: number } | { role: string; ttl: number; remind?: number }[]; postpone?: number };
+declare function review(role: string, data: object, opts?: { edit?: string[]; confirm?: string[]; ttl?: number } & Unanswered): { approved: boolean; data: any; edited: string[]; expired: boolean; withdrawn: boolean; reason: string }; // like approve, but the person may change the fields named in edit; go on with .data. confirm: fields, such as a mail address, a yes also confirms as receiver
 declare function all(branches: (() => any)[], opts?: { timeout?: number }): any[];  // each branch is () => agent(name, input)
 declare function race(branches: (() => any)[], opts?: { timeout?: number }): { index: number; value: any };
 declare function signal(name: string, opts?: { timeout?: number }): any;  // waits for a message sent to this instance; null on timeout
