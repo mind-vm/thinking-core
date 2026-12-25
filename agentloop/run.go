@@ -320,6 +320,9 @@ type CheckInInput struct {
 	Request RunRequest
 	// Turn is how many model turns the run has used, this script included.
 	Turn int
+	// Result is what the model is about to read about this script: its output
+	// or its error. Empty when nothing came back.
+	Result string
 }
 
 // AnswerCheckInput is what Config.AnswerCheck sees. It is a struct so that

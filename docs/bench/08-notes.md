@@ -44,6 +44,25 @@ bodies of earlier scripts, so codeit does not offer notes there.
 
 Eight runs, one model. Enough to keep it, not to put a number on it.
 
+## A note and nothing else
+
+2026-12-25. Told to start each script with a note, GLM-5.3 Flash sometimes writes only the
+note. In 15 JavaScript runs that was 30 of 972 scripts, and work or the answer always came
+next. In the second run in Python it came 14 times in a row, "Done. Answer now.", after the
+work was finished: 0.57M of the run's 1.10M tokens. All it had read in between was that the
+script printed nothing.
+
+codeit now answers such a script: *Your note is kept, but that script did nothing else. If
+the task is done, call answer(result) in the next script. If not, put the note and the work
+it announces into one script.* Tried on recorded points (18 calls, 488k tokens):
+
+| next reply | as it was | with the message |
+|---|---|---|
+| in the loop, 5 replies | 3 notes only, 2 answers as plain text | **5 `answer()`** |
+| in the middle of work, 4 points | 4 work | 3 work, 1 note only |
+
+The loop is one run, so this shows that the message ends it, not how often it occurs.
+
 ## Tried and left out
 
 - **A plan in the check-in.** One that named the task's parts got 10 edits at 15 points
