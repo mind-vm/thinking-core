@@ -58,23 +58,28 @@ func TestARegexLoopObeysTimeoutAndCancel(t *testing.T) {
 // Each of these took the process down, or all of its memory, or its time.
 func TestAScriptCannotTakeTheProcess(t *testing.T) {
 	for _, tc := range []struct{ js, says string }{
-		{`const a = []; for (;;) a.push({ x: a.length })`, "memory limit of 32 MB exceeded"},
-		{`let s = "ab"; for (;;) s += s`, "memory limit of 32 MB exceeded"},
-		{`state.x = "x".repeat(1e9)`, "memory limit of 32 MB exceeded"},
-		{`try { const a = []; for (;;) a.push([]) } catch (e) { log("went on") }`, "memory limit of 32 MB exceeded"},
-		{`let a = []; for (let i = 0; i < 5e4; i++) a = [a]; a.join()`, "nested too deep"},
-		{`let a = []; for (let i = 0; i < 5e4; i++) a = [a]; state.a = a`, "nested too deep"},
+		{`const a = []; for (;;) a.push({ x: a.length })`, "memory limit of 8 MB exceeded"},
+		{`let s = "ab"; for (;;) s += s`, "memory limit of 8 MB exceeded"},
+		{`state.x = "x".repeat(1e9)`, "memory limit of 8 MB exceeded"},
+		{`try { const a = []; for (;;) a.push([]) } catch (e) { log("went on") }`, "memory limit of 8 MB exceeded"},
+		{`let a = []; for (let i = 0; i < 5e3; i++) a = [a]; a.join()`, "nested too deep"},
+		{`let a = []; for (let i = 0; i < 5e3; i++) a = [a]; state.a = a`, "nested too deep"},
 		{`Array(4294967295).indexOf(1)`, "execution timeout exceeded"},
 	} {
 		sb := New()
-		sb.SetMemoryLimit(32 << 20)
-		sb.SetExecTimeout(time.Second)
+		sb.SetMemoryLimit(8 << 20)
+		// Only the last case is about time. The others get plenty: under the
+		// race detector they need several seconds to fill 8 MB.
+		sb.SetExecTimeout(20 * time.Second)
+		if strings.Contains(tc.says, "timeout") {
+			sb.SetExecTimeout(time.Second)
+		}
 		start := time.Now()
 		logs, ret, err := sb.ExecuteTurn(tc.js, json.RawMessage(`{"kept":1}`))
 		if err == nil || !strings.Contains(err.Error(), tc.says) || logs != "" || ret != nil {
 			t.Errorf("%s\n = %q, %.80s, %v; want an error with %q", tc.js, logs, ret, err, tc.says)
 		}
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > 15*time.Second {
 			t.Errorf("%s took %s", tc.js, d)
 		}
 		// The sandbox is good for the next turn.

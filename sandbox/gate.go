@@ -766,6 +766,13 @@ func (s *Sandbox) invoke(spec *FuncSpec, fc goja.FunctionCall) goja.Value {
 			out.err = herr.Error()
 			var ex *goja.Exception
 			var intr *goja.InterruptedError
+			// Both ends of a script: as a JavaScript error a try/catch would
+			// carry on past the limit that was meant to stop it. The stack error
+			// is unwrapped, because the VM knows it only by its own type.
+			var deep *goja.StackOverflowError
+			if errors.As(herr, &deep) {
+				panic(deep)
+			}
 			if errors.As(herr, &ex) || errors.As(herr, &intr) {
 				panic(herr)
 			}
