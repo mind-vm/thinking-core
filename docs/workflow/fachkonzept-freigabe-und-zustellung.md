@@ -1,6 +1,6 @@
 # Fachkonzept: Freigabe, Zustellung und Aufbewahrung
 
-Stand: 25.12.2026 · Status: Entwurf, Punkte 1 bis 4 gebaut · Anlass: das Produkt flowbook · Grundlage:
+Stand: 25.12.2026 · Status: Entwurf, Punkte 1 bis 5 gebaut · Anlass: das Produkt flowbook · Grundlage:
 [Fachkonzept Phase 2](fachkonzept-phase-2.md), [Fachkonzept Sprachen](fachkonzept-sprachen.md)
 
 ## 1. Ziel
@@ -237,7 +237,13 @@ ein Schattenlauf endet mit einem Fehler, der die Verbindung nennt.
 | Argumente und Fehlertexte einer Zustellung | Name, Schlüssel, Zustand, Zeit, wer entschieden hat |
 | Inhalte der Ereignisse, Schlüssel der Instanz, offene Webhook-Texte | Art und Zeit der Ereignisse |
 
-- **Frist je Workflow** an der Definition, sonst die des Mandanten. Ohne Angabe wird nichts gelöscht, wie heute.
+- **Frist je Workflow**, sonst die des Mandanten. Ohne Angabe wird nichts gelöscht, wie heute. Sie ist eine eigene
+  Einstellung (`SetRetention`) und kein Feld der Definition: Versionen ändern sich nie, die Frist muss aber auch für
+  Instanzen älterer Versionen gelten. Und ein neu veröffentlichter Workflow darf sie nicht versehentlich aufheben.
+- **Erst zählen, dann löschen:** Eine neue Frist gilt auch für längst beendete Instanzen. Ein Probelauf sagt vorher, wie
+  viele es trifft.
+- **Neue Spalten** fallen auf: Ein Test verlangt für jede, dass sie geleert wird oder dass dort steht, warum sie bleibt. In
+  Ereignissen bleibt nur, was auf einer Liste steht.
 - **Gezählt ab dem Ende** der Instanz. Kinder werden mit ihrem Auftraggeber gelöscht. Eine offene oder ungeklärte
   Zustellung hält die Löschung auf, denn sie braucht ihre Argumente.
 - **Je Person:** Die Engine kennt keine Personen. Sie bietet `EraseContent(tenant, instance)`, die App weiß, welche Instanzen

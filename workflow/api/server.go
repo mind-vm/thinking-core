@@ -117,6 +117,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/replays/{id}/runs/{run}/case", s.replayGuard(s.getReplayCase))
 	mux.HandleFunc("DELETE /v1/replays/{id}", s.replayGuard(s.deleteReplay))
 	s.authoringRoutes(mux)
+	mux.HandleFunc("POST /v1/agents/{id}/erase", s.admin(s.erase))
+	mux.HandleFunc("GET /v1/retention", s.admin(s.listRetention))
+	mux.HandleFunc("PUT /v1/retention", s.admin(s.setRetention))
 	mux.HandleFunc("GET /v1/connections", s.admin(s.listConnections))
 	mux.HandleFunc("POST /v1/connections/ready", s.admin(s.connectionReady))
 	mux.HandleFunc("POST /v1/webhooks", s.admin(s.createWebhook))
@@ -145,6 +148,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, workflow.ErrQuota):
 		writeError(w, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, workflow.ErrErased):
+		writeError(w, http.StatusGone, err.Error())
 	case errors.Is(err, workflow.ErrState):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, workflow.ErrInvalidDefinition), errors.Is(err, workflow.ErrUnknownPack):

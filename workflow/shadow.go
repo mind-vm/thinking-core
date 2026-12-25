@@ -298,7 +298,7 @@ func resolveSourceIDs(ctx context.Context, q pgstore.Querier, tenantID string, d
 			ended = ` AND status IN ('completed', 'failed', 'killed')`
 		}
 		rows, err := q.Query(ctx,
-			`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND parent_id IS NULL`+ended+`
+			`SELECT id::text FROM agents WHERE tenant_id = $1 AND definition_id = $2 AND parent_id IS NULL AND erased_at IS NULL`+ended+`
 			   AND created_at >= $3 AND created_at < $4 ORDER BY created_at DESC, id LIMIT $5`,
 			tenantID, def.ID, w.Since, w.Until, limit)
 		if err != nil {
@@ -385,15 +385,19 @@ type instanceRow struct {
 // ErrNotFound, as everywhere: its existence is not the caller's to know.
 func loadInstanceRow(ctx context.Context, q pgstore.Querier, tenantID, id string) (instanceRow, error) {
 	var r instanceRow
+	var erased bool
 	err := q.QueryRow(ctx,
-		`SELECT a.id::text, a.definition_id, a.definition_version, a.parent_id IS NOT NULL, a.created_at, a.status, a.foreign_input::text,
+		`SELECT a.id::text, a.definition_id, a.definition_version, a.parent_id IS NOT NULL, a.created_at, a.status, a.erased_at IS NOT NULL, a.foreign_input::text,
 		        (SELECT i.body FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
 		        (SELECT i.initial_state::text FROM agent_inbox i WHERE i.agent_id = a.id ORDER BY i.id LIMIT 1),
 		        (SELECT d.kind FROM definitions d WHERE d.tenant_id = a.tenant_id AND d.id = a.definition_id AND d.version = a.definition_version)
 		 FROM agents a WHERE a.id = $1 AND a.tenant_id = $2`, id, tenantID).
-		Scan(&r.ID, &r.DefID, &r.Version, &r.Child, &r.Created, &r.Status, &r.foreign, &r.body, &r.state, &r.k)
+		Scan(&r.ID, &r.DefID, &r.Version, &r.Child, &r.Created, &r.Status, &erased, &r.foreign, &r.body, &r.state, &r.k)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return instanceRow{}, ErrNotFound
+	}
+	if erased {
+		return instanceRow{}, fmt.Errorf("%w: %s", ErrErased, id)
 	}
 	r.Created = r.Created.UTC()
 	return r, err

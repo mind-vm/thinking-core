@@ -165,6 +165,10 @@ func (e *Engine) Message(ctx context.Context, tenantID, agentID, text string) er
 		if ag.Kind == KindWorkflow {
 			return errProgramMessage
 		}
+		if ag.ErasedAt != nil {
+			// It would go on without knowing what it had said.
+			return ErrErased
+		}
 		if ag.Status == StatusFailed || ag.Status == StatusKilled {
 			return fmt.Errorf("%w: the agent is %s", ErrState, ag.Status)
 		}
@@ -762,8 +766,12 @@ func (e *Engine) Inputs(ctx context.Context, tenantID, status string) ([]Input, 
 // Steps returns an agent's committed steps after a sequence number, oldest
 // first. An agent of another tenant is ErrNotFound.
 func (e *Engine) Steps(ctx context.Context, tenantID, agentID string, after int64, limit int) ([]agentloop.RunStep, error) {
-	if _, err := e.Get(ctx, tenantID, agentID); err != nil {
+	ag, err := e.Get(ctx, tenantID, agentID)
+	if err != nil {
 		return nil, err
+	}
+	if ag.ErasedAt != nil {
+		return nil, ErrErased
 	}
 	return e.store.StepsAfter(ctx, agentID, after, pageSize(limit))
 }

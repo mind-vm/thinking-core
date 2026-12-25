@@ -38,13 +38,14 @@ type agentJSON struct {
 	BudgetUsedMicros  int64               `json:"budget_used_micros"`
 	CreatedAt         time.Time           `json:"created_at"`
 	UpdatedAt         time.Time           `json:"updated_at"`
+	ErasedAt          *time.Time          `json:"erased_at,omitempty"`
 }
 
 func agentOf(a workflow.Agent) agentJSON {
 	return agentJSON{ID: a.ID, Definition: a.DefinitionID, DefinitionVersion: a.DefinitionVersion, Status: a.Status,
 		WaitingReason: a.WaitingReason, CorrelationKey: a.CorrelationKey, WakeAt: a.WakeAt, Suspension: a.Suspension, Failure: a.Failure,
 		Kind: a.Kind, ParentID: a.ParentID, Origin: a.Origin, OriginRef: a.OriginRef, StartedBy: a.StartedBy, Stage: a.Stage, Output: a.Output, Watched: a.Watched,
-		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
+		BudgetMicros: a.BudgetMicros, BudgetUsedMicros: a.BudgetUsedMicros, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt, ErasedAt: a.ErasedAt}
 }
 
 type approvalJSON struct {

@@ -147,7 +147,13 @@ func (w *sweepWorker) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
 	if _, err := w.e.sweepProposals(ctx); err != nil {
 		return err
 	}
-	_, err = w.e.purgeShadowRuns(ctx)
+	if _, err := w.e.purgeShadowRuns(ctx); err != nil {
+		return err
+	}
+	erased, err := w.e.eraseOverdue(ctx)
+	if erased > 0 {
+		w.e.log.Info("workflow: erased the contents of instances past their retention", "instances", erased)
+	}
 	return err
 }
 
