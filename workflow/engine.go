@@ -43,6 +43,10 @@ type Options struct {
 	// engine that was never given one cannot be talked into using it.
 	Capabilities map[string]agentloop.Capability
 
+	// Languages are what a workflow may be written in besides JavaScript, by
+	// the name a definition gives in Language. Only Simulate reads them so far.
+	Languages map[string]Language
+
 	// Redactor strips secrets from what the loop stores and emits.
 	Redactor *redact.Redactor
 
@@ -492,6 +496,9 @@ func (e *Engine) putDefinitionTx(ctx context.Context, tx pgx.Tx, tenantID string
 		}
 		if d.Code != "" || len(d.Agents) > 0 {
 			return Definition{}, fmt.Errorf("%w: definition %s: code and agents belong to a workflow; set kind to %q", ErrInvalidDefinition, d.ID, KindWorkflow)
+		}
+		if d.Language != "" {
+			return Definition{}, fmt.Errorf("%w: definition %s: language belongs to a workflow; set kind to %q", ErrInvalidDefinition, d.ID, KindWorkflow)
 		}
 		if d.hasOutputSchema() {
 			if err := CheckOutputSchema(d.OutputSchema); err != nil {

@@ -192,7 +192,7 @@ func runSimulate(ctx context.Context, args []string, stdout, stderr io.Writer, o
 		}
 	}
 
-	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects}
+	opt := workflow.Options{Capabilities: opts.Capabilities, Effects: opts.Effects, Languages: opts.Languages}
 	mkInput := func(j job, runsSet bool) workflow.SimulationInput {
 		in := workflow.SimulationInput{Scenario: j.sc, Definition: j.def, Agents: j.agents, Policy: policy}
 		if runsSet || !j.sc.IsProbe() {

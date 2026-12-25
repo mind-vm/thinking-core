@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mind-vm/thinking-core/workflow/pgstore"
-	"github.com/mind-vm/thinking-core/workflow/scriptcheck"
 )
 
 // maxWorkflowCodeBytes bounds a workflow's script. It is stored with every
@@ -57,8 +56,18 @@ func checkAuthoringPacks(d Definition) error {
 }
 
 // checkWorkflowDefinition is everything about a workflow that can be decided
-// without the database.
+// without the database. It is what publishing, a proposal and a stored
+// simulation ask, and those know only JavaScript: a language without a column
+// to store it in would be run as another one by the next worker.
 func checkWorkflowDefinition(d Definition) error {
+	if !inJavaScript(d) {
+		return fmt.Errorf("a workflow in %q can only be simulated so far, not stored or published", d.Language)
+	}
+	return checkWorkflowIn(javaScript{}, d)
+}
+
+// checkWorkflowIn is checkWorkflowDefinition for a script in lang.
+func checkWorkflowIn(lang Language, d Definition) error {
 	switch {
 	case strings.TrimSpace(d.Code) == "":
 		return errors.New("a workflow needs code")
@@ -76,19 +85,7 @@ func checkWorkflowDefinition(d Definition) error {
 	for n := range d.Agents {
 		names[n] = true
 	}
-	if err := scriptcheck.CheckWorkflow(d.Code, names); err != nil {
-		return err
-	}
-	// The sandbox runs the wrapped script through Check, so a script it would
-	// refuse there is refused here. The author's own code is checked first
-	// because its line numbers are the ones the author can read.
-	if err := scriptcheck.Check(d.Code); err != nil {
-		return err
-	}
-	if err := scriptcheck.Check(wrapWorkflow(d.Code)); err != nil {
-		return err
-	}
-	return nil
+	return lang.Check(d.Code, names)
 }
 
 // pinAgents resolves each declared agent to a version of an agent-kind

@@ -92,6 +92,9 @@ type Definition struct {
 	// diagram, a review) can name the text it came from.
 	Code     string
 	CodeHash string
+	// Language is what Code is written in; empty is JavaScript. Any other is
+	// only for Simulate so far, see Options.Languages.
+	Language string
 	// Agents are the agent definitions a workflow may call by name, each
 	// pinned to the version it meant when the workflow was published.
 	Agents map[string]int

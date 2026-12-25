@@ -54,6 +54,9 @@ func DiagramOf(o Options, d Definition, agents map[string]Definition) (*diagram.
 	if d.Kind != KindWorkflow {
 		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
+	if err := drawable(d); err != nil {
+		return nil, err
+	}
 	g, err := diagram.Generate(d.Code, DiagramOptions(o, d, agents))
 	if err != nil {
 		return nil, diagramErr(d, err)
@@ -67,11 +70,22 @@ func BlueprintOf(o Options, d Definition, agents map[string]Definition) (*diagra
 	if d.Kind != KindWorkflow {
 		return nil, invalidf("definition %s is an agent, not a workflow", d.ID)
 	}
+	if err := drawable(d); err != nil {
+		return nil, err
+	}
 	bp, err := diagram.BlueprintOf(d.Code, DiagramOptions(o, d, agents))
 	if err != nil {
 		return nil, diagramErr(d, err)
 	}
 	return bp, nil
+}
+
+// drawable refuses a script the generator would misread: it knows JavaScript.
+func drawable(d Definition) error {
+	if !inJavaScript(d) {
+		return diagramErr(d, fmt.Errorf("it is written in %q; a diagram can only be drawn from JavaScript so far", d.Language))
+	}
+	return nil
 }
 
 func diagramErr(d Definition, err error) error {
