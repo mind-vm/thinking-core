@@ -1,7 +1,0 @@
-{
-  "id": "autorenlauf",
-  "kind": "workflow",
-  "description": "Eine Änderung an einem Workflow mit dem Assistenten: Kriterien eröffnen, auf die Bestätigung warten, Szenarien schreiben lassen, Entwurf vorschlagen, bei einem Befund nachbessern lassen.",
-  "code_file": "autorenlauf.js",
-  "agents": ["autor@1", "szenarien@1"]
-}

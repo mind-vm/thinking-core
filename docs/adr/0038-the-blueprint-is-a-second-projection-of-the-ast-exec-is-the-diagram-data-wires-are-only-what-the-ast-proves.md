@@ -104,7 +104,7 @@ already one with `diagram_version`.
 ## Revisions
 
 - 2026-12-15 — Written before the build (Phase 3.0, PR0), with the Fachkonzept
-  [Phase 3](../workflow/fachkonzept-phase-3.md). Status is Exploring (the
+  Phase 3. Status is Exploring (the
   vocabulary has no "Proposed"; this record is a proposal until the build
   ships). It moves to Working when the view is built and run live.
 - 2026-12-19 — Built and released with `workflow/v0.14.0` (Phase 3.1 to 3.6,

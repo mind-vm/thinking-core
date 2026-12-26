@@ -112,5 +112,5 @@ costs nobody anything.
   past its history window it hid the wrong steps. Checkpoints name a Seq
   now (`retain_from_seq`); an old marker is skipped and re-summarized.
   Every implementer's `Append` signature changes — a breaking change taken
-  deliberately for the workflow engine ([Fachkonzept](../workflow/fachkonzept.md)),
+  deliberately for the workflow engine ([ADR-0020](0020-workflow-engine-as-its-own-module.md)),
   whose per-phase commits need a step identity that never repeats.

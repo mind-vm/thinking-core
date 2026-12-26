@@ -303,7 +303,7 @@ type Config struct {
 	// It becomes a user turn, and not a line in the result, because some models
 	// reason after a user turn and hardly ever after a tool's result: glm-5.3-flash
 	// did at 15 of 15 stuck points, against 7 of 15 with a note in the
-	// result (docs/bench/07-check-in.md). Optional.
+	// result (measured on a coding agent, 2026-12-22). Optional.
 	CheckIn func(ctx context.Context, in CheckInInput) string
 
 	// MaxAnswerCorrections bounds how many times AnswerCheck may send a

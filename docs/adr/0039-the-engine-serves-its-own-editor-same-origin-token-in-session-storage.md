@@ -90,7 +90,7 @@ CORS, and the token handling is the part that would change.
 ## Revisions
 
 - 2026-12-15 — Written before the build (Phase 3.0, PR0), with the Fachkonzept
-  [Phase 3](../workflow/fachkonzept-phase-3.md). Status is Exploring (the
+  Phase 3. Status is Exploring (the
   vocabulary has no "Proposed"; this record is a proposal until the build
   ships). It moves to Working when the editor is built and run live.
 - 2026-12-19 — Built (Phase 3.5 and 3.6 in one PR). Until Flowit 0.7.0 is
