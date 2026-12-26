@@ -1,1 +1,0 @@
-[{"op": "set_deadline", "node": "zahlung/wait:signal zahlungseingang", "value": "45d"}]

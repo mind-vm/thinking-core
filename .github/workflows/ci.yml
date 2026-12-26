@@ -1,6 +1,5 @@
-# Build everything; test only the workflow engine. Formatting, vet and the
-# other modules' tests run locally before a pull request (see README,
-# "Contributing").
+# Build everything. Formatting, vet and the tests run locally before a pull
+# request (see README, "Contributing").
 name: ci
 
 on:
@@ -37,27 +36,6 @@ jobs:
       - name: Build examples/blocks-tabler
         working-directory: examples/blocks-tabler
         run: go build ./...
-      # workflow is a module of its own too (and needs Go 1.26, which River
-      # requires). Its tests run in the workflow-tests job below.
-      - name: Build workflow
-        working-directory: workflow
-        run: |
-          go build ./...
-          go vet ./...
-      # Only codeit needs the newer Go, which gpy asks for. The modules above
-      # are built with the older one on purpose: it is what they promise.
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: codeit/go.mod
-          cache: true
-          cache-dependency-path: codeit/go.sum
-      # codeit is a module of its own as well, built against this core by its
-      # go.work. Its tests need no service and take seconds, so they run here.
-      - name: Build and test codeit
-        working-directory: codeit
-        run: |
-          go vet ./...
-          go test -race ./...
       # The Dockerfile is the only thing that builds ext/mcp from the repo
       # root. No push and no registry login: this proves the images build.
       - uses: docker/setup-buildx-action@v3
@@ -65,43 +43,3 @@ jobs:
         run: docker buildx build --load -t thinking-core:ci .
       - name: Build alpine image
         run: docker buildx build --load --target alpine -t thinking-core:ci-alpine .
-
-  # The engine is the one module whose correctness lives in Postgres (phase
-  # transactions, fencing, LISTEN/NOTIFY, River's rescuer), so a build proves
-  # nothing about it, and its tests skip silently on a machine without a
-  # database. Here a database always exists, so a skip is a failure: it would
-  # mean the harness lost the URL and the job passed by testing nothing.
-  workflow-tests:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-    env:
-      WORKFLOW_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: workflow/go.mod
-          cache: true
-          cache-dependency-path: workflow/go.sum
-      - name: Test workflow
-        working-directory: workflow
-        run: |
-          go test -race -v ./... 2>&1 | tee test.log
-          status=${PIPESTATUS[0]}
-          if grep -q -- '--- SKIP' test.log; then
-            grep -- '--- SKIP' test.log
-            echo "workflow tests skipped with a database present" >&2
-            exit 1
-          fi
-          exit "$status"

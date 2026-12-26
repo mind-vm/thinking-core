@@ -3,9 +3,9 @@
 - **Status:** Exploring
 - **Confidence:** Medium — built and tested end to end (a worker killed mid-phase recovers), not yet run by a user
 - **Decided:** 2026-12-11
-- **Last reviewed:** 2026-12-12
+- **Last reviewed:** 2026-12-26
 - **Consumers:** the workflow engine described in
-  [`docs/workflow/fachkonzept.md`](../workflow/fachkonzept.md), which does not
+  `docs/workflow/fachkonzept.md`, which does not
   exist yet. Today the only consumer of what Phase 0 prepared is the core's own
   CLI. "One consumer, unbuilt" is the warning
   [ADR-0002](0002-standalone-library-not-an-application.md) names.
@@ -71,3 +71,6 @@ core's new seams are the part that costs on removal: they are exported.
   run once. CI still only builds it; its tests need Postgres and run locally.
 - 2026-12-14 — Added the limit that every worker needs Postgres, and the seam
   that would lift it, to "What would change our mind". Nothing is built.
+- 2026-12-26 — The engine left this repository and is developed elsewhere. The
+  released versions up to `workflow/v0.15.0` stay available. The core keeps the
+  seams it needs; the records about the engine (up to 0039) stay as history.
